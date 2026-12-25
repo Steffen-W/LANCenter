@@ -181,6 +181,20 @@ mod tests {
         assert_eq!(decoded.secret, announcement.secret);
     }
 
+    /// Schlägt dieser Test fehl, können sich ältere Versionen nicht mehr aktualisieren.
+    #[test]
+    fn announcement_format_never_changes() {
+        let announcement = Announcement {
+            version: Version::new(0, 2, 202_612_251_935),
+            secret: postcard::from_bytes(&[9; 16]).unwrap(),
+            name: "Anna".into(),
+        };
+        assert_eq!(
+            announcement.encode().unwrap().as_ref(),
+            "AABJ7OUG4XZAKAAJBEEQSCIJBEEQSCIJBEEQSCIJARAW43TB"
+        );
+    }
+
     #[test]
     fn members_of_one_group_share_an_entry() {
         let version = |major| Version::new(major, 0, 0);

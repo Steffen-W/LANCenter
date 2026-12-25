@@ -323,6 +323,8 @@ pub fn write_bundle(
 
 #[cfg(test)]
 mod tests {
+    use data_encoding::HEXLOWER;
+
     use super::*;
 
     const NEW: Version = Version::new(2, 0, 0);
@@ -367,6 +369,31 @@ mod tests {
         fn files(&self) -> usize {
             self.folder.path().read_dir().unwrap().count()
         }
+    }
+
+    /// Schlägt dieser Test fehl, können sich ältere Versionen nicht mehr aktualisieren.
+    #[test]
+    fn header_format_never_changes() {
+        let artifact = Artifact {
+            platform: "windows-x86_64".into(),
+            packed_size: 1000,
+            packed_sha256: [5; 32],
+            size: 2000,
+        };
+        let version = Version::new(0, 2, 202_612_251_935);
+        let manifest = Manifest { version, artifacts: vec![artifact] };
+        let bytes = postcard::to_stdvec(&manifest).unwrap();
+        assert_eq!(
+            HEXLOWER.encode(&bytes),
+            "00029fba86e5f20500010e77696e646f77732d7838365f3634e8070505050505050505050505050505050505050505050505050505050505050505d00f"
+        );
+
+        // Rahmen und Signatur, hier ohne Programme.
+        let header = Fixture::new().bundle(version, &[]);
+        assert_eq!(
+            HEXLOWER.encode(&header),
+            "4c414e43454e5445522d55310000004c0a00029fba86e5f20500004022863c61aae9b6a1032681117959bf720b668a06e5438f671995ccbd3c711e45908b8ecf6233a113a13f647767ab5d050f864b0e8badcaf7573b3746fb749700"
+        );
     }
 
     fn program(platform: &str) -> Vec<u8> {

@@ -195,6 +195,19 @@ mod tests {
         }
     }
 
+    /// Schlägt dieser Test fehl, können sich ältere Versionen nicht mehr aktualisieren.
+    #[test]
+    fn code_format_never_changes() {
+        const CODE: &str = "lancenteraiaafh52q3s7ebib5jfgyy7ctrjavpxvkb5rglwf7gkuo5vox27hxescd3vgsfcg2iwaeaa2nb2hi4dthixs64tfnrqxsltfpbqw24dmmuxg64thf4aqbqfiaeklr5icbeeqscijbeeqscijbeeqscijbe";
+        let host = EndpointAddr::new(SecretKey::from_bytes(&[7; 32]).public())
+            .with_relay_url("https://relay.example.org".parse().unwrap())
+            .with_ip_addr("192.168.1.20:47800".parse().unwrap());
+        let version = Version { dev: true, ..Version::new(0, 2, 202_612_251_935) };
+        let invite = Invite::new(version, host, Secret([9; 16]), None);
+        assert_eq!(invite.to_string(), CODE);
+        assert_eq!(Invite::find_in(CODE), Ok(invite));
+    }
+
     #[test]
     fn problems_are_reported_precisely() {
         let original = invite(&["192.168.1.20:47800"]);

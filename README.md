@@ -171,7 +171,8 @@ Zug und schickt allen den neuen Stand.
 Damit alte Versionen sich noch aktualisieren können, dürfen sich diese Formate nicht
 ändern: der Einladungscode (`net/src/invite.rs`), die LAN-Bekanntgabe
 (`net/src/lan.rs`), der Update-Kanal (`net/src/update.rs`), die gespeicherte Gruppe und
-die Kontaktdaten (`net/src/contact.rs`) sowie das Paketformat (`update/src/bundle.rs`). Alles andere darf sich mit jeder Version ändern.
+die Kontaktdaten (`net/src/contact.rs`) sowie das Paketformat (`update/src/bundle.rs`).
+Tests mit dem Namen `…never_change…` halten sie fest. Alles andere darf sich mit jeder Version ändern.
 
 ## Sicherheit
 

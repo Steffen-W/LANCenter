@@ -364,3 +364,41 @@ async fn receive(
     }
     Ok(tokio::task::block_in_place(|| receiver.finish())?)
 }
+
+#[cfg(test)]
+mod tests {
+    use data_encoding::HEXLOWER;
+    use iroh::SecretKey;
+
+    use super::*;
+
+    /// Schlägt dieser Test fehl, können sich ältere Versionen nicht mehr aktualisieren.
+    #[test]
+    fn message_formats_never_change() {
+        let version = Version::new(0, 2, 202_612_251_935);
+        let secret: Secret = postcard::from_bytes(&[9; 16]).unwrap();
+        let addr = EndpointAddr::new(SecretKey::from_bytes(&[7; 32]).public())
+            .with_ip_addr(([192, 168, 1, 20], 47800).into());
+        let contact = Contact { addr, name: "Anna".into() };
+        let introduce = Intent::Introduce { version, contact };
+        for (intent, expected) in [
+            (Intent::Fetch, "0909090909090909090909090909090900"),
+            (
+                introduce,
+                "090909090909090909090909090909090100029fba86e5f20500ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c010100c0a80114b8f50204416e6e61",
+            ),
+        ] {
+            let bytes = postcard::to_stdvec(&Request { secret, intent }).unwrap();
+            assert_eq!(HEXLOWER.encode(&bytes), expected);
+        }
+        for (answer, expected) in [
+            (Answer::Go, "00"),
+            (Answer::Unavailable, "01"),
+            (Answer::InvalidInvite, "02"),
+            (Answer::Busy, "03"),
+            (Answer::Version { version, name: "Anna".into() }, "0400029fba86e5f2050004416e6e61"),
+        ] {
+            assert_eq!(HEXLOWER.encode(&postcard::to_stdvec(&answer).unwrap()), expected);
+        }
+    }
+}
