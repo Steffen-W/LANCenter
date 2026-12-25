@@ -325,7 +325,6 @@ pub(crate) enum Event {
     },
 }
 
-#[expect(clippy::large_enum_variant, reason = "entsteht nur einmal je Verbindungsaufbau")]
 pub(crate) enum Dialed {
     Linked { connection: Connection, streams: Streams, session: u64, contact: Contact },
     Duplicate,

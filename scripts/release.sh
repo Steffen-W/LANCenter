@@ -3,7 +3,7 @@
 #   - je Plattform ein Archiv mit Spiel und signiertem Update-Paket
 #   - lancenter.update, das alle Plattformen enthält
 #
-# Die Version zählt mit jedem Commit weiter. Damit jedes verteilte Paket wirklich neuer
+# Die Version ist der Zeitpunkt des Commits. Damit jedes verteilte Paket wirklich neuer
 # ist als das vorige, bekommt es ein Git-Tag, und das Skript bricht im Zweifel ab.
 #
 # macOS lässt sich nur auf einem Mac bauen. Dort fertig gebaute Programme so angeben:
@@ -11,6 +11,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source ./activate.sh
+unset LANCENTER_DEV_BUILD
 
 fail() {
     echo "Abbruch: $*" >&2
@@ -22,15 +23,15 @@ require_clean() {
         fail "Es gibt Änderungen ohne Commit. Das Paket ließe sich keinem Stand zuordnen."
 }
 
-# Ein Commit, der auf dem vorigen Release aufbaut, hat immer die höhere Zahl. Auf einem
-# anderen Branch oder nach geänderter Historie ist das nicht sicher.
+# Ein späterer Commit hat die höhere Version, aber nur, wenn die Uhr stimmt. Auf einem
+# anderen Branch könnten ihm außerdem Änderungen des vorigen Release fehlen.
 require_newer() {
     local tag=v$1 latest
     latest=$(git tag --list 'v*' --sort=-version:refname | head -n 1)
     [[ -n $latest ]] || return 0
     if [[ $latest == "$tag" ]]; then
         [[ $(git rev-list -n 1 "$tag") == "$(git rev-parse HEAD)" ]] ||
-            fail "$tag wurde schon aus einem anderen Commit gebaut."
+            fail "$tag wurde schon aus einem anderen Commit derselben Minute gebaut."
         return 0
     fi
     [[ $(printf '%s\n' "$latest" "$tag" | sort -V | tail -n 1) == "$tag" ]] ||
@@ -43,7 +44,7 @@ require_newer() {
 require_clean
 cargo build --release --locked --package lancenter-release
 version=$(target/release/lancenter-release version)
-[[ $version != *.0 ]] || fail "Ohne vollständige Git-Historie gibt es keine Version."
+[[ $version != *.0 ]] || fail "Ohne Git gibt es keine Version."
 require_newer "$version"
 commit=$(git rev-parse HEAD)
 

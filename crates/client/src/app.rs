@@ -61,8 +61,8 @@ impl App {
         (profile, folder): (Profile, PathBuf),
         handover: Handover,
     ) -> Self {
-        let notice =
-            handover.updated.then(|| format!("Auf Version {} aktualisiert", release.version));
+        let updated = || format!("Auf Version {} aktualisiert", release.version);
+        let notice = handover.notice.map(Into::into).or_else(|| handover.updated.then(updated));
         let settings_file = Settings::file(&folder, profile.is_first());
         let settings = Settings::load(&settings_file, &folder);
         let mut app = Self {
@@ -315,7 +315,7 @@ fn invite_from(clipboard: &mut Option<Clipboard>) -> Result<Invite, String> {
                 "Kopiere die Einladung, die dir jemand geschickt hat, oder erstelle selbst eine Gruppe"
             }
             InviteError::Damaged => "Kopiere die Nachricht mit der Einladung noch einmal vollständig",
-            InviteError::UnknownFormat => "Lass dir die neue Version von dieser Person schicken",
+            InviteError::UnknownFormat => "Installiert beide die aktuelle Version und kopiert die Einladung dann neu",
         };
         format!("{error}\n{advice}")
     })

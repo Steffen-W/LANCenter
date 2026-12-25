@@ -1,19 +1,22 @@
-//! Bildet die Version aus `Cargo.toml` und der Anzahl der Commits.
+//! Bildet die Version aus `Cargo.toml` und dem Zeitpunkt des Commits, etwa
+//! `0.2.202612251935`.
 //!
-//! So ist jeder Commit von selbst neuer als seine Vorgänger. Ohne vollständige
-//! Git-Historie bleibt die letzte Stelle 0; ein solcher Stand gilt als der älteste
-//! und wird nie versehentlich als Update angeboten.
+//! So ist jeder Commit von selbst neuer als seine Vorgänger. Ohne Git bleibt die letzte
+//! Stelle 0; ein solcher Stand gilt als der älteste und wird nie versehentlich als Update
+//! angeboten. Entwicklungsstände aus `scripts/dev.sh` tragen den Zeitpunkt des Bauens.
 
-use std::{fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    let patch = commit_count().unwrap_or(0);
+    println!("cargo::rerun-if-env-changed=LANCENTER_DEV_BUILD");
+    let build = env::var("LANCENTER_DEV_BUILD")
+        .map_or_else(|_| commit_time().unwrap_or_else(|| "0".into()), |time| format!("{time}-dev"));
     let (major, minor) = (env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
-    println!("cargo::rustc-env=LANCENTER_VERSION={major}.{minor}.{patch}");
+    println!("cargo::rustc-env=LANCENTER_VERSION={major}.{minor}.{build}");
 }
 
-fn commit_count() -> Option<u16> {
+fn commit_time() -> Option<String> {
     // Liegt der Quelltext nur zufällig in einem fremden Repository, zählt es nicht.
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let repository = git(&["rev-parse", "--show-toplevel"])?;
@@ -23,12 +26,8 @@ fn commit_count() -> Option<u16> {
     // Das Protokoll ändert sich mit jedem Commit und jedem Wechsel des Stands.
     let log = git(&["rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"])?;
     println!("cargo::rerun-if-changed={log}");
-    if git(&["rev-parse", "--is-shallow-repository"])? != "false" {
-        println!("cargo::warning=Unvollständige Git-Historie, Version endet auf 0");
-        return None;
-    }
-    let count = git(&["rev-list", "--count", "HEAD"])?;
-    Some(count.parse().expect("Commit-Zahl passt in die Version"))
+    // In der Zeitzone des Commits, damit jeder Rechner dieselbe Version baut.
+    git(&["log", "-1", "--no-show-signature", "--format=%cd", "--date=format:%Y%m%d%H%M"])
 }
 
 fn git(arguments: &[&str]) -> Option<String> {

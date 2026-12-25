@@ -19,7 +19,7 @@ pub fn signing_key() -> SigningKey {
 }
 
 pub fn version(major: u16) -> Version {
-    Version { major, minor: 0, patch: 0 }
+    Version::new(major, 0, 202_612_251_935)
 }
 
 /// Installation der angegebenen Version in einem eigenen Ordner.

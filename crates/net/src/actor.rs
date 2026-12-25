@@ -305,6 +305,12 @@ impl Actor {
             Event::OtherVersion { contact, version } => {
                 let id = contact.id();
                 tracing::info!(peer = %contact, %version, "Andere Version meldet sich");
+                // Das Gerät hat neu gestartet, ohne sich abmelden zu können.
+                let link = self.peers.get(&id).and_then(|peer| peer.link.as_ref());
+                if let Some(link) = link.filter(|_| version != self.release.version) {
+                    link.close(CloseCode::Replaced);
+                    self.disconnected(id, Departure::Interrupted);
+                }
                 if version != self.release.version
                     && id != self.own.id()
                     && (self.peers.contains_key(&id) || self.peers.len() < MAX_LINKED)

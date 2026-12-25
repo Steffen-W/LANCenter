@@ -28,11 +28,14 @@ fn main() {
         println!("{}", Version::current());
         return;
     }
-    let handover = Restart::received();
+    let mut handover = Restart::received();
     // Nach einem Update beendet sich die alte Version womöglich gerade noch.
     let patience = Duration::from_secs(if handover.updated { 10 } else { 0 });
     let folder = settings::folder().expect("Kein Benutzerordner vorhanden");
     let profile = Profile::open(&folder, patience);
+    if std::env::args().nth(1).as_deref() == Some("--resume") {
+        handover.resume(&profile);
+    }
     // Vor dem Fenster, denn gerade daran scheitert es auf manchen Rechnern.
     let logs = log::folder(&folder);
     log::start(&logs, if profile.is_first() { "lancenter" } else { "lancenter-2" });

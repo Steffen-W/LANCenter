@@ -52,7 +52,7 @@ pub enum InviteError {
     NotFound,
     #[error("Der Einladungscode ist unvollständig oder beschädigt")]
     Damaged,
-    #[error("Der Einladungscode stammt aus einer viel neueren Spielversion")]
+    #[error("Der Einladungscode passt nicht zu dieser Spielversion")]
     UnknownFormat,
 }
 
@@ -128,7 +128,7 @@ impl fmt::Display for Invite {
 
 /// Aufbau des Codes. Ändert er sich, können ältere Versionen neue Einladungen nicht
 /// mehr lesen und sich folglich auch nicht mehr bei anderen aktualisieren.
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 const UNKNOWN_FORMAT: &str = "unknown format";
 
 #[derive(Serialize, Deserialize)]
@@ -177,12 +177,7 @@ mod tests {
         for address in addresses {
             host = host.with_ip_addr(address.parse().unwrap());
         }
-        Invite::new(
-            Version { major: 1, minor: 2, patch: 3 },
-            host,
-            Secret::generate(),
-            Some(PRIMARY),
-        )
+        Invite::new(Version::new(1, 2, 3), host, Secret::generate(), Some(PRIMARY))
     }
 
     #[test]

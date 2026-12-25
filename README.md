@@ -69,6 +69,24 @@ und vor dem Austausch muss die neue Version beweisen, dass sie auf dem Rechner s
 Weitergeben kann nur, wer das Paket `lancenter.update` neben dem Programm liegen hat.
 In den fertigen Archiven ist es enthalten.
 
+### Beim Entwickeln auf mehreren Rechnern
+
+```sh
+scripts/dev.sh
+```
+
+Baut den aktuellen Stand für Linux und Windows, auch ohne Commit, startet ihn und kehrt in
+die letzte Gruppe zurück. Alle Rechner der Gruppe, auf denen schon ein Entwicklungsstand
+läuft, laden ihn von selbst, starten neu und kommen zurück, auch mitten im Spiel. Nach
+einer Änderung einfach noch einmal aufrufen; das vorige Programm wird dabei beendet.
+
+Auf einem weiteren Windows-Rechner einmalig `dist/lancenter-dev-windows-x86_64.zip`
+entpacken, starten und der Gruppe beitreten.
+
+Entwicklungsstände enden auf `-dev`. Releases bekommen sie nie angeboten, so landet nichts
+Unfertiges bei Mitspielern. Umgekehrt bietet ein Entwicklungsstand jedes Release aus der
+Gruppe an.
+
 ### Neue Version veröffentlichen
 
 1. Änderungen committen.
@@ -76,10 +94,10 @@ In den fertigen Archiven ist es enthalten.
 3. Selbst mit einem Archiv aus `dist/` in die Gruppe gehen. Alle anderen bekommen das
    Update dort angeboten.
 
-Die Version entsteht von selbst: `0.2` steht in `Cargo.toml`, die letzte Stelle ist die
-Anzahl der Commits. Jeder Commit ist damit eine eigene, neuere Version, und nur gleiche
+Die Version entsteht von selbst: `0.2` steht in `Cargo.toml`, dahinter folgen Datum und
+Uhrzeit des Commits. Jeder Commit ist damit eine eigene, neuere Version, und nur gleiche
 Versionen spielen zusammen. Anzeige und Protokoll nennen zusätzlich den Commit, etwa
-`0.2.7 (1a2b3c4)`; „geändert“ dahinter heißt, dass noch etwas nicht committet war.
+`0.2.202612251935 (1a2b3c4)`; „geändert“ dahinter heißt, dass noch etwas nicht committet war.
 
 Das Skript markiert jedes Release mit einem Git-Tag. Es bricht ab, wenn Änderungen nicht
 committet sind oder der Stand nicht auf dem vorigen Release aufbaut. Am einfachsten
@@ -114,6 +132,7 @@ Eine Ebene höher liegen `identity.key` und `group.txt`. **Diese beiden nie weit
 scripts/setup.sh          # einmalig: Werkzeuge in .venv und Git-Hooks
 source activate.sh        # in jeder neuen Shell
 cargo run -p lancenter    # Spiel starten
+scripts/dev.sh            # dasselbe, aktualisiert auch die anderen Rechner der Gruppe
 cargo test --workspace
 ```
 

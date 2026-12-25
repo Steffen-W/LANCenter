@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn longest_name_fits_into_the_announcement() {
         let announcement = Announcement {
-            version: Version { major: u16::MAX, minor: u16::MAX, patch: u16::MAX },
+            version: Version { dev: true, ..Version::new(u16::MAX, u16::MAX, u64::MAX) },
             secret: Secret::generate(),
             name: "🎮".repeat(50).as_str().into(),
         };
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn members_of_one_group_share_an_entry() {
-        let version = |major| Version { major, minor: 0, patch: 0 };
+        let version = |major| Version::new(major, 0, 0);
         let entry = |name: &str, major, secret| {
             let addr = EndpointAddr::new(SecretKey::generate().public());
             (PlayerName::from(name), Invite::new(version(major), addr, secret, None))

@@ -21,6 +21,8 @@ const COPY_SECONDS: f64 = 4.0;
 const COPY_DELAY: f64 = 0.1;
 /// So lange wartet „Gruppe verlassen“ auf den zweiten Klick.
 const CONFIRM_SECONDS: f64 = 3.0;
+/// Pause, bevor ein gescheitertes Update ohne Nachfrage erneut beginnt.
+const RETRY_SECONDS: f64 = 5.0;
 
 pub(crate) enum Outcome {
     Left,
@@ -42,6 +44,8 @@ pub(crate) struct GroupScreen {
     connect_four: ConnectFourScreen,
     watching: Option<MatchKey>,
     transfer: Option<Transfer>,
+    /// Wann das letzte Update begonnen hat.
+    fetched_at: f64,
     copied: Option<(f64, Result<(), String>)>,
     /// Wann nach Strg+C kopiert wird.
     copy_at: Option<f64>,
@@ -63,6 +67,7 @@ impl GroupScreen {
             connect_four: ConnectFourScreen::default(),
             watching: None,
             transfer: None,
+            fetched_at: 0.0,
             copied: None,
             copy_at: None,
             notice: None,
@@ -106,7 +111,9 @@ impl GroupScreen {
 
         let watched = self.watching.filter(|&key| view.match_info(key).is_some());
         self.watching = watched;
-        if let Some(key) = view.playing.or(watched) {
+        // Entwicklungsstände gehen vor: Wer den neuen hat, spielt ohnehin nicht mehr mit.
+        let unasked = self.unasked(&view).is_some();
+        if let Some(key) = view.playing.or(watched).filter(|_| !unasked) {
             ui.scene("Spiel");
             self.play(ui, &view, key);
             return None;
@@ -299,7 +306,7 @@ impl GroupScreen {
         match state {
             None => {
                 if let Some((member, version)) = newer {
-                    line(&format!("{} hat die neuere Version {version}", member.name), 32.0, TEXT);
+                    line(&format!("{} hat Version {version}", member.name), 32.0, TEXT);
                     line("Vom Entwickler signiert, startet danach neu", 58.0, MUTED);
                     fetch = ui.button(button, "Aktualisieren", true).then_some(member.id);
                 }
@@ -322,13 +329,26 @@ impl GroupScreen {
                 }
             }
         }
-        if let Some(member) = fetch {
+        let idle = match self.transfer.as_ref().map(Transfer::state) {
+            None => true,
+            Some(TransferState::Failed(_)) => get_time() - self.fetched_at > RETRY_SECONDS,
+            Some(_) => false,
+        };
+        if let Some(member) = fetch.or_else(|| self.unasked(view).filter(|_| idle)) {
             self.fetch(member);
         }
         (below, None)
     }
 
+    /// Mitglied, dessen Version ohne Nachfrage installiert wird.
+    fn unasked(&self, view: &GroupView) -> Option<MemberId> {
+        newest(&view.members, self.own)
+            .filter(|(_, version)| version.updates_unasked(self.own))
+            .map(|(member, _)| member.id)
+    }
+
     fn fetch(&mut self, member: MemberId) {
+        self.fetched_at = get_time();
         self.transfer = Some(self.group.fetch_update(member));
     }
 
@@ -397,12 +417,12 @@ fn player_names(info: &MatchInfo) -> String {
     }
 }
 
-/// Mitglied mit der neuesten Version, falls sie neuer ist als die eigene.
+/// Mitglied mit der neuesten Version, die die eigene ersetzen darf.
 fn newest(members: &[Member], own: Version) -> Option<(&Member, Version)> {
     members
         .iter()
         .filter_map(|member| match member.presence {
-            Presence::OtherVersion(version) if version > own => Some((member, version)),
+            Presence::OtherVersion(version) if version.updates(own) => Some((member, version)),
             _ => None,
         })
         .max_by_key(|&(_, version)| version)

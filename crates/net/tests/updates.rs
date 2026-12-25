@@ -120,6 +120,21 @@ fn an_older_newcomer_can_update_before_joining() {
 }
 
 #[test]
+fn a_new_version_shows_although_the_old_one_never_said_goodbye() {
+    let (a, _folder_a) = install("A", 1);
+    let (b, _folder_b) = install("B", 1);
+    let group_a = a.create();
+    let group_b = b.join(&code(&group_a));
+    wait_online(&group_a, &["B"]);
+    let saved_b = saved(&group_b);
+    let (fresh, _new_folder) = updated(&b, 2);
+    // Mitsamt allen Aufgaben, wie bei einem Absturz.
+    drop(b.net);
+    let _group = fresh.resume(saved_b);
+    wait_other_version(&group_a, &fresh, 2);
+}
+
+#[test]
 fn foreign_software_never_reaches_the_disk() {
     let attacker_key = SigningKey::from_bytes(&[66; 32]);
     let folder = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use lancenter_net::SavedGroup;
+use lancenter_net::{Profile, SavedGroup};
 use lancenter_update::Installed;
 
 /// Die Angaben gehen über Umgebungsvariablen an die neue Version. Anders als
@@ -21,6 +21,19 @@ pub(crate) struct Restart {
 pub(crate) struct Handover {
     pub updated: bool,
     pub group: Option<SavedGroup>,
+    pub notice: Option<&'static str>,
+}
+
+impl Handover {
+    /// Kehrt mit `--resume` sofort in die zuletzt benutzte Gruppe zurück.
+    pub(crate) fn resume(&mut self, profile: &Profile) {
+        if profile.is_first() {
+            self.group = self.group.take().or_else(|| profile.load_group());
+        } else {
+            self.notice =
+                Some("LANCenter läuft schon\nSchließe es, um in deine Gruppe zurückzukehren");
+        }
+    }
 }
 
 impl Restart {
@@ -32,6 +45,7 @@ impl Restart {
         Handover {
             updated: std::env::var_os(UPDATED).is_some(),
             group: std::env::var(GROUP).ok().and_then(|text| SavedGroup::parse(&text)),
+            notice: None,
         }
     }
 

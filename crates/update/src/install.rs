@@ -109,7 +109,7 @@ mod tests {
     fn program_must_start_and_report_the_expected_version() {
         let folder = tempfile::tempdir().unwrap();
         let program = folder.path().join("program");
-        let version = Version { major: 1, minor: 2, patch: 3 };
+        let version = Version::new(1, 2, 3);
         for (script, expected) in [
             ("#!/bin/sh\necho 1.2.3\n", true),
             ("#!/bin/sh\necho 1.2.4\n", false),

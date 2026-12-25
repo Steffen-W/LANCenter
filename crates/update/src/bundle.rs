@@ -113,7 +113,7 @@ impl Header {
 
     /// Ob das Paket für dieses Programm ein sinnvolles Update ist.
     fn check_applicable(&self, release: &Release) -> Result<(), BundleError> {
-        if self.manifest.version <= release.version {
+        if !self.manifest.version.updates(release.version) {
             return Err(BundleError::NotNewer);
         }
         let platform = platform();
@@ -325,7 +325,7 @@ pub fn write_bundle(
 mod tests {
     use super::*;
 
-    const NEW: Version = Version { major: 2, minor: 0, patch: 0 };
+    const NEW: Version = Version::new(2, 0, 0);
 
     struct Fixture {
         folder: tempfile::TempDir,
@@ -338,7 +338,7 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let key = SigningKey::from_bytes(&[7; 32]);
             let release = Release {
-                version: Version { major: 1, minor: 0, patch: 0 },
+                version: Version::new(1, 0, 0),
                 trust: Trust::new(key.verifying_key()),
                 executable: folder.path().join("lancenter"),
             };
