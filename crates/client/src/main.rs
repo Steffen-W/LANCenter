@@ -1,14 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::time::Duration;
+
 mod app;
+mod arena;
+mod connect_four;
+mod group;
 mod restart;
-mod round;
 mod settings;
 mod ui;
-mod update;
 
 use app::App;
-use lancenter_net::Net;
+use lancenter_net::{Net, Profile};
 use lancenter_update::{Release, Version, cleanup};
 use macroquad::prelude::*;
 use restart::Restart;
@@ -43,9 +46,14 @@ async fn run() {
     cleanup(&release);
     let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
     let mut ui = Ui::new();
-    let mut app = App::new(&net, release, Restart::received());
+    let handover = Restart::received();
+    // Nach einem Update beendet sich die alte Version womöglich gerade noch.
+    let patience = Duration::from_secs(if handover.updated { 10 } else { 0 });
+    let folder = settings::folder().expect("Kein Benutzerordner vorhanden");
+    let profile = Profile::open(&folder, patience);
+    let mut app = App::new(&net, release, profile, handover);
 
-    // Beim Schließen des Fensters erst ordentlich bei den Mitspielern abmelden.
+    // Beim Schließen des Fensters erst ordentlich bei den anderen abmelden.
     prevent_quit();
     while !is_quit_requested() && !app.wants_restart() {
         ui.begin_frame();

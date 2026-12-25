@@ -1,6 +1,6 @@
-//! Spiellogik von `LANCenter`, bewusst ohne Netzwerk und Grafik.
+//! Echtzeitlogik der Arena von `LANCenter`, bewusst ohne Netzwerk und Grafik.
 //!
-//! Host und Mitspieler benutzen denselben Code: der Host simuliert verbindlich
+//! Alle benutzen denselben Code: Der ausrichtende Rechner simuliert verbindlich
 //! ([`World`]), jeder Mitspieler sagt seine eigene Bewegung voraus
 //! ([`Predictor`]) und stellt die anderen geglättet dar ([`Interpolator`]).
 
@@ -18,7 +18,7 @@ pub use world::{PlayerId, PlayerState, Position, Snapshot, World, step};
 pub const TICK_RATE: u32 = 60;
 /// Dauer eines Simulationsschritts in Sekunden.
 pub const TICK_SECONDS: f32 = 1.0 / TICK_RATE as f32;
-/// Der Host verschickt jeden n-ten Schritt einen Zustand (30 pro Sekunde).
+/// Der ausrichtende Rechner verschickt jeden n-ten Schritt einen Zustand (30 pro Sekunde).
 pub const TICKS_PER_SNAPSHOT: u32 = 2;
 
 /// Größe der Spielwelt.
@@ -29,5 +29,5 @@ pub const PLAYER_SIZE: f32 = 36.0;
 /// Geschwindigkeit in Welteinheiten pro Sekunde.
 pub const PLAYER_SPEED: f32 = 320.0;
 
-/// Höchstzahl der Spieler inklusive Host.
+/// Höchstzahl der Spieler.
 pub const MAX_PLAYERS: usize = 8;

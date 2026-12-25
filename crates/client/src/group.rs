@@ -1,0 +1,378 @@
+//! Gruppenansicht: Mitglieder, Spielauswahl und das laufende Spiel.
+
+use arboard::Clipboard;
+use lancenter_games::{Board, BoardKind};
+use lancenter_net::{
+    EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MatchInfo, MatchKey, Member,
+    MemberId, Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
+};
+use lancenter_update::{StagedUpdate, Version};
+use macroquad::prelude::*;
+
+use crate::{
+    arena::Arena,
+    connect_four::ConnectFourScreen,
+    ui::{Align, FIELD, GOOD, MUTED, PANEL, TEXT, Ui, WARNING, presence_text},
+};
+
+const NOTICE_SECONDS: f64 = 8.0;
+const COPY_SECONDS: f64 = 4.0;
+/// So lange wartet „Gruppe verlassen“ auf den zweiten Klick.
+const CONFIRM_SECONDS: f64 = 3.0;
+
+pub(crate) enum Outcome {
+    Left,
+    Ended(EndReason),
+    /// Ein Mitglied hat eine neuere Version geliefert.
+    Install(StagedUpdate, Option<SavedGroup>),
+}
+
+pub(crate) struct GroupScreen {
+    group: Group,
+    own: Version,
+    /// Zuletzt gespeicherter Stand der Gruppe.
+    saved: Option<SavedGroup>,
+    /// Eine leere neue Gruppe soll die frühere nicht verdrängen.
+    keep_previous: bool,
+    /// Ob diese Gruppe auf der Festplatte steht.
+    stored: bool,
+    arena: Option<Arena>,
+    connect_four: ConnectFourScreen,
+    watching: Option<MatchKey>,
+    transfer: Option<Transfer>,
+    copied: Option<(f64, Result<(), String>)>,
+    notice: Option<(u32, f64)>,
+    leave_asked: Option<f64>,
+}
+
+impl GroupScreen {
+    pub(crate) fn new(group: Group, own: Version, keep_previous: bool) -> Self {
+        Self {
+            group,
+            own,
+            saved: None,
+            keep_previous,
+            stored: !keep_previous,
+            arena: None,
+            connect_four: ConnectFourScreen::default(),
+            watching: None,
+            transfer: None,
+            copied: None,
+            notice: None,
+            leave_asked: None,
+        }
+    }
+
+    /// Ob die gespeicherte Gruppe diese hier ist und nicht eine frühere.
+    pub(crate) fn is_saved(&self) -> bool {
+        self.stored
+    }
+
+    /// Verlässt die Gruppe endgültig.
+    pub(crate) fn leave(self) {
+        self.group.leave();
+    }
+
+    pub(crate) fn frame(
+        &mut self,
+        ui: &Ui,
+        clipboard: &mut Option<Clipboard>,
+        profile: &Profile,
+    ) -> Option<Outcome> {
+        let view = self.group.view();
+        match &view.status {
+            GroupStatus::Ended(reason) => return Some(Outcome::Ended(reason.clone())),
+            GroupStatus::Connecting => {
+                ui.text("Verbindung wird aufgebaut …", 640.0, 360.0, 24.0, TEXT, Align::Center);
+                let cancel = ui.button(Rect::new(540.0, 420.0, 200.0, 44.0), "Abbrechen", true);
+                return cancel.then_some(Outcome::Left);
+            }
+            GroupStatus::Active => self.save(&view, profile),
+        }
+
+        let watched = self.watching.filter(|&key| view.match_info(key).is_some());
+        self.watching = watched;
+        if let Some(key) = view.playing.or(watched) {
+            self.play(ui, &view, key);
+            return None;
+        }
+        self.arena = None;
+        self.lobby(ui, &view, clipboard)
+    }
+
+    fn save(&mut self, view: &GroupView, profile: &Profile) {
+        if view.saved == self.saved {
+            return;
+        }
+        self.saved.clone_from(&view.saved);
+        if let Some(saved) = &self.saved
+            && (saved.names().next().is_some() || !self.keep_previous)
+        {
+            profile.save_group(saved);
+            self.stored = true;
+        }
+    }
+
+    // ----- Laufendes Spiel -----
+
+    fn play(&mut self, ui: &Ui, view: &GroupView, key: MatchKey) {
+        if let Some(info) = view.match_info(key) {
+            match &info.stage {
+                Stage::Arena => {
+                    if self.arena.as_ref().is_none_or(|arena| arena.id() != key.id) {
+                        self.arena = Some(Arena::new(key.id));
+                    }
+                    if let Some(arena) = &mut self.arena {
+                        arena.frame(ui, &mut self.group, view, (key, info));
+                    }
+                }
+                Stage::Board(board) => match board {
+                    Board::ConnectFour(game) => {
+                        let state = (game, board.status());
+                        self.connect_four.frame(ui, &self.group, view, info, state);
+                    }
+                },
+            }
+        } else {
+            ui.text("Beitritt …", 640.0, 360.0, 24.0, TEXT, Align::Center);
+        }
+        if ui.button(Rect::new(1040.0, 664.0, 220.0, 40.0), "Zurück zur Gruppe", true) {
+            self.watching = None;
+            self.group.leave_match();
+        }
+    }
+
+    // ----- Gruppe -----
+
+    fn lobby(
+        &mut self,
+        ui: &Ui,
+        view: &GroupView,
+        clipboard: &mut Option<Clipboard>,
+    ) -> Option<Outcome> {
+        ui.text("Deine Gruppe", 40.0, 66.0, 34.0, TEXT, Align::Left);
+        if let Some(info) = &view.invite {
+            self.invite(ui, info, clipboard);
+        }
+        self.members(ui, view);
+
+        ui.panel(Rect::new(470.0, 130.0, 770.0, 510.0), PANEL);
+        let (top, outcome) = self.update(ui, view);
+        if outcome.is_some() {
+            return outcome;
+        }
+        self.games(ui, view, top);
+
+        self.notice(ui, view);
+        let version = format!("Version {}", self.own);
+        ui.text(&version, 1240.0, 700.0, 14.0, MUTED, Align::Right);
+        let asked = self.leave_asked.is_some_and(|since| get_time() - since < CONFIRM_SECONDS);
+        let label = if asked { "Wirklich verlassen?" } else { "Gruppe verlassen" };
+        if ui.button(Rect::new(40.0, 660.0, 230.0, 42.0), label, true) {
+            if asked {
+                return Some(Outcome::Left);
+            }
+            self.leave_asked = Some(get_time());
+        }
+        None
+    }
+
+    fn members(&self, ui: &Ui, view: &GroupView) {
+        const ROW: f32 = 40.0;
+        ui.panel(Rect::new(40.0, 130.0, 400.0, 510.0), PANEL);
+        ui.text("Mitglieder", 60.0, 164.0, 17.0, MUTED, Align::Left);
+        for (row, member) in view.members.iter().take(11).enumerate() {
+            let y = 200.0 + row as f32 * ROW;
+            let (status, status_color) = presence_text(member.presence);
+            let online = matches!(member.presence, Presence::Me | Presence::Online(_));
+            ui.dot(vec2(68.0, y - 6.0), if online { GOOD } else { status_color });
+            let color = if online { TEXT } else { MUTED };
+            ui.text(member.name.as_str(), 86.0, y, 18.0, color, Align::Left);
+            let offline = member.presence == Presence::Offline;
+            let right = if offline { 390.0 } else { 422.0 };
+            ui.text(&status, right, y, 14.0, status_color, Align::Right);
+            // Wer nicht mehr kommt, lässt sich aus der Liste nehmen.
+            if offline && ui.small_button(Rect::new(400.0, y - 18.0, 24.0, 24.0), "×") {
+                self.group.forget(member.id);
+            }
+        }
+        if view.members.len() == 1 {
+            let line = |text, y| ui.text(text, 60.0, y, 15.0, MUTED, Align::Left);
+            line("Noch niemand hier. Kopiere die Einladung", 250.0);
+            line("und schicke sie deinen Freunden.", 272.0);
+        }
+    }
+
+    fn games(&mut self, ui: &Ui, view: &GroupView, top: f32) {
+        ui.text("Spiel starten", 490.0, top + 34.0, 17.0, MUTED, Align::Left);
+        for (row, kind) in GameKind::ALL.into_iter().enumerate() {
+            let y = top + 48.0 + row as f32 * 76.0;
+            let (name, description) = describe(kind);
+            ui.panel(Rect::new(490.0, y, 730.0, 66.0), FIELD);
+            ui.text(name, 510.0, y + 28.0, 20.0, TEXT, Align::Left);
+            ui.text(description, 510.0, y + 51.0, 14.0, MUTED, Align::Left);
+            if ui.button(Rect::new(1080.0, y + 12.0, 124.0, 42.0), "Starten", true) {
+                self.group.start_match(kind);
+            }
+        }
+
+        let top = top + 48.0 + GameKind::ALL.len() as f32 * 76.0;
+        ui.text("Laufende Spiele", 490.0, top + 28.0, 17.0, MUTED, Align::Left);
+        if view.matches.is_empty() {
+            ui.text("Gerade spielt niemand", 490.0, top + 62.0, 16.0, MUTED, Align::Left);
+        }
+        let visible = ((622.0 - top - 40.0) / 46.0) as usize;
+        for (row, (key, info)) in view.matches.iter().take(visible).enumerate() {
+            let y = top + 40.0 + row as f32 * 46.0;
+            let (name, _) = describe(info.kind());
+            let title = format!("{name}: {}", player_names(info));
+            ui.text(&title, 490.0, y + 26.0, 17.0, TEXT, Align::Left);
+            let connected = view
+                .member(key.starter)
+                .is_some_and(|member| matches!(member.presence, Presence::Online(_)));
+            let button = Rect::new(1060.0, y, 144.0, 38.0);
+            if !info.is_full() {
+                if ui.button(button, "Mitspielen", connected) {
+                    self.group.join_match(*key);
+                }
+            } else if matches!(info.stage, Stage::Board(_)) {
+                if ui.button(button, "Zusehen", connected) {
+                    self.watching = Some(*key);
+                }
+            } else {
+                ui.text("voll", 1190.0, y + 25.0, 15.0, MUTED, Align::Right);
+            }
+        }
+        if view.matches.len() > visible {
+            let more = format!("und {} weitere", view.matches.len() - visible);
+            ui.text(&more, 1204.0, top + 28.0, 15.0, MUTED, Align::Right);
+        }
+    }
+
+    /// Hinweis auf eine neuere Version. Liefert die Höhe, ab der noch Platz ist.
+    fn update(&mut self, ui: &Ui, view: &GroupView) -> (f32, Option<Outcome>) {
+        const TOP: f32 = 130.0;
+        let state = self.transfer.as_ref().map(Transfer::state);
+        let newer = newest(&view.members, self.own);
+        if state.is_none() && newer.is_none() {
+            return (TOP, None);
+        }
+        let area = Rect::new(490.0, TOP + 16.0, 730.0, 78.0);
+        ui.panel(area, FIELD);
+        ui.outline(area, WARNING);
+        let below = area.y + area.h - 4.0;
+        let line =
+            |text: &str, y, color| ui.text(text, 510.0, area.y + y, 16.0, color, Align::Left);
+        let button = Rect::new(1024.0, area.y + 18.0, 180.0, 42.0);
+        let mut fetch = None;
+        match state {
+            None => {
+                if let Some((member, version)) = newer {
+                    line(&format!("{} hat die neuere Version {version}", member.name), 32.0, TEXT);
+                    line("Vom Entwickler signiert, startet danach neu", 58.0, MUTED);
+                    fetch = ui.button(button, "Aktualisieren", true).then_some(member.id);
+                }
+            }
+            Some(TransferState::Connecting) => line("Update wird vorbereitet …", 45.0, TEXT),
+            Some(TransferState::Transferring { done, total }) => {
+                line("Update wird geladen …", 45.0, TEXT);
+                ui.progress(Rect::new(760.0, area.y + 18.0, 440.0, 22.0), done, total);
+            }
+            Some(TransferState::Received) => {
+                let update = self.transfer.take().and_then(|transfer| transfer.take_update());
+                let group = view.saved.clone();
+                return (below, update.map(|update| Outcome::Install(update, group)));
+            }
+            Some(TransferState::Failed(error)) => {
+                line("Update fehlgeschlagen", 32.0, WARNING);
+                line(&error.to_string(), 58.0, MUTED);
+                if ui.button(button, "Nochmal", newer.is_some()) {
+                    fetch = newer.map(|(member, _)| member.id);
+                }
+            }
+        }
+        if let Some(member) = fetch {
+            self.fetch(member);
+        }
+        (below, None)
+    }
+
+    fn fetch(&mut self, member: MemberId) {
+        self.transfer = Some(self.group.fetch_update(member));
+    }
+
+    fn notice(&mut self, ui: &Ui, view: &GroupView) {
+        let Some(notice) = &view.notice else { return };
+        let (_, since) = *match &mut self.notice {
+            Some(shown) if shown.0 == notice.number => shown,
+            shown => shown.insert((notice.number, get_time())),
+        };
+        if get_time() - since < NOTICE_SECONDS {
+            ui.text(&notice.text, 700.0, 688.0, 18.0, WARNING, Align::Center);
+        }
+    }
+
+    fn invite(&mut self, ui: &Ui, info: &InviteInfo, clipboard: &mut Option<Clipboard>) {
+        let ready = info.reachability != Reachability::Checking;
+        if ui.button(Rect::new(930.0, 24.0, 310.0, 50.0), "Einladung kopieren", ready) {
+            self.copied = Some((get_time(), copy(clipboard, info.invite.to_string())));
+        }
+        let (status, status_color) = match info.reachability {
+            Reachability::Checking => ("Erreichbarkeit wird geprüft …".into(), MUTED),
+            Reachability::Internet => ("Beitritt über LAN und Internet möglich".into(), GOOD),
+            Reachability::PublicAddress => {
+                (format!("Internet nur, wenn der Router UDP {} zulässt", info.port), WARNING)
+            }
+            Reachability::LanOnly => ("Nur im lokalen Netzwerk erreichbar".into(), WARNING),
+        };
+        ui.text(&status, 910.0, 46.0, 14.0, status_color, Align::Right);
+        let copied = self.copied.as_ref().filter(|(since, _)| get_time() - since < COPY_SECONDS);
+        let (hint, hint_color) = match copied {
+            None => ("Gilt, solange es die Gruppe gibt: nur privat teilen", MUTED),
+            Some((_, Ok(()))) => ("Kopiert! Jetzt z. B. in Discord einfügen", GOOD),
+            Some((_, Err(message))) => (message.as_str(), WARNING),
+        };
+        ui.text(hint, 910.0, 68.0, 14.0, hint_color, Align::Right);
+    }
+}
+
+fn describe(kind: GameKind) -> (&'static str, &'static str) {
+    match kind {
+        GameKind::Board(BoardKind::ConnectFour) => {
+            ("Vier gewinnt", "2 Spieler, alle anderen können zusehen")
+        }
+        GameKind::Arena => ("Arena", "Bis zu 8 Spieler in Echtzeit, WASD oder Pfeiltasten"),
+    }
+}
+
+fn player_names(info: &MatchInfo) -> String {
+    /// Mehr Namen passen nicht in eine Zeile.
+    const VISIBLE: usize = 2;
+    let names: Vec<_> = info.players.iter().take(VISIBLE).map(|seat| seat.name.as_str()).collect();
+    match info.stage {
+        Stage::Board(_) => names.join(" gegen "),
+        Stage::Arena if info.players.len() > VISIBLE => {
+            format!("{} und {} weitere", names.join(", "), info.players.len() - VISIBLE)
+        }
+        Stage::Arena => names.join(", "),
+    }
+}
+
+/// Mitglied mit der neuesten Version, falls sie neuer ist als die eigene.
+fn newest(members: &[Member], own: Version) -> Option<(&Member, Version)> {
+    members
+        .iter()
+        .filter_map(|member| match member.presence {
+            Presence::OtherVersion(version) if version > own => Some((member, version)),
+            _ => None,
+        })
+        .max_by_key(|&(_, version)| version)
+}
+
+fn copy(clipboard: &mut Option<Clipboard>, code: String) -> Result<(), String> {
+    clipboard
+        .as_mut()
+        .ok_or("Die Zwischenablage ist nicht verfügbar")?
+        .set_text(code)
+        .map_err(|error| format!("Kopieren fehlgeschlagen: {error}"))
+}

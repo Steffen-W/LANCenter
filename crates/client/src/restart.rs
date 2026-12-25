@@ -2,44 +2,44 @@
 
 use std::process::Command;
 
-use lancenter_net::Invite;
+use lancenter_net::SavedGroup;
 use lancenter_update::Installed;
 
 /// Die Angaben gehen über Umgebungsvariablen an die neue Version. Anders als
 /// Aufrufparameter sind sie für andere Benutzer des Rechners nicht sichtbar.
-const JOIN: &str = "LANCENTER_JOIN";
+const GROUP: &str = "LANCENTER_GROUP";
 const UPDATED: &str = "LANCENTER_UPDATED";
 
 pub(crate) struct Restart {
     installed: Installed,
-    /// Runde, der die neue Version sofort beitritt.
-    join: Option<Invite>,
+    /// Gruppe, in die die neue Version sofort zurückkehrt.
+    group: Option<SavedGroup>,
 }
 
 /// Was die vorige Version beim Neustart hinterlassen hat.
 #[derive(Default)]
 pub(crate) struct Handover {
     pub updated: bool,
-    pub join: Option<Invite>,
+    pub group: Option<SavedGroup>,
 }
 
 impl Restart {
-    pub(crate) fn new(installed: Installed, join: Option<Invite>) -> Self {
-        Self { installed, join }
+    pub(crate) fn new(installed: Installed, group: Option<SavedGroup>) -> Self {
+        Self { installed, group }
     }
 
     pub(crate) fn received() -> Handover {
         Handover {
             updated: std::env::var_os(UPDATED).is_some(),
-            join: std::env::var(JOIN).ok().and_then(|code| Invite::find_in(&code).ok()),
+            group: std::env::var(GROUP).ok().and_then(|text| SavedGroup::parse(&text)),
         }
     }
 
     pub(crate) fn launch(self) {
         let mut command = Command::new(&self.installed.executable);
-        command.env(UPDATED, "1").env_remove(JOIN);
-        if let Some(invite) = self.join {
-            command.env(JOIN, invite.to_string());
+        command.env(UPDATED, "1").env_remove(GROUP);
+        if let Some(group) = self.group {
+            command.env(GROUP, group.to_string());
         }
         if let Err(error) = command.spawn() {
             // Die Installation ist abgeschlossen, ein Start von Hand genügt.

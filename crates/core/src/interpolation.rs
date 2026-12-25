@@ -9,7 +9,7 @@ use crate::{PlayerId, PlayerState, Position, Snapshot, TICK_RATE, TICKS_PER_SNAP
 #[derive(Debug, Default)]
 pub struct Interpolator {
     snapshots: VecDeque<(u32, BTreeMap<PlayerId, Position>)>,
-    /// Aktuell dargestellter Zeitpunkt in Simulationsschritten des Hosts.
+    /// Aktuell dargestellter Zeitpunkt in Simulationsschritten des ausrichtenden Rechners.
     playback: f64,
 }
 

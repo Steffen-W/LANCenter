@@ -1,42 +1,56 @@
 # LANCenter
 
-Mehrspieler im LAN und übers Internet, ohne Konto, Lobby-Server oder VPN. Ein
-Spieler ist Host und verschickt einen Einladungscode, zum Beispiel über Discord.
-Derzeit ein Grundgerüst: Bis zu acht Spieler bewegen farbige Figuren (WASD oder
-Pfeiltasten). Das eigentliche Spiel baut darauf auf.
+Zusammen spielen im LAN und übers Internet, ohne Konto, Lobby-Server oder VPN. Man
+verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
+
+| Spiel | Spieler |
+|---|---|
+| Vier gewinnt | 2, alle anderen können zusehen |
+| Arena (Bewegen in Echtzeit, WASD oder Pfeiltasten) | bis zu 8 |
 
 ## Spielen
 
-1. **Host:** „Spiel erstellen“, dann „Einladung kopieren“ und verschicken.
-2. **Mitspieler:** Nachricht kopieren, dann „Mit kopiertem Code beitreten“. Text rund
-   um den Code stört nicht.
-3. **Im LAN:** Sichtbare Spiele erscheinen automatisch in der Liste.
+1. **Gruppe erstellen**, „Einladung kopieren“ und zum Beispiel über Discord schicken.
+2. Die anderen kopieren die Nachricht und klicken auf **„Mit kopiertem Code beitreten“**.
+   Text rund um den Code stört nicht. Im LAN erscheinen Gruppen von selbst in der Liste.
+3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**.
 
-Der Code enthält die IP-Adressen des Hosts und erlaubt den Beitritt. Er gehört
-deshalb nur in private Kanäle. Mit dem Ende der Runde wird er ungültig.
+Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
+
+In der Gruppe sind alle gleichberechtigt. Geht jemand, bleibt sie für die anderen
+bestehen, auch wenn es der Ersteller war. Nur ein laufendes Spiel endet, wenn der geht,
+der es gestartet hat. Reißt eine Verbindung ab, bleibt der Platz am Brett 45 Sekunden
+reserviert.
+
+- **Programm schließen:** Man ist offline, gehört aber weiter dazu.
+- **Gruppe verlassen:** Man gehört nicht mehr dazu und braucht für die Rückkehr einen Code.
+
+Der Code gilt, solange es die Gruppe gibt, und enthält IP-Adressen. Er gehört deshalb
+nur in private Kanäle. Mitglieder lassen sich nicht aussperren: Wer jemanden nicht mehr
+dabeihaben will, erstellt eine neue Gruppe.
 
 ## Braucht es einen Server?
 
 | Situation | Verbindung |
 |---|---|
 | LAN | direkt, auch ganz ohne Internet |
-| Host direkt erreichbar (IPv6, UPnP oder Portfreigabe für UDP 47800) | direkt, kein Server nötig |
-| Host und Gast hinter gewöhnlichen Routern | direkt; ein Relay hilft beim Aufbau |
+| Einer der beiden direkt erreichbar (IPv6, UPnP oder Portfreigabe für UDP 47800) | direkt, kein Server nötig |
+| Beide hinter gewöhnlichen Routern | direkt; ein Relay hilft beim Aufbau |
 | Direktverbindung unmöglich | über das Relay, Ende-zu-Ende verschlüsselt |
 
 Relays sind die öffentlichen Server des Iroh-Projekts: kostenlos, aber ohne Garantie
 und nur für Entwicklung und Tests gedacht. Für einen dauerhaften Betrieb sollte ein
 [eigenes Relay](https://docs.iroh.computer/iroh-services/relays/self-hosted) her,
 einzutragen in `crates/net/src/endpoint.rs`. Mit „Nur Direktverbindung“ wird gar kein
-fremder Server angesprochen.
+fremder Server angesprochen. „Wieder verbinden“ klappt dann übers Internet nur, wenn
+sich die IP-Adresse eines Mitglieds nicht geändert hat; sonst hilft ein neuer Code.
 
 ## Updates
 
-Nur gleiche Versionen spielen zusammen. Bei Unterschieden gibt der mit der neueren
-Version sie direkt an den anderen weiter: der Host an einen Gast oder, nach
-Zustimmung, ein Gast an den Host. Angenommen werden nur neuere Pakete mit der
-Signatur des Entwicklers. Vor dem Austausch muss die neue Version beweisen, dass sie
-auf dem Rechner startet.
+Nur gleiche Versionen spielen zusammen. Hat ein Mitglied eine neuere, bietet das
+Programm an, sie direkt von dort zu laden. Danach startet es neu und kehrt von selbst in
+die Gruppe zurück. Angenommen werden nur neuere Pakete mit der Signatur des Entwicklers,
+und vor dem Austausch muss die neue Version beweisen, dass sie auf dem Rechner startet.
 
 Weitergeben kann nur, wer das Paket `lancenter.update` neben dem Programm liegen hat.
 In den fertigen Archiven ist es enthalten.
@@ -45,8 +59,8 @@ In den fertigen Archiven ist es enthalten.
 
 1. `version` in `Cargo.toml` erhöhen, danach `cargo check` (aktualisiert `Cargo.lock`).
 2. `scripts/release.sh` ausführen.
-3. Ein Archiv aus `dist/` an einen Mitspieler geben, oder selbst damit spielen. Alle
-   anderen aktualisieren sich beim nächsten gemeinsamen Spiel.
+3. Selbst mit einem Archiv aus `dist/` in die Gruppe gehen. Alle anderen bekommen das
+   Update dort angeboten.
 
 Der Signaturschlüssel liegt außerhalb des Projekts, unter Linux in
 `~/.config/lancenter-release/signing.key`. **Unbedingt sichern:** Ohne ihn nimmt keine
@@ -64,8 +78,9 @@ cargo test --workspace
 
 | Crate | Aufgabe |
 |---|---|
-| `core` | Spiellogik, Vorhersage und Glättung; ohne Netz und Grafik |
-| `net` | Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
+| `games` | Regeln der Brettspiele; ohne Netz und Grafik |
+| `core` | Echtzeitlogik der Arena, Vorhersage und Glättung; ohne Netz und Grafik |
+| `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |
 | `headless` | Testspieler für die Kommandozeile |
@@ -74,28 +89,41 @@ cargo test --workspace
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 
 ```sh
-cargo run -p lancenter-headless -- host
+cargo run -p lancenter-headless -- create --four
 cargo run -p lancenter-headless -- join CODE
 ```
 
 `RUST_LOG=info` oder `RUST_LOG=iroh=debug` zeigt, was im Netzwerk passiert.
 
+### Ein Brettspiel hinzufügen
+
+1. Regeln als Modul in `crates/games`, nach dem Vorbild von `connect_four.rs`.
+2. Einträge in `BoardKind`, `Board` und `Move` (`games/src/lib.rs`) sowie in
+   `GameKind::ALL` (`net/src/matches.rs`).
+3. Darstellung im `client` nach dem Vorbild von `connect_four.rs`.
+
+Fehlt ein Eintrag, meldet das der Compiler; nur `GameKind::ALL` prüft er nicht. Das
+Netzwerk braucht keine Änderung: Der Rechner dessen, der das Spiel startet, prüft jeden
+Zug und schickt allen den neuen Stand.
+
 ### Was stabil bleiben muss
 
 Damit alte Versionen sich noch aktualisieren können, dürfen sich diese Formate nicht
 ändern: der Einladungscode (`net/src/invite.rs`), die LAN-Bekanntgabe
-(`net/src/lan.rs`), der Update-Kanal (`net/src/update.rs`) und das Paketformat
-(`update/src/bundle.rs`). Alles andere darf sich mit jeder Version ändern.
+(`net/src/lan.rs`), der Update-Kanal (`net/src/update.rs`), die gespeicherte Gruppe und
+die Kontaktdaten (`net/src/contact.rs`) sowie das Paketformat (`update/src/bundle.rs`). Alles andere darf sich mit jeder Version ändern.
 
 ## Sicherheit
 
-- Jede Verbindung ist mit TLS 1.3 verschlüsselt. Der Einladungscode enthält den
-  öffentlichen Schlüssel des Hosts, daher kann sich niemand dazwischenschalten.
-- Beitreten darf nur, wer das zufällige Geheimnis der Runde kennt. Im LAN sichtbare
-  Runden stehen dort jedem offen.
-- Der Host berechnet das Spiel verbindlich. Mitspieler schicken nur Tastendrücke, und
-  zusätzliche Pakete machen niemanden schneller.
-- Der Host selbst könnte schummeln. Das lässt sich ohne neutralen Server nicht
+- Jede Verbindung ist mit TLS 1.3 verschlüsselt. Geräte erkennen einander an ihrem
+  öffentlichen Schlüssel, daher kann sich niemand dazwischenschalten.
+- Beitreten darf nur, wer das zufällige Geheimnis der Gruppe kennt. Im LAN sichtbare
+  Gruppen stehen dort jedem offen.
+- Geräteschlüssel und Gruppe liegen im Benutzerordner (unter Linux `~/.config/lancenter`)
+  und sind unter Linux und macOS nur für den eigenen Benutzer lesbar.
+- Wer ein Spiel startet, dessen Rechner entscheidet verbindlich. Mitspieler schicken nur
+  Züge und Tastendrücke; ungültige bleiben ohne Wirkung.
+- Der Starter selbst könnte schummeln. Das lässt sich ohne neutralen Server nicht
   verhindern.
 
 ## Voraussetzungen

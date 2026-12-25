@@ -46,7 +46,7 @@ pub struct PlayerState {
     pub position: Position,
 }
 
-/// Zustand der Welt, wie ihn der Host regelmäßig verschickt.
+/// Zustand der Welt, wie ihn der ausrichtende Rechner regelmäßig verschickt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub tick: u32,
@@ -55,7 +55,7 @@ pub struct Snapshot {
     pub players: Vec<PlayerState>,
 }
 
-/// Verbindlicher Spielzustand beim Host.
+/// Verbindlicher Spielzustand beim ausrichtenden Rechner.
 #[derive(Debug, Default)]
 pub struct World {
     players: BTreeMap<PlayerId, Position>,

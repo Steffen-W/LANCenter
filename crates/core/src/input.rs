@@ -51,7 +51,7 @@ pub struct InputPacket {
     pub inputs: Vec<Input>,
 }
 
-/// Eingabepuffer des Hosts für einen Spieler.
+/// Eingabepuffer des ausrichtenden Rechners für einen Spieler.
 ///
 /// Er sortiert Wiederholungen aus und begrenzt das Tempo: Im Mittel wird
 /// höchstens eine Eingabe pro Schritt ausgeführt. Ein manipulierter Client kann

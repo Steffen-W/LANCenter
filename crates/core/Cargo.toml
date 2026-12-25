@@ -1,6 +1,6 @@
 [package]
 name = "lancenter-core"
-description = "Spiellogik ohne Netzwerk und Grafik"
+description = "Echtzeitlogik der Arena ohne Netzwerk und Grafik"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

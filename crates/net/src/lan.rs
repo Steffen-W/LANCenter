@@ -1,4 +1,4 @@
-//! Spielsuche im lokalen Netzwerk über mDNS.
+//! Gruppensuche im lokalen Netzwerk über mDNS.
 
 use std::collections::BTreeMap;
 
@@ -19,26 +19,28 @@ use crate::{
     invite::{Invite, Secret},
 };
 
-/// Eigener Dienstname, damit nur LANCenter-Runden auftauchen.
+/// Eigener Dienstname, damit nur LANCenter-Gruppen auftauchen.
 const SERVICE_NAME: &str = "lancenter";
 /// Obergrenze, falls jemand das LAN mit Einträgen flutet.
-const MAX_GAMES: usize = 32;
+const MAX_ENTRIES: usize = 64;
 
-/// Im LAN gefundene Runde.
+/// Im LAN gefundene Gruppe.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LanGame {
-    pub host_name: PlayerName,
+pub struct LanGroup {
+    /// Sichtbare Mitglieder.
+    pub names: Vec<PlayerName>,
+    /// Einladung eines dieser Mitglieder.
     pub invite: Invite,
 }
 
 /// Zusatzdaten der Bekanntgabe. Das Geheimnis ist absichtlich dabei: Eine
-/// sichtbare Runde steht jedem im LAN offen, aber niemandem außerhalb.
+/// sichtbare Gruppe steht jedem im LAN offen, aber niemandem außerhalb.
 /// Der Aufbau muss gleich bleiben, damit sich Versionen untereinander finden.
 #[derive(Serialize, Deserialize)]
 struct Announcement {
     version: Version,
     secret: Secret,
-    host_name: PlayerName,
+    name: PlayerName,
 }
 
 impl Announcement {
@@ -53,44 +55,53 @@ impl Announcement {
     }
 }
 
-/// Macht die Runde im LAN bekannt, solange der Rückgabewert existiert.
-/// Ohne Multicast läuft die Runde trotzdem, dann eben nur per Einladungscode.
-pub(crate) fn advertise(
+/// Findet andere Mitglieder im LAN und macht das eigene dort bekannt, falls
+/// `visible`. Gilt, solange der Rückgabewert existiert. Ohne Multicast läuft die
+/// Gruppe trotzdem, dann eben nur mit den bekannten Adressen.
+pub(crate) fn announce(
     endpoint: &Endpoint,
+    visible: bool,
     version: Version,
     secret: Secret,
-    host_name: &PlayerName,
+    name: &PlayerName,
 ) -> Option<MdnsAddressLookup> {
-    let announcement = Announcement { version, secret, host_name: host_name.clone() };
     let mdns = MdnsAddressLookup::builder()
         .service_name(SERVICE_NAME)
         .addr_filter(AddrFilter::ip_only())
+        .advertise(visible)
         .build(endpoint.id())
-        .inspect_err(|error| tracing::warn!(%error, "LAN-Bekanntgabe nicht möglich"))
+        .inspect_err(|error| tracing::warn!(%error, "LAN-Suche nicht möglich"))
         .ok()?;
-    endpoint.set_user_data_for_address_lookup(announcement.encode());
+    if visible {
+        let announcement = Announcement { version, secret, name: name.clone() };
+        endpoint.set_user_data_for_address_lookup(announcement.encode());
+    }
     endpoint.address_lookup().ok()?.add(mdns.clone());
     Some(mdns)
 }
 
 /// Laufende LAN-Suche.
 pub struct LanBrowser {
-    games: watch::Receiver<Vec<LanGame>>,
+    groups: watch::Receiver<Vec<LanGroup>>,
     _cancel_on_drop: DropGuard,
 }
 
 impl LanBrowser {
-    pub fn games(&self) -> Vec<LanGame> {
-        self.games.borrow().clone()
+    pub fn groups(&self) -> Vec<LanGroup> {
+        self.groups.borrow().clone()
     }
 }
 
-pub(crate) fn channel(cancel: CancellationToken) -> (LanBrowser, watch::Sender<Vec<LanGame>>) {
-    let (publisher, games) = watch::channel(Vec::new());
-    (LanBrowser { games, _cancel_on_drop: cancel.drop_guard() }, publisher)
+pub(crate) fn channel(cancel: CancellationToken) -> (LanBrowser, watch::Sender<Vec<LanGroup>>) {
+    let (publisher, groups) = watch::channel(Vec::new());
+    (LanBrowser { groups, _cancel_on_drop: cancel.drop_guard() }, publisher)
 }
 
-pub(crate) async fn browse(games: watch::Sender<Vec<LanGame>>, cancel: CancellationToken) {
+pub(crate) async fn browse(
+    own: Version,
+    groups: watch::Sender<Vec<LanGroup>>,
+    cancel: CancellationToken,
+) {
     // Die Suche braucht nur irgendeine Kennung und gibt selbst nichts bekannt.
     let mdns = match MdnsAddressLookup::builder()
         .service_name(SERVICE_NAME)
@@ -101,7 +112,7 @@ pub(crate) async fn browse(games: watch::Sender<Vec<LanGame>>, cancel: Cancellat
         Err(error) => return tracing::warn!(%error, "LAN-Suche nicht möglich"),
     };
     let mut events = mdns.subscribe().await;
-    let mut found: BTreeMap<EndpointId, LanGame> = BTreeMap::new();
+    let mut found: BTreeMap<EndpointId, (PlayerName, Invite)> = BTreeMap::new();
     loop {
         let event = tokio::select! {
             () = cancel.cancelled() => return,
@@ -110,10 +121,10 @@ pub(crate) async fn browse(games: watch::Sender<Vec<LanGame>>, cancel: Cancellat
         match event {
             Some(DiscoveryEvent::Discovered { endpoint_info, .. }) => {
                 let id = endpoint_info.endpoint_id;
-                if let Some(game) = parse(&endpoint_info)
-                    && (found.len() < MAX_GAMES || found.contains_key(&id))
+                if let Some(entry) = parse(&endpoint_info)
+                    && (found.len() < MAX_ENTRIES || found.contains_key(&id))
                 {
-                    found.insert(id, game);
+                    found.insert(id, entry);
                 }
             }
             Some(DiscoveryEvent::Expired { endpoint_id }) => {
@@ -122,18 +133,36 @@ pub(crate) async fn browse(games: watch::Sender<Vec<LanGame>>, cancel: Cancellat
             Some(_) => {}
             None => return,
         }
-        games.send_replace(found.values().cloned().collect());
+        groups.send_replace(combine(found.values(), own));
     }
 }
 
-fn parse(info: &EndpointInfo) -> Option<LanGame> {
+/// Fasst die Mitglieder derselben Gruppe zu einem Eintrag zusammen. Beigetreten
+/// wird möglichst über jemanden mit derselben Version.
+fn combine<'a>(
+    entries: impl Iterator<Item = &'a (PlayerName, Invite)>,
+    own: Version,
+) -> Vec<LanGroup> {
+    let mut groups: Vec<LanGroup> = Vec::new();
+    for (name, invite) in entries {
+        if let Some(group) = groups.iter_mut().find(|group| group.invite.same_group(invite)) {
+            group.names.push(name.clone());
+            if group.invite.version() != own {
+                group.invite = invite.clone();
+            }
+        } else {
+            groups.push(LanGroup { names: vec![name.clone()], invite: invite.clone() });
+        }
+    }
+    groups
+}
+
+fn parse(info: &EndpointInfo) -> Option<(PlayerName, Invite)> {
     let announcement = Announcement::decode(info.data.user_data()?)?;
     let addresses = info.data.addrs().filter(|address| address.is_ip()).cloned();
-    let host = EndpointAddr::from_parts(info.endpoint_id, addresses);
-    Some(LanGame {
-        host_name: announcement.host_name,
-        invite: Invite::new(announcement.version, host, announcement.secret, None),
-    })
+    let addr = EndpointAddr::from_parts(info.endpoint_id, addresses);
+    let invite = Invite::new(announcement.version, addr, announcement.secret, None);
+    Some((announcement.name, invite))
 }
 
 #[cfg(test)]
@@ -145,10 +174,26 @@ mod tests {
         let announcement = Announcement {
             version: Version { major: u16::MAX, minor: u16::MAX, patch: u16::MAX },
             secret: Secret::generate(),
-            host_name: "🎮".repeat(50).as_str().into(),
+            name: "🎮".repeat(50).as_str().into(),
         };
         let decoded = Announcement::decode(&announcement.encode().unwrap()).unwrap();
-        assert_eq!(decoded.host_name, announcement.host_name);
+        assert_eq!(decoded.name, announcement.name);
         assert_eq!(decoded.secret, announcement.secret);
+    }
+
+    #[test]
+    fn members_of_one_group_share_an_entry() {
+        let version = |major| Version { major, minor: 0, patch: 0 };
+        let entry = |name: &str, major, secret| {
+            let addr = EndpointAddr::new(SecretKey::generate().public());
+            (PlayerName::from(name), Invite::new(version(major), addr, secret, None))
+        };
+        let (ours, other) = (Secret::generate(), Secret::generate());
+        let entries =
+            [entry("A", 1, ours), entry("X", 2, other), entry("B", 2, ours), entry("C", 1, ours)];
+        let groups = combine(entries.iter(), version(2));
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].names, ["A".into(), "B".into(), "C".into()]);
+        assert_eq!(groups[0].invite, entries[2].1);
     }
 }

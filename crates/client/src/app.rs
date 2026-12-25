@@ -1,21 +1,21 @@
 use arboard::Clipboard;
-use lancenter_net::{HostConfig, Invite, LanBrowser, Net};
+use lancenter_net::{Entry, GroupConfig, Invite, LanBrowser, LanGroup, Net, Profile, SavedGroup};
 use lancenter_update::{Release, StagedUpdate};
 use macroquad::prelude::*;
 
 use crate::{
+    group::{GroupScreen, Outcome},
     restart::{Handover, Restart},
-    round::{self, Round},
     settings::Settings,
     ui::{Align, MUTED, PANEL, TEXT, Ui, WARNING},
-    update::{self, UpdateScreen},
 };
 
-/// So viele LAN-Runden passen in die Liste.
-const VISIBLE_GAMES: usize = 6;
+/// So viele LAN-Gruppen passen in die Liste.
+const VISIBLE_GROUPS: usize = 6;
 
 pub(crate) struct App {
     settings: Settings,
+    profile: Profile,
     /// Bleibt geöffnet, weil der Inhalt unter Linux sonst verloren ginge.
     clipboard: Option<Clipboard>,
     release: Release,
@@ -24,41 +24,41 @@ pub(crate) struct App {
 }
 
 enum Screen {
-    Menu { browser: LanBrowser, notice: Option<String> },
-    Round(Box<Round>),
-    Update(UpdateScreen),
+    Menu(Menu),
+    Group(Box<GroupScreen>),
     Installing(Box<Installation>),
+}
+
+struct Menu {
+    browser: LanBrowser,
+    /// Frühere Gruppe, in die man zurückkehren kann.
+    saved: Option<SavedGroup>,
+    notice: Option<String>,
 }
 
 struct Installation {
     /// Wird erst nach dem ersten Bild entnommen, damit die Meldung sichtbar ist.
     update: Option<StagedUpdate>,
     announced: bool,
-    join: Option<Invite>,
-}
-
-enum Action {
-    Host,
-    Join(Invite),
-    Fail(String),
+    group: Option<SavedGroup>,
 }
 
 impl App {
-    pub(crate) fn new(net: &Net, release: Release, handover: Handover) -> Self {
+    pub(crate) fn new(net: &Net, release: Release, profile: Profile, handover: Handover) -> Self {
+        let notice =
+            handover.updated.then(|| format!("Auf Version {} aktualisiert", release.version));
         let mut app = Self {
             settings: Settings::load(),
             clipboard: Clipboard::new()
                 .inspect_err(|error| eprintln!("Zwischenablage nicht verfügbar: {error}"))
                 .ok(),
-            screen: menu(net, None),
+            screen: menu(net, &profile, notice),
             restart: None,
+            profile,
             release,
         };
-        if let Some(invite) = handover.join {
-            app.join(net, invite);
-        } else if handover.updated {
-            let notice = format!("Auf Version {} aktualisiert", app.release.version);
-            app.screen = menu(net, Some(notice));
+        if let Some(group) = handover.group {
+            app.enter(net, Entry::Resume(group), false);
         }
         app
     }
@@ -67,29 +67,31 @@ impl App {
         self.restart.is_some()
     }
 
-    /// Beendet alle Verbindungen und liefert den gewünschten Neustart.
+    /// Beendet alle Verbindungen, gibt das Profil frei und liefert den
+    /// gewünschten Neustart.
     pub(crate) fn into_restart(self) -> Option<Restart> {
         self.restart
     }
 
     pub(crate) fn frame(&mut self, net: &Net, ui: &Ui) {
         let following = match &mut self.screen {
-            Screen::Menu { .. } => {
-                self.menu(net, ui);
+            Screen::Menu(state) => {
+                let entry = state.frame(ui, &mut self.settings, &self.release, &mut self.clipboard);
+                if let Some(entry) = entry {
+                    let keep_previous = state.saved.is_some();
+                    self.settings.name = self.settings.player_name().to_string();
+                    self.settings.save();
+                    self.enter(net, entry, keep_previous);
+                }
                 None
             }
-            Screen::Round(round) => {
-                round.frame(ui, &mut self.clipboard).map(|outcome| match outcome {
-                    round::Outcome::Left => menu(net, None),
-                    round::Outcome::Ended(reason) => menu(net, Some(reason.to_string())),
-                    round::Outcome::Install(update) => installing(update, None),
-                })
-            }
-            Screen::Update(update) => {
-                update.frame(net, ui, &self.settings).map(|outcome| match outcome {
-                    update::Outcome::Cancelled => menu(net, None),
-                    update::Outcome::Finished(notice) => menu(net, Some(notice)),
-                    update::Outcome::Install(update, invite) => installing(update, Some(invite)),
+            Screen::Group(group) => {
+                group.frame(ui, &mut self.clipboard, &self.profile).map(|outcome| match outcome {
+                    Outcome::Left => None,
+                    Outcome::Ended(reason) => {
+                        Some(menu(net, &self.profile, Some(reason.to_string())))
+                    }
+                    Outcome::Install(update, group) => Some(installing(update, group)),
                 })
             }
             Screen::Installing(installation) => {
@@ -101,143 +103,171 @@ impl App {
                 let Some(update) = installation.update.take() else { return };
                 match update.install(&self.release) {
                     Ok(installed) => {
-                        self.restart = Some(Restart::new(installed, installation.join.take()));
+                        self.restart = Some(Restart::new(installed, installation.group.take()));
                         None
                     }
-                    Err(error) => Some(menu(net, Some(error.to_string()))),
+                    Err(error) => Some(Some(menu(net, &self.profile, Some(error.to_string())))),
                 }
             }
         };
-        if let Some(screen) = following {
-            // Übrig gebliebene Tastendrücke gehören nicht ins Namensfeld.
-            clear_input_queue();
-            self.screen = screen;
+        match following {
+            None => {}
+            Some(Some(screen)) => self.show(screen),
+            Some(None) => self.leave(net),
         }
     }
 
-    /// Tritt bei oder gleicht zuerst die Versionen an.
-    fn join(&mut self, net: &Net, invite: Invite) {
-        self.screen = if invite.version() == self.release.version {
-            let (name, mode) = (self.settings.player_name(), self.settings.network_mode());
-            Screen::Round(Box::new(Round::new(net.join(invite, name, mode))))
-        } else {
-            match UpdateScreen::new(invite, &self.release) {
-                Ok(update) => Screen::Update(update),
-                Err(notice) => menu(net, Some(notice)),
-            }
-        };
+    fn show(&mut self, screen: Screen) {
+        // Übrig gebliebene Tastendrücke gehören nicht ins Namensfeld.
+        clear_input_queue();
+        self.screen = screen;
     }
 
-    fn menu(&mut self, net: &Net, ui: &Ui) {
-        let Screen::Menu { browser, notice } = &mut self.screen else { return };
-        let mut action = None;
+    fn leave(&mut self, net: &Net) {
+        if matches!(&self.screen, Screen::Group(group) if group.is_saved()) {
+            self.profile.forget_group();
+        }
+        clear_input_queue();
+        let previous = std::mem::replace(&mut self.screen, menu(net, &self.profile, None));
+        if let Screen::Group(group) = previous {
+            group.leave();
+        }
+    }
 
-        ui.text("LANCenter", 640.0, 100.0, 52.0, TEXT, Align::Center);
-        ui.text(
-            "Zusammen spielen – im LAN und übers Internet",
-            640.0,
-            138.0,
-            18.0,
-            MUTED,
-            Align::Center,
-        );
+    fn enter(&mut self, net: &Net, entry: Entry, keep_previous: bool) {
+        // Wer zurückkehrt, ersetzt nichts.
+        let keep_previous = keep_previous && !matches!(entry, Entry::Resume(_));
+        let group = net.enter(GroupConfig {
+            identity: self.profile.identity().clone(),
+            name: self.settings.player_name(),
+            mode: self.settings.network_mode(),
+            visible_in_lan: self.settings.visible_in_lan,
+            entry,
+        });
+        let screen = GroupScreen::new(group, self.release.version, keep_previous);
+        self.show(Screen::Group(Box::new(screen)));
+    }
+}
 
-        ui.panel(Rect::new(70.0, 180.0, 550.0, 440.0), PANEL);
-        ui.text("Dein Name", 100.0, 220.0, 17.0, MUTED, Align::Left);
-        ui.name_field(Rect::new(100.0, 232.0, 490.0, 46.0), &mut self.settings.name);
-        if ui.button(Rect::new(100.0, 304.0, 490.0, 58.0), "Spiel erstellen", true) {
-            action = Some(Action::Host);
+impl Menu {
+    /// Liefert, wie es in eine Gruppe gehen soll.
+    fn frame(
+        &mut self,
+        ui: &Ui,
+        settings: &mut Settings,
+        release: &Release,
+        clipboard: &mut Option<Clipboard>,
+    ) -> Option<Entry> {
+        ui.text("LANCenter", 640.0, 90.0, 52.0, TEXT, Align::Center);
+        let subtitle = "Zusammen spielen – im LAN und übers Internet";
+        ui.text(subtitle, 640.0, 126.0, 18.0, MUTED, Align::Center);
+        if let Some(notice) = &self.notice {
+            ui.text(notice, 640.0, 690.0, 20.0, WARNING, Align::Center);
+        }
+        let version = format!("Version {}", release.version);
+        ui.text(&version, 1210.0, 700.0, 14.0, MUTED, Align::Right);
+
+        let nearby = self.nearby(ui, release);
+        self.own(ui, settings, clipboard).or(nearby)
+    }
+
+    /// Linke Seite: Name, Einstieg und Einstellungen.
+    fn own(
+        &mut self,
+        ui: &Ui,
+        settings: &mut Settings,
+        clipboard: &mut Option<Clipboard>,
+    ) -> Option<Entry> {
+        const LEFT: f32 = 100.0;
+        let mut entry = None;
+        ui.panel(Rect::new(70.0, 156.0, 550.0, 500.0), PANEL);
+        ui.text("Dein Name", LEFT, 190.0, 17.0, MUTED, Align::Left);
+        ui.name_field(Rect::new(LEFT, 200.0, 490.0, 44.0), &mut settings.name);
+
+        let mut y = 264.0;
+        if let Some(saved) = &self.saved {
+            if ui.button(Rect::new(LEFT, y, 490.0, 52.0), "Wieder verbinden", true) {
+                entry = Some(Entry::Resume(saved.clone()));
+            }
+            let mut names: Vec<_> = saved.names().map(ToString::to_string).collect();
+            if names.len() > 3 {
+                let more = names.split_off(3).len();
+                names.push(format!("{more} weiteren"));
+            }
+            let hint = if names.is_empty() {
+                "Zuletzt erstellte Gruppe, noch ohne Mitglieder".into()
+            } else {
+                format!("Gruppe mit {}", names.join(", "))
+            };
+            ui.text(&hint, LEFT, y + 72.0, 14.0, MUTED, Align::Left);
+            y += 90.0;
+        }
+        if ui.button(Rect::new(LEFT, y, 490.0, 52.0), "Neue Gruppe erstellen", true) {
+            entry = Some(Entry::Create);
         }
         let paste = (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::LeftSuper))
             && is_key_pressed(KeyCode::V);
-        if ui.button(Rect::new(100.0, 378.0, 490.0, 58.0), "Mit kopiertem Code beitreten", true)
-            || paste
-        {
-            action = Some(match invite_from(&mut self.clipboard) {
-                Ok(invite) => Action::Join(invite),
-                Err(message) => Action::Fail(message),
-            });
-        }
-        ui.text(
-            "Einladung in Discord kopieren, dann hier klicken",
-            100.0,
-            460.0,
-            15.0,
-            MUTED,
-            Align::Left,
-        );
-        ui.checkbox(100.0, 494.0, "Mein Spiel im LAN anzeigen", &mut self.settings.visible_in_lan);
-        ui.checkbox(
-            100.0,
-            532.0,
-            "Nur Direktverbindung, keine Hilfsserver",
-            &mut self.settings.direct_only,
-        );
-        ui.text(
-            "Internet klappt dann nur, wenn der Host direkt erreichbar ist",
-            134.0,
-            574.0,
-            14.0,
-            MUTED,
-            Align::Left,
-        );
-
-        ui.panel(Rect::new(660.0, 180.0, 550.0, 440.0), PANEL);
-        ui.text("Spiele im lokalen Netzwerk", 690.0, 220.0, 17.0, MUTED, Align::Left);
-        let games = browser.games();
-        if games.is_empty() {
-            ui.text("Suche läuft …", 690.0, 262.0, 18.0, MUTED, Align::Left);
-        }
-        for (row, game) in games.iter().take(VISIBLE_GAMES).enumerate() {
-            let y = 236.0 + row as f32 * 60.0;
-            ui.text(game.host_name.as_str(), 690.0, y + 32.0, 20.0, TEXT, Align::Left);
-            if game.invite.version() != self.release.version {
-                let version = format!("Version {}", game.invite.version());
-                ui.text(&version, 1024.0, y + 31.0, 14.0, WARNING, Align::Right);
-            }
-            if ui.button(Rect::new(1040.0, y, 140.0, 48.0), "Beitreten", true) {
-                action = Some(Action::Join(game.invite.clone()));
+        let join = Rect::new(LEFT, y + 64.0, 490.0, 52.0);
+        if ui.button(join, "Mit kopiertem Code beitreten", true) || paste {
+            match invite_from(clipboard) {
+                Ok(invite) => entry = Some(Entry::Join(invite)),
+                Err(message) => self.notice = Some(message),
             }
         }
-        if games.len() > VISIBLE_GAMES {
-            let more = format!("und {} weitere", games.len() - VISIBLE_GAMES);
-            ui.text(&more, 690.0, 610.0, 15.0, MUTED, Align::Left);
-        }
-        if let Some(notice) = notice {
-            ui.text(notice, 640.0, 668.0, 20.0, WARNING, Align::Center);
-        }
+        let hint = "Einladung in Discord kopieren, dann hier klicken";
+        ui.text(hint, LEFT, y + 136.0, 14.0, MUTED, Align::Left);
 
-        let version = format!("Version {}", self.release.version);
-        ui.text(&version, 1210.0, 700.0, 14.0, MUTED, Align::Right);
+        ui.checkbox(LEFT, 548.0, "Im LAN anzeigen", &mut settings.visible_in_lan);
+        ui.text("Dort kann dann jeder beitreten", 134.0, 584.0, 14.0, MUTED, Align::Left);
+        let label = "Nur Direktverbindung, keine Hilfsserver";
+        ui.checkbox(LEFT, 600.0, label, &mut settings.direct_only);
+        let hint = "Internet klappt dann nur, wenn jemand direkt erreichbar ist";
+        ui.text(hint, 134.0, 636.0, 14.0, MUTED, Align::Left);
+        entry
+    }
 
-        if let Some(Action::Fail(message)) = action {
-            *notice = Some(message);
-            return;
+    /// Rechte Seite: Gruppen im lokalen Netzwerk.
+    fn nearby(&self, ui: &Ui, release: &Release) -> Option<Entry> {
+        let mut entry = None;
+        ui.panel(Rect::new(660.0, 156.0, 550.0, 500.0), PANEL);
+        ui.text("Gruppen im lokalen Netzwerk", 690.0, 190.0, 17.0, MUTED, Align::Left);
+        let groups = self.browser.groups();
+        if groups.is_empty() {
+            ui.text("Suche läuft …", 690.0, 232.0, 18.0, MUTED, Align::Left);
         }
-        let Some(action) = action else { return };
-        self.settings.name = self.settings.player_name().to_string();
-        self.settings.save();
-        match action {
-            Action::Fail(_) => {}
-            Action::Join(invite) => self.join(net, invite),
-            Action::Host => {
-                let session = net.host(HostConfig {
-                    name: self.settings.player_name(),
-                    mode: self.settings.network_mode(),
-                    visible_in_lan: self.settings.visible_in_lan,
-                });
-                self.screen = Screen::Round(Box::new(Round::new(session)));
+        for (row, group) in groups.iter().take(VISIBLE_GROUPS).enumerate() {
+            let y = 210.0 + row as f32 * 64.0;
+            ui.text(&title(group), 690.0, y + 32.0, 18.0, TEXT, Align::Left);
+            if group.invite.version() != release.version {
+                let version = format!("Version {}", group.invite.version());
+                ui.text(&version, 690.0, y + 52.0, 13.0, WARNING, Align::Left);
+            }
+            if ui.button(Rect::new(1040.0, y + 4.0, 140.0, 46.0), "Beitreten", true) {
+                entry = Some(Entry::Join(group.invite.clone()));
             }
         }
+        if groups.len() > VISIBLE_GROUPS {
+            let more = format!("und {} weitere", groups.len() - VISIBLE_GROUPS);
+            ui.text(&more, 690.0, 636.0, 15.0, MUTED, Align::Left);
+        }
+        entry
     }
 }
 
-fn menu(net: &Net, notice: Option<String>) -> Screen {
-    Screen::Menu { browser: net.browse_lan(), notice }
+fn title(group: &LanGroup) -> String {
+    let first = group.names.first().map_or("?", |name| name.as_str());
+    match group.names.len() {
+        0 | 1 => first.into(),
+        count => format!("{first} und {} weitere", count - 1),
+    }
 }
 
-fn installing(update: StagedUpdate, join: Option<Invite>) -> Screen {
-    Screen::Installing(Box::new(Installation { update: Some(update), announced: false, join }))
+fn menu(net: &Net, profile: &Profile, notice: Option<String>) -> Screen {
+    Screen::Menu(Menu { browser: net.browse_lan(), saved: profile.load_group(), notice })
+}
+
+fn installing(update: StagedUpdate, group: Option<SavedGroup>) -> Screen {
+    Screen::Installing(Box::new(Installation { update: Some(update), announced: false, group }))
 }
 
 fn invite_from(clipboard: &mut Option<Clipboard>) -> Result<Invite, String> {

@@ -1,0 +1,332 @@
+//! Gruppe aus Sicht der Oberfläche.
+//!
+//! Alle Mitglieder sind gleichberechtigt und direkt miteinander verbunden. Die
+//! Gruppe besteht, solange irgendein Mitglied online ist. Die Arbeit im
+//! Hintergrund erledigt [`crate::actor`].
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use iroh::{EndpointId, endpoint::Connection};
+use lancenter_core::{InputPacket, Snapshot};
+use lancenter_games::Move;
+use lancenter_update::Version;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+use crate::{
+    GameKind, Identity, Invite, NetworkMode, PlayerName, SavedGroup, Transfer,
+    contact::Contact,
+    link::{Departure, LinkInfo, Streams},
+    matches::{MatchId, MatchInfo},
+    protocol::{Hello, Message, Packet},
+    update::{self, TransferDriver},
+};
+
+/// Kennung eines Mitglieds: der öffentliche Schlüssel seines Geräts.
+pub type MemberId = EndpointId;
+
+/// So viele Mitglieder können gleichzeitig online sein.
+pub const MAX_MEMBERS: usize = 8;
+/// Treten zwei Neue gleichzeitig über verschiedene Mitglieder bei, können es kurz
+/// mehr sein. Hier ist aber endgültig Schluss.
+pub(crate) const MAX_LINKED: usize = 11;
+
+pub struct GroupConfig {
+    pub identity: Identity,
+    pub name: PlayerName,
+    pub mode: NetworkMode,
+    /// Gruppe im lokalen Netzwerk anzeigen. Dort kann dann jeder beitreten.
+    pub visible_in_lan: bool,
+    pub entry: Entry,
+}
+
+/// Wie man in die Gruppe kommt.
+pub enum Entry {
+    Create,
+    Join(Invite),
+    /// Zurück in eine frühere Gruppe. Klappt auch, wenn gerade niemand da ist:
+    /// Sobald ein Mitglied online kommt, verbinden sich beide.
+    Resume(SavedGroup),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupStatus {
+    Connecting,
+    Active,
+    Ended(EndReason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EndReason {
+    #[error("Dieser Einladungscode gilt nicht mehr")]
+    InvalidInvite,
+    #[error("Die Gruppe ist bereits voll")]
+    Full,
+    #[error("Niemand erreichbar: Ist das einladende Mitglied noch online?")]
+    Unreachable,
+    #[error("Das Netzwerk konnte nicht gestartet werden: {0}")]
+    Network(String),
+}
+
+/// Was man anderen schicken kann und wie weit es reicht.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteInfo {
+    pub invite: Invite,
+    pub reachability: Reachability,
+    /// Lokaler UDP-Port, etwa für eine Portfreigabe im Router.
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reachability {
+    /// Die Internetadressen werden noch ermittelt.
+    Checking,
+    /// Verbindungen aus dem Internet klappen notfalls über ein Relay.
+    Internet,
+    /// Es gibt eine öffentliche Adresse; ob der Router Verbindungen dorthin
+    /// durchlässt, lässt sich ohne fremde Hilfe nicht prüfen.
+    PublicAddress,
+    LanOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub id: MemberId,
+    pub name: PlayerName,
+    pub presence: Presence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// Dieser Rechner.
+    Me,
+    /// `None`, bis der Weg feststeht.
+    Online(Option<LinkInfo>),
+    /// Abgebrochen, wird gerade wieder aufgebaut.
+    Interrupted,
+    Offline,
+    /// Erreichbar, spielt aber eine andere Version.
+    OtherVersion(Version),
+}
+
+/// Ein Spiel innerhalb der Gruppe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchKey {
+    /// Auf dessen Rechner läuft das Spiel.
+    pub starter: MemberId,
+    pub id: MatchId,
+}
+
+/// Meldung für die Oberfläche. Die Nummer unterscheidet gleichlautende.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub number: u32,
+    pub text: String,
+}
+
+/// Vollständiger Zustand der Gruppe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupView {
+    pub status: GroupStatus,
+    pub me: MemberId,
+    /// Dieser Rechner zuerst.
+    pub members: Vec<Member>,
+    pub matches: Vec<(MatchKey, MatchInfo)>,
+    /// Spiel, an dem man teilnimmt. Kurz nach dem Beitritt steht man dort
+    /// eventuell noch nicht unter den Mitspielern.
+    pub playing: Option<MatchKey>,
+    pub invite: Option<InviteInfo>,
+    /// Zum Speichern; `None`, solange noch kein Beitritt gelungen ist.
+    pub saved: Option<SavedGroup>,
+    pub notice: Option<Notice>,
+}
+
+impl GroupView {
+    pub fn match_info(&self, key: MatchKey) -> Option<&MatchInfo> {
+        self.matches.iter().find(|(other, _)| *other == key).map(|(_, info)| info)
+    }
+
+    pub fn member(&self, id: MemberId) -> Option<&Member> {
+        self.members.iter().find(|member| member.id == id)
+    }
+}
+
+pub(crate) enum Command {
+    Start(GameKind),
+    Join(MatchKey),
+    LeaveMatch,
+    Play(Move),
+    Rematch,
+    Forget(MemberId),
+    FetchUpdate(MemberId, TransferDriver),
+    Interrupt,
+}
+
+/// Mitgliedschaft in einer Gruppe. Wird sie verworfen, ist man für die anderen
+/// offline, bleibt aber Mitglied.
+pub struct Group {
+    view: watch::Receiver<GroupView>,
+    commands: mpsc::UnboundedSender<Command>,
+    inputs: mpsc::Sender<(MatchId, InputPacket)>,
+    snapshots: mpsc::Receiver<(MatchId, Snapshot)>,
+    leaving: Arc<AtomicBool>,
+    _cancel_on_drop: DropGuard,
+}
+
+impl Group {
+    pub fn view(&self) -> GroupView {
+        self.view.borrow().clone()
+    }
+
+    /// Verlässt die Gruppe endgültig; die anderen vergessen dieses Mitglied.
+    pub fn leave(self) {
+        self.leaving.store(true, Ordering::Release);
+    }
+
+    /// Startet ein Spiel und nimmt selbst daran teil.
+    pub fn start_match(&self, kind: GameKind) {
+        self.command(Command::Start(kind));
+    }
+
+    pub fn join_match(&self, key: MatchKey) {
+        self.command(Command::Join(key));
+    }
+
+    /// Zurück in die Gruppe. Ein selbst gestartetes Spiel endet damit für alle.
+    pub fn leave_match(&self) {
+        self.command(Command::LeaveMatch);
+    }
+
+    pub fn play(&self, action: Move) {
+        self.command(Command::Play(action));
+    }
+
+    pub fn rematch(&self) {
+        self.command(Command::Rematch);
+    }
+
+    /// Schickt Eingaben für die Arena. Bei Überlast entfallen sie; das nächste
+    /// Paket enthält sie noch einmal.
+    pub fn send_input(&self, id: MatchId, input: InputPacket) {
+        self.inputs.try_send((id, input)).ok();
+    }
+
+    /// Nächster eingetroffener Zustand der Arena, ohne zu warten.
+    pub fn poll_snapshot(&mut self) -> Option<(MatchId, Snapshot)> {
+        self.snapshots.try_recv().ok()
+    }
+
+    /// Entfernt ein Mitglied, das nicht mehr kommt, aus der eigenen Liste.
+    pub fn forget(&self, member: MemberId) {
+        self.command(Command::Forget(member));
+    }
+
+    /// Lädt die neuere Version eines Mitglieds herunter.
+    pub fn fetch_update(&self, member: MemberId) -> Transfer {
+        let (transfer, driver) = update::channel();
+        self.command(Command::FetchUpdate(member, driver));
+        transfer
+    }
+
+    /// Kappt alle Verbindungen, als wäre das Netzwerk kurz ausgefallen.
+    #[doc(hidden)]
+    pub fn interrupt(&self) {
+        self.command(Command::Interrupt);
+    }
+
+    fn command(&self, command: Command) {
+        // Schlägt nur fehl, wenn die Gruppe bereits beendet ist.
+        self.commands.send(command).ok();
+    }
+}
+
+/// Hintergrundseite der [`Group`].
+pub(crate) struct Driver {
+    pub view: watch::Sender<GroupView>,
+    pub commands: mpsc::UnboundedReceiver<Command>,
+    pub inputs: mpsc::Receiver<(MatchId, InputPacket)>,
+    pub snapshots: mpsc::Sender<(MatchId, Snapshot)>,
+    pub leaving: Arc<AtomicBool>,
+    pub cancel: CancellationToken,
+}
+
+pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
+    let (view_tx, view) = watch::channel(GroupView {
+        status: GroupStatus::Connecting,
+        me,
+        members: vec![Member { id: me, name, presence: Presence::Me }],
+        matches: Vec::new(),
+        playing: None,
+        invite: None,
+        saved: None,
+        notice: None,
+    });
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    let (inputs, inputs_rx) = mpsc::channel(16);
+    let (snapshots_tx, snapshots) = mpsc::channel(64);
+    let leaving = Arc::new(AtomicBool::new(false));
+    let cancel = CancellationToken::new();
+    let group = Group {
+        view,
+        commands,
+        inputs,
+        snapshots,
+        leaving: leaving.clone(),
+        _cancel_on_drop: cancel.clone().drop_guard(),
+    };
+    let driver = Driver {
+        view: view_tx,
+        commands: commands_rx,
+        inputs: inputs_rx,
+        snapshots: snapshots_tx,
+        leaving,
+        cancel,
+    };
+    (group, driver)
+}
+
+/// Was Verbindungen dem Gruppen-Task melden.
+pub(crate) enum Event {
+    /// Jemand mit gültigem Geheimnis möchte sich verbinden.
+    Arrived {
+        connection: Connection,
+        streams: Streams,
+        hello: Hello,
+    },
+    /// Ergebnis des eigenen Verbindungsaufbaus.
+    Dialed {
+        peer: MemberId,
+        result: Dialed,
+    },
+    OtherVersion {
+        contact: Contact,
+        version: Version,
+    },
+    Message {
+        peer: MemberId,
+        number: u64,
+        message: Message,
+    },
+    Packet {
+        peer: MemberId,
+        number: u64,
+        packet: Packet,
+    },
+    Closed {
+        peer: MemberId,
+        number: u64,
+        departure: Departure,
+    },
+}
+
+#[expect(clippy::large_enum_variant, reason = "entsteht nur einmal je Verbindungsaufbau")]
+pub(crate) enum Dialed {
+    Linked { connection: Connection, streams: Streams, session: u64, contact: Contact },
+    Duplicate,
+    Rejected(crate::protocol::RejectReason),
+    OtherVersion { version: Version, name: PlayerName },
+    Unreachable,
+}

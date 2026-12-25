@@ -2,7 +2,7 @@
 //! jeder Fenstergröße anpasst.
 
 use lancenter_core::{WORLD_HEIGHT, WORLD_WIDTH};
-use lancenter_net::{MAX_NAME_CHARS, PlayerName};
+use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
 use macroquad::prelude::*;
 
 pub(crate) const BACKGROUND: Color = Color::new(0.07, 0.08, 0.11, 1.0);
@@ -13,7 +13,7 @@ pub(crate) const GOOD: Color = Color::new(0.38, 0.82, 0.53, 1.0);
 pub(crate) const WARNING: Color = Color::new(1.0, 0.74, 0.35, 1.0);
 const ACCENT: Color = Color::new(0.22, 0.46, 0.92, 1.0);
 const ACCENT_HOVER: Color = Color::new(0.31, 0.55, 1.0, 1.0);
-const FIELD: Color = Color::new(0.18, 0.21, 0.28, 1.0);
+pub(crate) const FIELD: Color = Color::new(0.18, 0.21, 0.28, 1.0);
 
 const FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 
@@ -51,6 +51,33 @@ impl Ui {
     pub(crate) fn outline(&self, area: Rect, color: Color) {
         let r = self.to_screen(area);
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * self.scale, color);
+    }
+
+    pub(crate) fn circle(&self, center: Vec2, radius: f32, color: Color) {
+        let center = self.offset + center * self.scale;
+        draw_poly(center.x, center.y, 48, radius * self.scale, 0.0, color);
+    }
+
+    pub(crate) fn ring(&self, center: Vec2, radius: f32, color: Color) {
+        let center = self.offset + center * self.scale;
+        draw_poly_lines(center.x, center.y, 48, radius * self.scale, 0.0, 5.0 * self.scale, color);
+    }
+
+    /// Kleiner Punkt vor einem Listeneintrag.
+    pub(crate) fn dot(&self, center: Vec2, color: Color) {
+        self.circle(center, 5.0, color);
+    }
+
+    pub(crate) fn clicked(&self, area: Rect) -> bool {
+        self.hovered(area) && is_mouse_button_pressed(MouseButton::Left)
+    }
+
+    /// Unauffällige Schaltfläche mit einem einzelnen Zeichen.
+    pub(crate) fn small_button(&self, area: Rect, label: &str) -> bool {
+        let color = if self.hovered(area) { TEXT } else { MUTED };
+        let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0 + 6.0);
+        self.text(label, x, y, 18.0, color, Align::Center);
+        self.clicked(area)
     }
 
     pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {
@@ -100,7 +127,7 @@ impl Ui {
             color,
             Align::Center,
         );
-        hovered && is_mouse_button_pressed(MouseButton::Left)
+        enabled && self.clicked(area)
     }
 
     pub(crate) fn checkbox(&self, x: f32, y: f32, label: &str, value: &mut bool) {
@@ -138,7 +165,7 @@ impl Ui {
         self.text(&format!("{value}{cursor}"), area.x + 14.0, baseline, 20.0, TEXT, Align::Left);
     }
 
-    fn hovered(&self, area: Rect) -> bool {
+    pub(crate) fn hovered(&self, area: Rect) -> bool {
         self.to_screen(area).contains(mouse_position().into())
     }
 
@@ -153,5 +180,24 @@ impl Ui {
             area.w * self.scale,
             area.h * self.scale,
         )
+    }
+}
+
+/// Verbindung eines Mitglieds in Worten.
+pub(crate) fn presence_text(presence: Presence) -> (String, Color) {
+    match presence {
+        Presence::Me => ("du".into(), MUTED),
+        Presence::Online(None) => ("verbunden".into(), GOOD),
+        Presence::Online(Some(link)) => {
+            let ping = link.ping.as_millis();
+            if link.relayed {
+                (format!("Relay · {ping} ms"), WARNING)
+            } else {
+                (format!("direkt · {ping} ms"), GOOD)
+            }
+        }
+        Presence::Interrupted => ("unterbrochen".into(), WARNING),
+        Presence::Offline => ("offline".into(), MUTED),
+        Presence::OtherVersion(version) => (format!("Version {version}"), WARNING),
     }
 }

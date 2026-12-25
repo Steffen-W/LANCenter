@@ -1,12 +1,14 @@
 use std::{fmt, net::IpAddr};
 
-use iroh::{EndpointAddr, TransportAddr};
+use iroh::EndpointAddr;
 use iroh_tickets::{ParseError, Ticket};
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
-/// Zufälliges Geheimnis einer Runde. Nur wer es kennt, darf beitreten.
+use crate::contact::usable;
+
+/// Zufälliges Geheimnis einer Gruppe. Nur wer es kennt, darf beitreten.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Secret([u8; 16]);
 
@@ -32,10 +34,11 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Alles, was ein Mitspieler zum Beitreten braucht.
+/// Alles, was ein neues Mitglied zum Beitreten braucht.
 ///
-/// Der Host verschickt sie als Text, zum Beispiel über Discord. Der enthaltene
-/// öffentliche Schlüssel stellt sicher, dass man wirklich beim Host landet.
+/// Jedes Mitglied kann sie als Text verschicken, zum Beispiel über Discord. Der
+/// enthaltene öffentliche Schlüssel stellt sicher, dass man wirklich bei diesem
+/// Mitglied landet. Sie gilt, solange die Gruppe besteht.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invite {
     version: Version,
@@ -54,32 +57,30 @@ pub enum InviteError {
 }
 
 impl Invite {
-    /// Begrenzt sowohl die Länge des Codes als auch die Zahl der Ziele, die ein
-    /// fremder Code anwählen lassen kann.
-    const MAX_ADDRESSES: usize = 12;
     const MAX_CODE_LENGTH: usize = 2000;
 
-    /// `primary` ist die wichtigste eigene Adresse; sie entfällt beim Kürzen zuletzt.
+    /// `primary` ist die wichtigste eigene Adresse, siehe [`usable`].
     pub(crate) fn new(
         version: Version,
-        mut host: EndpointAddr,
+        host: EndpointAddr,
         secret: Secret,
         primary: Option<IpAddr>,
     ) -> Self {
-        let mut addresses: Vec<_> = host.addrs.into_iter().filter(is_usable).collect();
-        addresses.sort_by_key(|address| priority(address, primary));
-        addresses.truncate(Self::MAX_ADDRESSES);
-        host.addrs = addresses.into_iter().collect();
-        Self { version, host, secret }
+        Self { version, host: usable(host, primary), secret }
     }
 
-    /// Einladung mit den Adressen der einen und dem Geheimnis der anderen Runde.
+    /// Einladung mit den Adressen der einen und dem Geheimnis der anderen Gruppe.
     #[doc(hidden)]
     pub fn with_secret_of(host: &Self, other: &Self) -> Self {
         Self { secret: other.secret, ..host.clone() }
     }
 
-    /// Spielversion des Hosts.
+    /// Ob beide Einladungen in dieselbe Gruppe führen.
+    pub fn same_group(&self, other: &Self) -> bool {
+        self.secret == other.secret
+    }
+
+    /// Spielversion des einladenden Mitglieds.
     pub fn version(&self) -> Version {
         self.version
     }
@@ -117,7 +118,7 @@ impl fmt::Display for Invite {
 }
 
 /// Aufbau des Codes. Ändert er sich, können ältere Versionen neue Einladungen nicht
-/// mehr lesen und sich folglich auch nicht mehr beim Host aktualisieren.
+/// mehr lesen und sich folglich auch nicht mehr bei anderen aktualisieren.
 const FORMAT: u8 = 1;
 const UNKNOWN_FORMAT: &str = "unknown format";
 
@@ -152,57 +153,12 @@ impl Ticket for Invite {
     }
 }
 
-/// Nur Adressen, die von einem anderen Rechner aus sinnvoll erreichbar sind.
-/// Relays werden ausschließlich über HTTPS angesprochen.
-fn is_usable(address: &TransportAddr) -> bool {
-    match address {
-        TransportAddr::Relay(url) => url.scheme() == "https",
-        TransportAddr::Ip(address) => {
-            let ip = address.ip();
-            let link_local = match ip {
-                IpAddr::V4(ip) => ip.is_link_local() || ip.is_broadcast(),
-                IpAddr::V6(ip) => ip.is_unicast_link_local(),
-            };
-            address.port() != 0 && !ip.is_unspecified() && !ip.is_multicast() && !link_local
-        }
-        _ => false,
-    }
-}
-
-/// Reihenfolge, falls gekürzt werden muss: Relay und Hauptadresse, öffentlich,
-/// privat, Loopback.
-fn priority(address: &TransportAddr, primary: Option<IpAddr>) -> u8 {
-    match address {
-        TransportAddr::Ip(address) if Some(address.ip()) == primary => 0,
-        TransportAddr::Ip(address) if address.ip().is_loopback() => 3,
-        TransportAddr::Ip(address) if is_public(address.ip()) => 1,
-        TransportAddr::Ip(_) => 2,
-        _ => 0,
-    }
-}
-
-/// Ob eine Adresse grundsätzlich im Internet geroutet wird.
-pub(crate) fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            let carrier_nat = a == 100 && (64..128).contains(&b);
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || carrier_nat)
-        }
-        // 2000::/3 ist der gesamte global vergebene Bereich.
-        IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
 
     use super::*;
+    use crate::contact::MAX_ADDRESSES;
 
     const PRIMARY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
 
@@ -265,7 +221,7 @@ mod tests {
             "192.168.1.20:5000",
         ]);
         let invite = invite(&addresses);
-        assert_eq!(invite.host.addrs.len(), Invite::MAX_ADDRESSES);
+        assert_eq!(invite.host.addrs.len(), MAX_ADDRESSES);
         assert_eq!(invite.host.relay_urls().count(), 1);
         for important in ["8.8.8.8:5000", "192.168.1.20:5000"] {
             assert!(invite.host.ip_addrs().any(|a| a.to_string() == important), "{important}");

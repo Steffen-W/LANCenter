@@ -161,11 +161,6 @@ impl Bundle {
         self.header.manifest.artifacts.iter().map(|artifact| artifact.platform.as_str())
     }
 
-    /// Signierter Kopf; damit weist man anderen ein vorhandenes Paket nach.
-    pub fn header(&self) -> &[u8] {
-        &self.header.bytes
-    }
-
     pub fn size(&self) -> u64 {
         self.header.total_size().unwrap_or_default()
     }
@@ -187,13 +182,6 @@ pub struct BundleReceiver {
 }
 
 impl BundleReceiver {
-    /// Prüft den Kopf, ohne etwas anzulegen, und liefert die angebotene Version.
-    pub fn check_offer(header: &[u8], release: &Release) -> Result<Version, BundleError> {
-        let header = Header::verify(header.to_vec(), &release.trust)?;
-        header.check_applicable(release)?;
-        Ok(header.manifest.version)
-    }
-
     pub fn start(header: Vec<u8>, release: &Release) -> Result<Self, BundleError> {
         let header = Header::verify(header, &release.trust)?;
         header.check_applicable(release)?;

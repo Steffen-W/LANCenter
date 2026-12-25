@@ -1,5 +1,6 @@
 //! `LANCenter` ohne Grafik, zum Testen von Verbindungen zwischen zwei Rechnern.
-//! Der Testspieler läuft im Kreis und gibt regelmäßig den Zustand aus.
+//! Der Testspieler macht bei jedem offenen Spiel mit und gibt regelmäßig den
+//! Zustand der Gruppe aus.
 
 use std::{
     process::ExitCode,
@@ -11,17 +12,24 @@ use std::{
 };
 
 use lancenter_core::{Input, Predictor, TICK_RATE};
-use lancenter_net::{HostConfig, Invite, Net, NetworkMode, Session, SessionState};
+use lancenter_games::{Board, BoardKind, COLUMNS, Move, Status};
+use lancenter_net::{
+    Entry, GameKind, Group, GroupConfig, GroupStatus, GroupView, Identity, Invite, MatchId,
+    MatchInfo, Net, NetworkMode, PlayerName, Presence, Stage,
+};
 use lancenter_update::Release;
 
 const USAGE: &str = "\
 Aufruf:
-  lancenter-headless host [--direct] [--hidden]   Runde eröffnen und Einladungscode ausgeben
-  lancenter-headless join [--direct] CODE         Runde per Einladungscode beitreten
-  lancenter-headless lan  [--direct]              erster gefundener Runde im LAN beitreten
+  lancenter-headless create [OPTIONEN]        Gruppe erstellen und Einladungscode ausgeben
+  lancenter-headless join   [OPTIONEN] CODE   Gruppe per Einladungscode beitreten
+  lancenter-headless lan    [OPTIONEN]        erster gefundener Gruppe im LAN beitreten
 
-  --direct   keine fremden Relay-Server benutzen
-  --hidden   Runde nicht im LAN anzeigen";
+  --direct      keine fremden Relay-Server benutzen
+  --hidden      nicht im LAN anzeigen
+  --arena       selbst eine Arena starten
+  --four        selbst „Vier gewinnt“ starten
+  --name=NAME   Name des Testspielers";
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -40,49 +48,204 @@ fn main() -> ExitCode {
     }
 }
 
+struct Options {
+    mode: NetworkMode,
+    visible: bool,
+    start: Option<GameKind>,
+    name: PlayerName,
+}
+
 fn run() -> Result<(), String> {
-    let (options, words): (Vec<_>, Vec<_>) =
-        std::env::args().skip(1).partition(|argument| argument.starts_with("--"));
-    if let Some(unknown) = options.iter().find(|o| !["--direct", "--hidden"].contains(&o.as_str()))
-    {
-        return Err(format!("Unbekannte Option {unknown}\n\n{USAGE}"));
+    let mut options = Options {
+        mode: NetworkMode::Automatic,
+        visible: true,
+        start: None,
+        name: "Testspieler".into(),
+    };
+    let mut words = Vec::new();
+    for argument in std::env::args().skip(1) {
+        match argument.as_str() {
+            "--direct" => options.mode = NetworkMode::DirectOnly,
+            "--hidden" => options.visible = false,
+            "--arena" => options.start = Some(GameKind::Arena),
+            "--four" => options.start = Some(GameKind::Board(BoardKind::ConnectFour)),
+            option if option.starts_with("--name=") => {
+                options.name = option.trim_start_matches("--name=").into();
+            }
+            option if option.starts_with("--") => {
+                return Err(format!("Unbekannte Option {option}\n\n{USAGE}"));
+            }
+            _ => words.push(argument),
+        }
     }
-    let has = |option: &str| options.iter().any(|o| o == option);
-    let mode = if has("--direct") { NetworkMode::DirectOnly } else { NetworkMode::Automatic };
 
     let net = Release::running().and_then(Net::new).map_err(|error| error.to_string())?;
     let words: Vec<_> = words.iter().map(String::as_str).collect();
-    let session = match words.as_slice() {
-        ["host"] => {
-            net.host(HostConfig { name: "Testhost".into(), mode, visible_in_lan: !has("--hidden") })
-        }
+    let entry = match words.as_slice() {
+        ["create"] => Entry::Create,
         ["join", code @ ..] if !code.is_empty() => {
-            let invite = Invite::find_in(&code.join(" ")).map_err(|error| error.to_string())?;
-            net.join(invite, "Testspieler".into(), mode)
+            Entry::Join(Invite::find_in(&code.join(" ")).map_err(|error| error.to_string())?)
         }
-        ["lan"] => {
-            let browser = net.browse_lan();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let game = loop {
-                if let Some(game) = browser.games().into_iter().next() {
-                    break game;
-                }
-                if Instant::now() > deadline {
-                    return Err("Keine Runde im LAN gefunden".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            };
-            println!("Gefunden: {}", game.host_name);
-            net.join(game.invite, "Testspieler".into(), mode)
-        }
+        ["lan"] => Entry::Join(search_lan(&net)?),
         _ => return Err(USAGE.into()),
     };
-    let result = play(session);
+    let group = net.enter(GroupConfig {
+        identity: Identity::temporary(),
+        name: options.name,
+        mode: options.mode,
+        visible_in_lan: options.visible,
+        entry,
+    });
+    let result = Bot::new(group, options.start).run();
     net.shutdown();
     result
 }
 
-fn play(mut session: Session) -> Result<(), String> {
+fn search_lan(net: &Net) -> Result<Invite, String> {
+    let browser = net.browse_lan();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = browser.groups().into_iter().next() {
+            let names: Vec<_> = found.names.iter().map(PlayerName::as_str).collect();
+            println!("Gefunden: {}", names.join(", "));
+            return Ok(found.invite);
+        }
+        if Instant::now() > deadline {
+            return Err("Keine Gruppe im LAN gefunden".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+struct Bot {
+    group: Group,
+    start: Option<GameKind>,
+    predictor: Predictor,
+    arena: Option<MatchId>,
+    snapshots: u32,
+}
+
+impl Bot {
+    fn new(group: Group, start: Option<GameKind>) -> Self {
+        Self { group, start, predictor: Predictor::default(), arena: None, snapshots: 0 }
+    }
+
+    fn run(mut self) -> Result<(), String> {
+        let stop = stop_on_ctrl_c();
+        let mut printed_invite = None;
+        for tick in 0u32.. {
+            if stop.load(Ordering::Relaxed) {
+                self.group.leave();
+                return Ok(());
+            }
+            let view = self.group.view();
+            if let GroupStatus::Ended(reason) = &view.status {
+                return Err(reason.to_string());
+            }
+            if view.invite != printed_invite {
+                if let Some(info) = &view.invite {
+                    println!("[{:?}] Einladung: {}", info.reachability, info.invite);
+                }
+                printed_invite.clone_from(&view.invite);
+            }
+            if view.status == GroupStatus::Active {
+                self.play(&view, tick);
+            }
+            if tick.is_multiple_of(TICK_RATE) {
+                self.report(&view);
+            }
+            std::thread::sleep(Duration::from_secs(1) / TICK_RATE);
+        }
+        Ok(())
+    }
+
+    fn play(&mut self, view: &GroupView, tick: u32) {
+        let Some(key) = view.playing else {
+            let open = view.matches.iter().find(|(_, info)| !info.is_full());
+            if let Some(kind) = self.start.take() {
+                self.group.start_match(kind);
+            } else if let Some((key, _)) = open {
+                self.group.join_match(*key);
+            }
+            return;
+        };
+        let Some(info) = view.match_info(key) else { return };
+        match &info.stage {
+            Stage::Arena => self.walk(view, info, tick),
+            // Vier Züge pro Sekunde, damit man zusehen kann.
+            Stage::Board(board) if tick.is_multiple_of(TICK_RATE / 4) => {
+                let mine = info.side(view.me);
+                match board.status() {
+                    Status::Turn(side) if Some(side) == mine && info.is_full() => {
+                        if let Some(action) = choose(board, tick) {
+                            self.group.play(action);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Stage::Board(_) => {}
+        }
+    }
+
+    /// Läuft in der Arena im Viereck.
+    fn walk(&mut self, view: &GroupView, info: &MatchInfo, tick: u32) {
+        if self.arena != Some(info.id) {
+            self.arena = Some(info.id);
+            self.predictor = Predictor::default();
+        }
+        let me = info.seat(view.me).map(|seat| seat.id);
+        while let Some((_, snapshot)) = self.group.poll_snapshot() {
+            self.snapshots += 1;
+            if let Some(player) = snapshot.players.iter().find(|p| Some(p.id) == me) {
+                self.predictor.reconcile(player.position, snapshot.acknowledged_input);
+            }
+        }
+        let phase = tick / (TICK_RATE / 2) % 4;
+        let input = Input::new(phase == 0, phase == 2, phase == 3, phase == 1);
+        self.group.send_input(info.id, self.predictor.advance(input));
+    }
+
+    fn report(&mut self, view: &GroupView) {
+        let members: Vec<_> = view
+            .members
+            .iter()
+            .map(|member| {
+                let presence = match member.presence {
+                    Presence::Me => "ich".into(),
+                    Presence::Online(Some(link)) => {
+                        let path = if link.relayed { "Relay" } else { "direkt" };
+                        format!("{path}, {} ms", link.ping.as_millis())
+                    }
+                    other => format!("{other:?}"),
+                };
+                format!("{} ({presence})", member.name)
+            })
+            .collect();
+        let game =
+            view.playing.and_then(|key| view.match_info(key)).map(|info| match &info.stage {
+                Stage::Board(board) => format!("Zug {}, {:?}", board.turn(), board.status()),
+                Stage::Arena => format!("Arena, {} Zustände/s", self.snapshots),
+            });
+        self.snapshots = 0;
+        println!("{:?} | {} | {}", view.status, members.join(" "), game.unwrap_or_default());
+    }
+}
+
+/// Irgendein erlaubter Zug, abhängig vom Zeitpunkt.
+fn choose(board: &Board, tick: u32) -> Option<Move> {
+    match board {
+        Board::ConnectFour(game) => {
+            let start = (tick / 7 % u32::from(COLUMNS)) as u8;
+            (0..COLUMNS)
+                .map(|offset| (start + offset) % COLUMNS)
+                .find(|&column| game.landing_row(column).is_some())
+                .map(|column| Move::ConnectFour { column })
+        }
+    }
+}
+
+fn stop_on_ctrl_c() -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     std::thread::spawn({
         let stop = stop.clone();
@@ -93,54 +256,5 @@ fn play(mut session: Session) -> Result<(), String> {
             }
         }
     });
-
-    let mut predictor = Predictor::default();
-    let mut current_epoch = 0;
-    let mut printed_invite = None;
-    let mut snapshots = 0;
-    for tick in 0u32.. {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if let Some(info) = session.host_info()
-            && printed_invite.as_ref() != Some(&info)
-        {
-            println!("[{:?}] Einladung: {}", info.reachability, info.invite);
-            printed_invite = Some(info);
-        }
-        match session.state() {
-            SessionState::Ended(reason) => return Err(reason.to_string()),
-            SessionState::Active { me, roster, epoch } => {
-                if epoch != current_epoch {
-                    predictor = Predictor::default();
-                    current_epoch = epoch;
-                }
-                while let Some(snapshot) = session.poll_snapshot() {
-                    snapshots += 1;
-                    if let Some(player) = snapshot.players.iter().find(|p| p.id == me) {
-                        predictor.reconcile(player.position, snapshot.acknowledged_input);
-                    }
-                }
-                let phase = tick / (TICK_RATE / 2) % 4;
-                let input = Input::new(phase == 0, phase == 2, phase == 3, phase == 1);
-                session.send_input(predictor.advance(input));
-                if tick.is_multiple_of(TICK_RATE) {
-                    print!("{snapshots} Zustände/s |");
-                    snapshots = 0;
-                    for player in &roster.0 {
-                        print!(" {}", player.name);
-                        if let Some(link) = session.link(player.id) {
-                            let path = if link.relayed { "Relay" } else { "direkt" };
-                            print!(" ({path}, {} ms)", link.ping.as_millis());
-                        }
-                    }
-                    println!();
-                }
-            }
-            state if tick.is_multiple_of(TICK_RATE) => println!("{state:?}"),
-            _ => {}
-        }
-        std::thread::sleep(Duration::from_secs(1) / TICK_RATE);
-    }
-    Ok(())
+    stop
 }

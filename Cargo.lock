@@ -1720,6 +1720,7 @@ dependencies = [
  "arboard",
  "directories",
  "lancenter-core",
+ "lancenter-games",
  "lancenter-net",
  "lancenter-update",
  "macroquad",
@@ -1747,6 +1748,7 @@ name = "lancenter-headless"
 version = "0.1.0"
 dependencies = [
  "lancenter-core",
+ "lancenter-games",
  "lancenter-net",
  "lancenter-update",
  "tokio",
@@ -1763,6 +1765,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "iroh-tickets",
  "lancenter-core",
+ "lancenter-games",
  "lancenter-update",
  "n0-future",
  "postcard",

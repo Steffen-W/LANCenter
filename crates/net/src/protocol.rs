@@ -1,17 +1,22 @@
-//! Nachrichten zwischen Host und Mitspielern.
+//! Nachrichten zwischen Mitgliedern.
 //!
-//! Beitritt und Spielerliste laufen über einen zuverlässigen Stream, Eingaben
-//! und Spielzustände über unzuverlässige Datagramme. Alles, was aus dem Netz
-//! kommt, ist in der Größe begrenzt und wird beim Einlesen geprüft.
+//! Alles Wichtige läuft über einen zuverlässigen Stream je Verbindung, nur
+//! Eingaben und Zustände der Arena über unzuverlässige Datagramme. Alles, was aus
+//! dem Netz kommt, ist in der Größe begrenzt und wird beim Einlesen geprüft.
 
 use std::{fmt, io, time::Duration};
 
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
-use lancenter_core::{MAX_PLAYERS, PlayerId};
+use lancenter_core::{InputPacket, Snapshot};
+use lancenter_games::Move;
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::invite::Secret;
+use crate::{
+    contact::Contact,
+    invite::Secret,
+    matches::{MatchId, MatchInfo},
+};
 
 /// Protokollkennung des Spiels. Sie enthält die Version, deshalb kommt eine
 /// Verbindung zwischen verschiedenen Versionen gar nicht erst zustande.
@@ -28,13 +33,17 @@ pub const MAX_NAME_CHARS: usize = 20;
 /// Gründe, aus denen eine Verbindung absichtlich geschlossen wird.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum CloseCode {
-    Left = 0,
-    HostClosed = 1,
+pub(crate) enum CloseCode {
+    /// Programm beendet; das Mitglied kommt vielleicht wieder.
+    Offline = 0,
+    /// Gruppe endgültig verlassen.
+    Left = 1,
     Rejected = 2,
     ProtocolViolation = 3,
-    /// Derselbe Spieler hat sich neu verbunden.
+    /// Es gibt eine neuere Verbindung zwischen denselben Mitgliedern.
     Replaced = 4,
+    /// Update vollständig übertragen und geprüft.
+    Delivered = 5,
 }
 
 impl CloseCode {
@@ -93,47 +102,69 @@ impl fmt::Display for PlayerName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlayerInfo {
-    pub id: PlayerId,
-    pub name: PlayerName,
-}
-
-/// Erste Nachricht eines Mitspielers.
-#[derive(Debug, Serialize, Deserialize)]
+/// Erste Nachricht dessen, der die Verbindung aufbaut.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Hello {
     pub secret: Secret,
-    pub name: PlayerName,
+    /// Zufällig je Programmlauf. Daran erkennt die Gegenseite einen Neustart.
+    pub session: u64,
+    /// Noch mit niemandem verbunden, also ein Neuzugang in der Gruppe.
+    pub entering: bool,
+    /// Es besteht wirklich keine Verbindung, obwohl der andere das eben meinte.
+    pub insist: bool,
+    pub contact: Contact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RejectReason {
-    /// Der Einladungscode gehört nicht (mehr) zu dieser Runde.
+pub(crate) enum RejectReason {
+    /// Das Geheimnis gehört nicht zu dieser Gruppe.
     InvalidInvite,
     Full,
 }
 
-/// Antwort des Hosts auf [`Hello`].
+/// Antwort auf [`Hello`].
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Reply {
-    Welcome { you: PlayerId, roster: Roster },
+    Welcome {
+        session: u64,
+        contact: Contact,
+    },
+    /// Zwischen den beiden gibt es bereits eine Verbindung oder gleich eine.
+    Duplicate,
     Rejected(RejectReason),
 }
 
-/// Aktuelle Spielerliste; der Host schickt sie nach jeder Änderung erneut.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<PlayerInfo>")]
-pub struct Roster(pub Vec<PlayerInfo>);
+/// Zuverlässige Nachrichten nach dem Handschlag.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum Message {
+    /// Der Absender selbst und alle, mit denen er gerade verbunden ist.
+    Contacts(Vec<Contact>),
+    /// Spiel, das der Absender gerade ausrichtet.
+    Match(Option<MatchInfo>),
+    /// Anfrage an den, der das Spiel ausrichtet.
+    Request { id: MatchId, request: Request },
+    /// Es gibt keinen freien Platz mehr.
+    Refused(MatchId),
+}
 
-impl TryFrom<Vec<PlayerInfo>> for Roster {
-    type Error = &'static str;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Request {
+    Join,
+    Leave,
+    /// `turn` ist die Zahl der Züge, auf die sich der Zug bezieht. Doppelte und
+    /// verspätete Züge fallen dadurch auf.
+    Play {
+        turn: u16,
+        action: Move,
+    },
+    Rematch,
+}
 
-    fn try_from(players: Vec<PlayerInfo>) -> Result<Self, Self::Error> {
-        if players.len() > MAX_PLAYERS {
-            return Err("too many players");
-        }
-        Ok(Self(players))
-    }
+/// Unzuverlässige Nachrichten der Arena. Die Spielnummer sortiert Nachzügler aus.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum Packet {
+    Input { id: MatchId, input: InputPacket },
+    Snapshot { id: MatchId, snapshot: Snapshot },
 }
 
 /// Größte zuverlässige Nachricht.
@@ -185,12 +216,5 @@ mod tests {
         let bytes = postcard::to_stdvec(&"böse\n\u{202e}Name").unwrap();
         let name: PlayerName = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(name.as_str(), "böseName");
-    }
-
-    #[test]
-    fn oversized_roster_is_refused() {
-        let player = PlayerInfo { id: PlayerId(0), name: "a".into() };
-        let bytes = postcard::to_stdvec(&vec![player; MAX_PLAYERS + 1]).unwrap();
-        assert!(postcard::from_bytes::<Roster>(&bytes).is_err());
     }
 }

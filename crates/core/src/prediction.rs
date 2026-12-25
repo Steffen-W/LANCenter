@@ -4,7 +4,7 @@ use crate::{Input, InputPacket, MAX_INPUTS_PER_PACKET, Position, step};
 
 /// Sagt die eigene Bewegung voraus, damit die Steuerung trotz Ping sofort reagiert.
 ///
-/// Sobald der Host einen Zustand bestätigt, wird dieser übernommen und alle noch
+/// Sobald der ausrichtende Rechner einen Zustand bestätigt, wird dieser übernommen und alle noch
 /// unbestätigten Eingaben werden erneut darauf angewendet.
 #[derive(Debug, Default)]
 pub struct Predictor {
@@ -23,7 +23,7 @@ impl Predictor {
     const SNAP_DISTANCE: f32 = 120.0;
     const CORRECTION_KEPT_PER_TICK: f32 = 0.85;
 
-    /// Führt eine Eingabe lokal aus und liefert das Paket für den Host.
+    /// Führt eine Eingabe lokal aus und liefert das Paket für den ausrichtenden Rechner.
     pub fn advance(&mut self, input: Input) -> InputPacket {
         self.sequence = self.sequence.wrapping_add(1);
         if self.pending.len() == Self::MAX_PENDING {
@@ -43,7 +43,7 @@ impl Predictor {
         }
     }
 
-    /// Übernimmt den vom Host bestätigten Zustand.
+    /// Übernimmt einen bestätigten Zustand.
     pub fn reconcile(&mut self, confirmed: Position, acknowledged_input: u32) {
         while self.pending.front().is_some_and(|&(sequence, _)| sequence <= acknowledged_input) {
             self.pending.pop_front();

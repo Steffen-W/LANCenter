@@ -72,9 +72,14 @@ impl Settings {
     }
 }
 
-fn path() -> Option<PathBuf> {
+/// Ordner für alles, was dieses Programm dauerhaft speichert.
+pub(crate) fn folder() -> Option<PathBuf> {
     let directories = directories::ProjectDirs::from("", "", "lancenter")?;
-    Some(directories.config_dir().join("settings.txt"))
+    Some(directories.config_dir().to_owned())
+}
+
+fn path() -> Option<PathBuf> {
+    Some(folder()?.join("settings.txt"))
 }
 
 #[cfg(test)]
