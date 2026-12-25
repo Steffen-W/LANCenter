@@ -14,7 +14,11 @@ lancenter-update.workspace = true
 arboard.workspace = true
 directories.workspace = true
 macroquad.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

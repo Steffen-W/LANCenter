@@ -63,6 +63,10 @@ impl GroupScreen {
         }
     }
 
+    pub(crate) fn is_playing(&self) -> bool {
+        self.watching.is_some() || self.group.view().playing.is_some()
+    }
+
     /// Ob die gespeicherte Gruppe diese hier ist und nicht eine frühere.
     pub(crate) fn is_saved(&self) -> bool {
         self.stored
@@ -308,7 +312,7 @@ impl GroupScreen {
             shown => shown.insert((notice.number, get_time())),
         };
         if get_time() - since < NOTICE_SECONDS {
-            ui.text(&notice.text, 700.0, 688.0, 18.0, WARNING, Align::Center);
+            ui.text(&notice.text, 760.0, 688.0, 18.0, WARNING, Align::Center);
         }
     }
 

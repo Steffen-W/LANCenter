@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use arboard::Clipboard;
 use lancenter_net::{Entry, GroupConfig, Invite, LanBrowser, LanGroup, Net, Profile, SavedGroup};
 use lancenter_update::{Release, StagedUpdate};
@@ -5,6 +7,7 @@ use macroquad::prelude::*;
 
 use crate::{
     group::{GroupScreen, Outcome},
+    log,
     restart::{Handover, Restart},
     settings::Settings,
     ui::{Align, MUTED, PANEL, TEXT, Ui, WARNING},
@@ -16,6 +19,8 @@ const VISIBLE_GROUPS: usize = 6;
 pub(crate) struct App {
     settings: Settings,
     profile: Profile,
+    /// Ordner der Protokolle.
+    logs: PathBuf,
     /// Bleibt geöffnet, weil der Inhalt unter Linux sonst verloren ginge.
     clipboard: Option<Clipboard>,
     release: Release,
@@ -44,17 +49,23 @@ struct Installation {
 }
 
 impl App {
-    pub(crate) fn new(net: &Net, release: Release, profile: Profile, handover: Handover) -> Self {
+    pub(crate) fn new(
+        net: &Net,
+        release: Release,
+        (profile, logs): (Profile, PathBuf),
+        handover: Handover,
+    ) -> Self {
         let notice =
             handover.updated.then(|| format!("Auf Version {} aktualisiert", release.version));
         let mut app = Self {
             settings: Settings::load(),
             clipboard: Clipboard::new()
-                .inspect_err(|error| eprintln!("Zwischenablage nicht verfügbar: {error}"))
+                .inspect_err(|error| tracing::warn!(%error, "Zwischenablage nicht verfügbar"))
                 .ok(),
             screen: menu(net, &profile, notice),
             restart: None,
             profile,
+            logs,
             release,
         };
         if let Some(group) = handover.group {
@@ -106,10 +117,18 @@ impl App {
                         self.restart = Some(Restart::new(installed, installation.group.take()));
                         None
                     }
-                    Err(error) => Some(Some(menu(net, &self.profile, Some(error.to_string())))),
+                    Err(error) => {
+                        tracing::error!(%error, "Update nicht installiert");
+                        Some(Some(menu(net, &self.profile, Some(error.to_string()))))
+                    }
                 }
             }
         };
+        if !matches!(&self.screen, Screen::Group(group) if group.is_playing())
+            && ui.link(290.0, 687.0, "Protokolle öffnen")
+        {
+            log::show_folder(&self.logs);
+        }
         match following {
             None => {}
             Some(Some(screen)) => self.show(screen),

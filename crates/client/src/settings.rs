@@ -32,7 +32,7 @@ impl Settings {
             fs::write(path, self.serialize())
         };
         if let Err(error) = write() {
-            eprintln!("Einstellungen nicht gespeichert: {error}");
+            tracing::warn!(%error, "Einstellungen nicht gespeichert");
         }
     }
 

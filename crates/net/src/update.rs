@@ -200,10 +200,14 @@ pub(crate) async fn fetch(
     match driver.cancel.run_until_cancelled(exchange).await {
         None => {}
         Some(Ok(update)) => {
+            tracing::info!(version = %update.version(), "Update empfangen");
             put(&driver.received, update);
             driver.state.send_replace(TransferState::Received);
         }
-        Some(Err(error)) => driver.fail(error),
+        Some(Err(error)) => {
+            tracing::warn!(%error, "Update nicht empfangen");
+            driver.fail(error);
+        }
     }
 }
 

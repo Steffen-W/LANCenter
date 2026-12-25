@@ -6,13 +6,14 @@ mod app;
 mod arena;
 mod connect_four;
 mod group;
+mod log;
 mod restart;
 mod settings;
 mod ui;
 
 use app::App;
 use lancenter_net::{Net, Profile};
-use lancenter_update::{Release, Version, cleanup};
+use lancenter_update::{Release, Version, cleanup, platform};
 use macroquad::prelude::*;
 use restart::Restart;
 use ui::Ui;
@@ -23,13 +24,6 @@ fn main() {
         println!("{}", Version::current());
         return;
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
-
     let mut config = Conf {
         window_title: "LANCenter".into(),
         window_width: 1280,
@@ -42,16 +36,26 @@ fn main() {
 }
 
 async fn run() {
-    let release = Release::running().expect("Pfad des Programms ist unbekannt");
-    cleanup(&release);
-    let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
-    let mut ui = Ui::new();
     let handover = Restart::received();
     // Nach einem Update beendet sich die alte Version womöglich gerade noch.
     let patience = Duration::from_secs(if handover.updated { 10 } else { 0 });
     let folder = settings::folder().expect("Kein Benutzerordner vorhanden");
     let profile = Profile::open(&folder, patience);
-    let mut app = App::new(&net, release, profile, handover);
+    // Eigener Ordner, damit niemand versehentlich den Schlüssel mitverschickt.
+    let logs = folder.join("logs");
+    log::start(&logs, if profile.is_first() { "lancenter" } else { "lancenter-2" });
+    tracing::info!(
+        version = %Version::current(),
+        platform = platform(),
+        updated = handover.updated,
+        id = %profile.identity().id().fmt_short(),
+        "Programm gestartet"
+    );
+    let release = Release::running().expect("Pfad des Programms ist unbekannt");
+    cleanup(&release);
+    let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
+    let mut ui = Ui::new();
+    let mut app = App::new(&net, release, (profile, logs), handover);
 
     // Beim Schließen des Fensters erst ordentlich bei den anderen abmelden.
     prevent_quit();
@@ -60,6 +64,7 @@ async fn run() {
         app.frame(&net, &ui);
         next_frame().await;
     }
+    tracing::info!("Programm wird beendet");
     let restart = app.into_restart();
     net.shutdown();
     if let Some(restart) = restart {

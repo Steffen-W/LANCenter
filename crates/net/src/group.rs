@@ -4,9 +4,12 @@
 //! Gruppe besteht, solange irgendein Mitglied online ist. Die Arbeit im
 //! Hintergrund erledigt [`crate::actor`].
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use iroh::{EndpointId, endpoint::Connection};
@@ -329,4 +332,17 @@ pub(crate) enum Dialed {
     Rejected(crate::protocol::RejectReason),
     OtherVersion { version: Version, name: PlayerName },
     Unreachable,
+}
+
+/// Kurzform für Protokolle.
+impl fmt::Display for Dialed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Linked { .. } => f.write_str("verbunden"),
+            Self::Duplicate => f.write_str("bereits verbunden"),
+            Self::Rejected(reason) => write!(f, "abgelehnt: {reason:?}"),
+            Self::OtherVersion { version, .. } => write!(f, "andere Version: {version}"),
+            Self::Unreachable => f.write_str("nicht erreichbar"),
+        }
+    }
 }

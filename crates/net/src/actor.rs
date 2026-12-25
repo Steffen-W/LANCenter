@@ -141,6 +141,13 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
             return;
         }
     };
+    let entry = match &config.entry {
+        Entry::Create => "erstellen",
+        Entry::Join(_) => "beitreten",
+        Entry::Resume(_) => "zurückkehren",
+    };
+    let port = local_port(&endpoint);
+    tracing::info!(entry, mode = ?config.mode, visible = config.visible_in_lan, port, "Gruppe");
     let (secret, status, peers) = match config.entry {
         Entry::Create => (Secret::generate(), GroupStatus::Active, Vec::new()),
         Entry::Join(invite) => {
@@ -181,7 +188,7 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
 
     let mut actor = Actor {
         own: Contact { addr: endpoint.addr(), name: config.name },
-        port: local_port(&endpoint),
+        port,
         endpoint,
         release,
         secret,
@@ -253,6 +260,8 @@ impl Actor {
                 Ok(()) = invites.changed() => {
                     self.invite.clone_from(&invites.borrow_and_update());
                     if let Some(info) = &self.invite {
+                        let addresses = &info.invite.host.addrs;
+                        tracing::info!(reachability = ?info.reachability, ?addresses, "Eigene Adressen");
                         self.own.addr = info.invite.host.clone();
                         self.share_contacts();
                     }
@@ -273,7 +282,8 @@ impl Actor {
                     changed
                 });
             }
-            if matches!(self.status, GroupStatus::Ended(_)) {
+            if let GroupStatus::Ended(reason) = &self.status {
+                tracing::warn!(%reason, "Beitritt gescheitert");
                 return;
             }
         }
@@ -292,6 +302,7 @@ impl Actor {
             Event::Dialed { peer, result } => self.dialed(peer, result),
             Event::OtherVersion { contact, version } => {
                 let id = contact.id();
+                tracing::info!(peer = %contact, %version, "Andere Version meldet sich");
                 if version != self.release.version
                     && id != self.own.id()
                     && (self.peers.contains_key(&id) || self.peers.len() < MAX_LINKED)
@@ -353,6 +364,7 @@ impl Actor {
             None
         };
         if let Some(reply) = refusal {
+            tracing::info!(peer = %hello.contact, ?reply, "Verbindung abgelehnt");
             let rejection = dial::reject(connection, streams, reply);
             self.tasks.spawn(self.cancel.clone().run_until_cancelled_owned(rejection));
             return;
@@ -371,6 +383,7 @@ impl Actor {
     ) {
         let id = contact.id();
         self.links += 1;
+        tracing::info!(peer = %contact, incoming = greeting.is_some(), "Verbunden");
         let (link, task) =
             Link::new((self.links, session), connection, streams, greeting, self.events.clone());
         self.tasks.spawn(task);
@@ -393,6 +406,7 @@ impl Actor {
 
     fn disconnected(&mut self, id: MemberId, departure: Departure) {
         let Some(peer) = self.peers.get_mut(&id) else { return };
+        tracing::info!(peer = %peer.contact, ?departure, "Verbindung beendet");
         peer.link = None;
         peer.path = None;
         let now = Instant::now();
@@ -437,6 +451,7 @@ impl Actor {
             return;
         };
         peer.dial.running = false;
+        tracing::info!(peer = %peer.contact, %result, "Verbindungsversuch");
         match result {
             Dialed::Linked { connection, streams, session, contact } => {
                 self.connected(connection, streams, session, contact, None);
@@ -534,7 +549,14 @@ impl Actor {
     fn housekeeping(&mut self) {
         let now = Instant::now();
         for peer in self.peers.values_mut() {
-            peer.path = peer.link.as_ref().and_then(Link::info);
+            let path = peer.link.as_ref().and_then(Link::info);
+            if let Some(path) = path
+                && peer.path.is_none_or(|previous| previous.relayed != path.relayed)
+            {
+                let ping = path.ping;
+                tracing::info!(peer = %peer.contact, relay = path.relayed, ?ping, "Weg");
+            }
+            peer.path = path;
         }
         let expired: Vec<_> = self
             .peers
@@ -571,6 +593,7 @@ impl Actor {
 
     fn notify(&mut self, text: String) {
         let number = self.notice.as_ref().map_or(0, |notice| notice.number.wrapping_add(1));
+        tracing::info!(text, "Meldung");
         self.notice = Some(Notice { number, text });
     }
 
@@ -687,6 +710,7 @@ impl Actor {
                 }
                 self.leave_match();
                 if self.peers.get(&key.starter).is_some_and(|peer| peer.link.is_some()) {
+                    tracing::info!(id = ?key.id, "Spiel beigetreten");
                     self.playing = Some(key);
                     self.request(Request::Join);
                 } else {
@@ -737,6 +761,7 @@ impl Actor {
     fn start(&mut self, kind: GameKind) {
         self.leave_match();
         let hosted = Hosted::new(kind, self.own.id(), self.own.name.clone());
+        tracing::info!(?kind, id = ?hosted.info.id, "Spiel gestartet");
         self.playing = Some(MatchKey { starter: self.own.id(), id: hosted.info.id });
         self.hosted = Some(hosted);
         self.share_match();

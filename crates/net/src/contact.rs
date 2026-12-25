@@ -44,6 +44,13 @@ impl Contact {
     }
 }
 
+/// Kurzform für Protokolle, ohne Adressen.
+impl fmt::Display for Contact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.name, self.id().fmt_short())
+    }
+}
+
 /// Alles, um nach einem Neustart ohne neue Einladung in die Gruppe zurückzukehren.
 /// Enthält das Geheimnis der Gruppe und gehört daher nicht in fremde Hände.
 #[derive(Debug, Clone, PartialEq, Eq)]

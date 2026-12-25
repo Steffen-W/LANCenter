@@ -96,6 +96,11 @@ impl Profile {
         Ok(Self { identity: Identity::new(key), storage: Some(storage) })
     }
 
+    /// `false`, wenn bereits ein anderes Programm dieses Profil benutzt.
+    pub fn is_first(&self) -> bool {
+        self.storage.is_some()
+    }
+
     pub fn identity(&self) -> &Identity {
         &self.identity
     }

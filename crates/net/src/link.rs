@@ -138,6 +138,9 @@ async fn run(
     // geschickt. Sonst wird die Verbindung hier beendet.
     let reason = tokio::time::timeout(Duration::from_millis(500), connection.closed()).await;
     CloseCode::Replaced.close(&connection);
+    if let Ok(error) = &reason {
+        tracing::info!(peer = %peer.fmt_short(), %error, "Verbindung geschlossen");
+    }
     let departure = match reason {
         Ok(error) if CloseCode::Left.matches(&error) => Departure::Left,
         Ok(error) if CloseCode::Offline.matches(&error) => Departure::Offline,

@@ -72,6 +72,15 @@ impl Ui {
         self.hovered(area) && is_mouse_button_pressed(MouseButton::Left)
     }
 
+    /// Unauffällige Schaltfläche als Text; `y` ist die Grundlinie.
+    pub(crate) fn link(&self, x: f32, y: f32, label: &str) -> bool {
+        let width = measure_text(label, Some(&self.font), self.font_size(14.0), 1.0).width;
+        let area = Rect::new(x, y - 18.0, width / self.scale, 26.0);
+        let color = if self.hovered(area) { TEXT } else { MUTED };
+        self.text(label, x, y, 14.0, color, Align::Left);
+        self.clicked(area)
+    }
+
     /// Unauffällige Schaltfläche mit einem einzelnen Zeichen.
     pub(crate) fn small_button(&self, area: Rect, label: &str) -> bool {
         let color = if self.hovered(area) { TEXT } else { MUTED };

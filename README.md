@@ -67,6 +67,17 @@ Der Signaturschlüssel liegt außerhalb des Projekts, unter Linux in
 installierte Version mehr ein Update an. Wer ihn besitzt, kann allen Spielern
 beliebige Programme unterschieben.
 
+## Wenn etwas nicht klappt
+
+„Protokolle öffnen“ im Programm zeigt den Ordner mit `lancenter.log` (unter Linux
+`~/.config/lancenter/logs`, unter Windows `%APPDATA%\lancenter\config\logs`). Darin stehen
+Verbindungen, Abbrüche mit Grund und Abstürze. Am meisten hilft die Datei von allen
+Beteiligten. Sie enthält Namen und IP-Adressen, aber keine Einladungscodes oder
+Schlüssel. Ältere Einträge liegen in `lancenter.alt.log`; ein zweites gleichzeitig
+gestartetes Programm schreibt `lancenter-2.log`.
+
+Eine Ebene höher liegen `identity.key` und `group.txt`. **Diese beiden nie weitergeben.**
+
 ## Entwickeln
 
 ```sh

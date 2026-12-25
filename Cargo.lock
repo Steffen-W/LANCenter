@@ -1724,6 +1724,8 @@ dependencies = [
  "lancenter-net",
  "lancenter-update",
  "macroquad",
+ "tempfile",
+ "tracing",
  "tracing-subscriber",
 ]
 

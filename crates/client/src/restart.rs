@@ -43,7 +43,7 @@ impl Restart {
         }
         if let Err(error) = command.spawn() {
             // Die Installation ist abgeschlossen, ein Start von Hand genügt.
-            eprintln!("Version {} ließ sich nicht starten: {error}", self.installed.version);
+            tracing::error!(%error, version = %self.installed.version, "Neue Version startet nicht");
         }
     }
 }
