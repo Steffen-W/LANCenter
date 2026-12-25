@@ -6,11 +6,13 @@ use std::{
     time::Duration,
 };
 
+mod focus;
+
 use lancenter_arena::{WORLD_HEIGHT, WORLD_WIDTH};
 use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
 use macroquad::prelude::*;
 
-use crate::focus::{Focus, Keys, Kind, State, Step};
+use self::focus::{Focus, Keys, Kind, State, Step};
 
 pub(crate) const BACKGROUND: Color = Color::new(0.07, 0.08, 0.11, 1.0);
 pub(crate) const PANEL: Color = Color::new(0.12, 0.14, 0.19, 1.0);
@@ -30,7 +32,7 @@ const ACTIVE_SECONDS: f64 = 1.0;
 /// und X11 weckt es das Fenster nur bei Eingaben, nicht bei Nachrichten aus dem Netz.
 const IDLE_PAUSE: Duration = Duration::from_millis(25);
 
-const FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+const FONT: &[u8] = include_bytes!("../../assets/DejaVuSans.ttf");
 
 pub(crate) struct Ui {
     font: Font,

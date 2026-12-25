@@ -10,8 +10,7 @@ use lancenter_update::{StagedUpdate, Version};
 use macroquad::prelude::*;
 
 use crate::{
-    arena::Arena,
-    connect_four::ConnectFourScreen,
+    games::{arena::Arena, connect_four::ConnectFourScreen},
     ui::{Align, FIELD, GOOD, MUTED, PANEL, TEXT, Ui, WARNING, presence_text, shortcut},
     version_label,
 };

@@ -5,10 +5,8 @@
 use std::{path::PathBuf, time::Duration};
 
 mod app;
-mod arena;
-mod connect_four;
 mod crash;
-mod focus;
+mod games;
 mod group;
 mod log;
 mod restart;
