@@ -1,6 +1,6 @@
 //! Darstellung und Steuerung der Arena.
 
-use lancenter_core::{
+use lancenter_arena::{
     Input, Interpolator, PLAYER_SIZE, PlayerId, Position, Predictor, TICK_SECONDS, WORLD_HEIGHT,
     WORLD_WIDTH,
 };
@@ -10,7 +10,7 @@ use macroquad::prelude::*;
 use crate::ui::{Align, PANEL, TEXT, Ui, WARNING, presence_text};
 
 /// Farbe je Platz; die Anzahl entspricht `MAX_PLAYERS`.
-const COLORS: [Color; lancenter_core::MAX_PLAYERS] = [
+const COLORS: [Color; lancenter_arena::MAX_PLAYERS] = [
     Color::new(0.35, 0.62, 1.00, 1.0),
     Color::new(1.00, 0.45, 0.42, 1.0),
     Color::new(0.42, 0.85, 0.50, 1.0),

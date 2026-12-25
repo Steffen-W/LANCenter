@@ -11,7 +11,7 @@ publish.workspace = true
 test-util = []
 
 [dependencies]
-lancenter-core.workspace = true
+lancenter-arena.workspace = true
 lancenter-games.workspace = true
 lancenter-update.workspace = true
 bytes.workspace = true

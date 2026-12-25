@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use lancenter_core::{WORLD_HEIGHT, WORLD_WIDTH};
+use lancenter_arena::{WORLD_HEIGHT, WORLD_WIDTH};
 use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
 use macroquad::prelude::*;
 

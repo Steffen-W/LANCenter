@@ -140,7 +140,7 @@ cargo test --workspace
 | Crate | Aufgabe |
 |---|---|
 | `games` | Regeln der Brettspiele; ohne Netz und Grafik |
-| `core` | Echtzeitlogik der Arena, Vorhersage und Glättung; ohne Netz und Grafik |
+| `arena` | Echtzeitlogik der Arena, Vorhersage und Glättung; ohne Netz und Grafik |
 | `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |

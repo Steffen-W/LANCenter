@@ -7,7 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Device, code, wait_for, wait_match, wait_online};
-use lancenter_core::{Input, InputPacket, PlayerId, Position};
+use lancenter_arena::{Input, InputPacket, PlayerId, Position};
 use lancenter_games::{Board, BoardKind, Move, Side, Status};
 use lancenter_net::{GameKind, Group, MatchInfo, MatchKey, Stage};
 

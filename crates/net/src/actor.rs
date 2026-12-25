@@ -11,7 +11,7 @@ use std::{
 };
 
 use iroh::{Endpoint, Watcher, endpoint::Connection};
-use lancenter_core::{InputPacket, TICK_RATE};
+use lancenter_arena::{InputPacket, TICK_RATE};
 use lancenter_update::{Release, Version};
 use tokio::sync::{mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};

@@ -1,5 +1,5 @@
 [package]
-name = "lancenter-core"
+name = "lancenter-arena"
 description = "Echtzeitlogik der Arena ohne Netzwerk und Grafik"
 version.workspace = true
 edition.workspace = true

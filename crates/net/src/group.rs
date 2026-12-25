@@ -13,7 +13,7 @@ use std::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use lancenter_core::{InputPacket, Snapshot};
+use lancenter_arena::{InputPacket, Snapshot};
 use lancenter_games::Move;
 use lancenter_update::Version;
 use tokio::sync::{mpsc, watch};

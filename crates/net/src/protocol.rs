@@ -8,7 +8,7 @@ use std::{fmt, io, time::Duration};
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
-use lancenter_core::{InputPacket, Snapshot};
+use lancenter_arena::{InputPacket, Snapshot};
 use lancenter_games::Move;
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

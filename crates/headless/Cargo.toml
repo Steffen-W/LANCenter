@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-lancenter-core.workspace = true
+lancenter-arena.workspace = true
 lancenter-games.workspace = true
 lancenter-net.workspace = true
 lancenter-update.workspace = true

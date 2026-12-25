@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lancenter_core::{Input, Predictor, TICK_RATE};
+use lancenter_arena::{Input, Predictor, TICK_RATE};
 use lancenter_games::{Board, BoardKind, COLUMNS, Move, Status};
 use lancenter_net::{
     Entry, GameKind, Group, GroupConfig, GroupStatus, GroupView, Identity, Invite, MatchId,

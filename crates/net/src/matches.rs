@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use lancenter_core::{
+use lancenter_arena::{
     InputPacket, InputQueue, MAX_PLAYERS, PlayerId, Snapshot, TICKS_PER_SNAPSHOT, World,
 };
 use lancenter_games::{Board, BoardKind, Side};
@@ -24,7 +24,7 @@ pub struct MatchId(u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameKind {
     Board(BoardKind),
-    /// Echtzeitspiel aus `lancenter-core`.
+    /// Echtzeitspiel aus `lancenter-arena`.
     Arena,
 }
 
@@ -279,7 +279,7 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use lancenter_core::Input;
+    use lancenter_arena::Input;
     use lancenter_games::{Move, Status};
 
     use super::*;
