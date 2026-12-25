@@ -1,8 +1,13 @@
 //! Einstellungen, die zwischen zwei Starts erhalten bleiben.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use lancenter_net::{NetworkMode, PlayerName};
+
+const MAIN_FILE: &str = "settings.txt";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settings {
@@ -18,20 +23,21 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(crate) fn load() -> Self {
-        path()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .map_or_else(Self::default, |text| Self::parse(&text))
+    /// Ein zweites gleichzeitig laufendes Programm merkt sich eigene Werte.
+    pub(crate) fn file(folder: &Path, first: bool) -> PathBuf {
+        folder.join(if first { MAIN_FILE } else { "settings-2.txt" })
+    }
+
+    /// Fehlt die Datei, gelten die Werte des ersten Programms oder die Vorgaben.
+    pub(crate) fn load(file: &Path, folder: &Path) -> Self {
+        fs::read_to_string(file)
+            .or_else(|_| fs::read_to_string(folder.join(MAIN_FILE)))
+            .map_or_else(|_| Self::default(), |text| Self::parse(&text))
     }
 
     /// Fehler sind unkritisch: Beim nächsten Start gelten dann die alten Werte.
-    pub(crate) fn save(&self) {
-        let write = || {
-            let path = path().ok_or(io::ErrorKind::NotFound)?;
-            fs::create_dir_all(path.parent().ok_or(io::ErrorKind::NotFound)?)?;
-            fs::write(path, self.serialize())
-        };
-        if let Err(error) = write() {
+    pub(crate) fn save(&self, file: &Path) {
+        if let Err(error) = fs::write(file, self.serialize()) {
             tracing::warn!(%error, "Einstellungen nicht gespeichert");
         }
     }
@@ -78,10 +84,6 @@ pub(crate) fn folder() -> Option<PathBuf> {
     Some(directories.config_dir().to_owned())
 }
 
-fn path() -> Option<PathBuf> {
-    Some(folder()?.join("settings.txt"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +93,17 @@ mod tests {
         let settings =
             Settings { name: "Jörg = 1".into(), visible_in_lan: false, direct_only: true };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
+    }
+
+    #[test]
+    fn a_second_program_keeps_its_own_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let [first, second] = [true, false].map(|first| Settings::file(folder.path(), first));
+        let load = |file| Settings::load(file, folder.path()).name;
+        Settings { name: "Anna".into(), ..Settings::default() }.save(&first);
+        assert_eq!(load(&second), "Anna");
+        Settings { name: "Ben".into(), ..Settings::default() }.save(&second);
+        assert_eq!([load(&first), load(&second)], ["Anna", "Ben"]);
     }
 
     #[test]

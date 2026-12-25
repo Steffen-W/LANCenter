@@ -1,7 +1,7 @@
 //! Gruppenansicht: Mitglieder, Spielauswahl und das laufende Spiel.
 
 use arboard::Clipboard;
-use lancenter_games::{Board, BoardKind};
+use lancenter_games::{Board, BoardKind, Status};
 use lancenter_net::{
     EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MatchInfo, MatchKey, Member,
     MemberId, Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
@@ -12,11 +12,12 @@ use macroquad::prelude::*;
 use crate::{
     arena::Arena,
     connect_four::ConnectFourScreen,
-    ui::{Align, FIELD, GOOD, MUTED, PANEL, TEXT, Ui, WARNING, presence_text},
+    ui::{Align, FIELD, GOOD, MUTED, PANEL, TEXT, Ui, WARNING, presence_text, shortcut},
 };
 
 const NOTICE_SECONDS: f64 = 8.0;
 const COPY_SECONDS: f64 = 4.0;
+const COPY_DELAY: f64 = 0.1;
 /// So lange wartet „Gruppe verlassen“ auf den zweiten Klick.
 const CONFIRM_SECONDS: f64 = 3.0;
 
@@ -41,8 +42,12 @@ pub(crate) struct GroupScreen {
     watching: Option<MatchKey>,
     transfer: Option<Transfer>,
     copied: Option<(f64, Result<(), String>)>,
+    /// Wann nach Strg+C kopiert wird.
+    copy_at: Option<f64>,
     notice: Option<(u32, f64)>,
     leave_asked: Option<f64>,
+    /// Wann Esc im laufenden Spiel zuerst gedrückt wurde.
+    escape_asked: Option<f64>,
 }
 
 impl GroupScreen {
@@ -58,8 +63,10 @@ impl GroupScreen {
             watching: None,
             transfer: None,
             copied: None,
+            copy_at: None,
             notice: None,
             leave_asked: None,
+            escape_asked: None,
         }
     }
 
@@ -87,8 +94,10 @@ impl GroupScreen {
         match &view.status {
             GroupStatus::Ended(reason) => return Some(Outcome::Ended(reason.clone())),
             GroupStatus::Connecting => {
+                ui.scene("Verbindungsaufbau");
                 ui.text("Verbindung wird aufgebaut …", 640.0, 360.0, 24.0, TEXT, Align::Center);
-                let cancel = ui.button(Rect::new(540.0, 420.0, 200.0, 44.0), "Abbrechen", true);
+                let cancel = ui.button(Rect::new(540.0, 420.0, 200.0, 44.0), "Abbrechen", true)
+                    || is_key_pressed(KeyCode::Escape);
                 return cancel.then_some(Outcome::Left);
             }
             GroupStatus::Active => self.save(&view, profile),
@@ -97,10 +106,13 @@ impl GroupScreen {
         let watched = self.watching.filter(|&key| view.match_info(key).is_some());
         self.watching = watched;
         if let Some(key) = view.playing.or(watched) {
+            ui.scene("Spiel");
             self.play(ui, &view, key);
             return None;
         }
         self.arena = None;
+        self.escape_asked = None;
+        ui.scene("Gruppe");
         self.lobby(ui, &view, clipboard)
     }
 
@@ -140,7 +152,21 @@ impl GroupScreen {
         } else {
             ui.text("Beitritt …", 640.0, 360.0, 24.0, TEXT, Align::Center);
         }
-        if ui.button(Rect::new(1040.0, 664.0, 220.0, 40.0), "Zurück zur Gruppe", true) {
+        // Esc ist schnell aus Versehen gedrückt und fragt deshalb während des Spiels nach.
+        let recent = |since| get_time() - since < CONFIRM_SECONDS;
+        let asked = self.escape_asked.is_some_and(recent);
+        let running = view.playing.is_some()
+            && view.match_info(key).is_some_and(|info| match &info.stage {
+                Stage::Arena => true,
+                Stage::Board(board) => info.is_full() && matches!(board.status(), Status::Turn(_)),
+            });
+        let mut back = false;
+        if is_key_pressed(KeyCode::Escape) {
+            back = asked || !running;
+            self.escape_asked = Some(get_time());
+        }
+        let label = if asked { "Nochmal Esc: verlassen" } else { "Zurück zur Gruppe (Esc)" };
+        if ui.button(Rect::new(990.0, 664.0, 270.0, 40.0), label, true) || back {
             self.watching = None;
             self.group.leave_match();
         }
@@ -318,7 +344,13 @@ impl GroupScreen {
 
     fn invite(&mut self, ui: &Ui, info: &InviteInfo, clipboard: &mut Option<Clipboard>) {
         let ready = info.reachability != Reachability::Checking;
-        if ui.button(Rect::new(930.0, 24.0, 310.0, 50.0), "Einladung kopieren", ready) {
+        // macroquad leert bei Strg+C selbst die Zwischenablage, daher erst danach.
+        if ready && shortcut(KeyCode::C) {
+            self.copy_at = Some(get_time() + COPY_DELAY);
+        }
+        let due = self.copy_at.is_some_and(|at| get_time() >= at);
+        if ui.button(Rect::new(930.0, 24.0, 310.0, 50.0), "Einladung kopieren", ready) || due {
+            self.copy_at = None;
             self.copied = Some((get_time(), copy(clipboard, info.invite.to_string())));
         }
         let (status, status_color) = match info.reachability {
@@ -345,7 +377,9 @@ fn describe(kind: GameKind) -> (&'static str, &'static str) {
         GameKind::Board(BoardKind::ConnectFour) => {
             ("Vier gewinnt", "2 Spieler, alle anderen können zusehen")
         }
-        GameKind::Arena => ("Arena", "Bis zu 8 Spieler in Echtzeit, WASD oder Pfeiltasten"),
+        GameKind::Arena => {
+            ("Arena", "Bis zu 8 Spieler in Echtzeit. WASD, Pfeiltasten oder Maustaste halten")
+        }
     }
 }
 

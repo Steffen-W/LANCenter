@@ -7,7 +7,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     panic,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
 };
@@ -20,6 +20,11 @@ const DEFAULT_FILTER: &str = "warn,lancenter=info";
 const ROTATE_ABOVE: u64 = 1_000_000;
 /// Mehr schreibt ein einzelner Lauf nicht, damit nie die Festplatte vollläuft.
 const MAX_PER_RUN: usize = 10_000_000;
+
+/// Eigener Ordner, damit niemand versehentlich den Schlüssel mitverschickt.
+pub(crate) fn folder(profile: &Path) -> PathBuf {
+    profile.join("logs")
+}
 
 /// Beginnt das Protokoll. Ohne Schreibrechte bleibt nur die Ausgabe im Terminal.
 /// `name` unterscheidet mehrere gleichzeitig laufende Programme.

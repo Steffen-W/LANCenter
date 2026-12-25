@@ -9,7 +9,8 @@ use crate::{Input, InputPacket, MAX_INPUTS_PER_PACKET, Position, step};
 #[derive(Debug, Default)]
 pub struct Predictor {
     current: Option<Position>,
-    previous: Option<Position>,
+    /// Zuletzt ausgeführte Eingabe.
+    input: Input,
     pending: VecDeque<(u32, Input)>,
     sequence: u32,
     /// Sichtbarer Rest einer Korrektur, der weich ausgeblendet wird.
@@ -24,15 +25,24 @@ impl Predictor {
     const CORRECTION_KEPT_PER_TICK: f32 = 0.85;
 
     /// Führt eine Eingabe lokal aus und liefert das Paket für den ausrichtenden Rechner.
-    pub fn advance(&mut self, input: Input) -> InputPacket {
+    ///
+    /// `alpha` ist der zuletzt an [`Self::position`] übergebene Anteil.
+    pub fn advance(&mut self, input: Input, alpha: f32) -> InputPacket {
         self.sequence = self.sequence.wrapping_add(1);
         if self.pending.len() == Self::MAX_PENDING {
             self.pending.pop_front();
         }
         self.pending.push_back((self.sequence, input));
 
-        self.previous = self.current;
-        self.current = self.current.map(|position| step(position, input));
+        // Die Darstellung war dem letzten Schritt um `alpha` voraus. Bei einer
+        // Richtungsänderung gleicht die Korrektur das ohne sichtbaren Sprung aus.
+        if let Some(current) = self.current {
+            let (old, new) = (ahead(current, self.input, alpha), ahead(current, input, alpha));
+            self.correction.0 += old.x - new.x;
+            self.correction.1 += old.y - new.y;
+            self.current = Some(step(current, input));
+        }
+        self.input = input;
         self.correction.0 *= Self::CORRECTION_KEPT_PER_TICK;
         self.correction.1 *= Self::CORRECTION_KEPT_PER_TICK;
 
@@ -55,25 +65,29 @@ impl Predictor {
             let (dx, dy) = (predicted.x - corrected.x, predicted.y - corrected.y);
             if dx.hypot(dy) > Self::SNAP_DISTANCE {
                 self.correction = (0.0, 0.0);
-                self.previous = None;
             } else {
                 self.correction.0 += dx;
                 self.correction.1 += dy;
-                self.previous = self.previous.map(|p| Position { x: p.x - dx, y: p.y - dy });
             }
         }
         self.current = Some(corrected);
     }
 
     /// Darzustellende Position; `alpha` ist der Anteil des laufenden Schritts (0 bis 1).
+    /// Sie eilt dem letzten Schritt voraus, statt ihm hinterherzulaufen. So bewegt
+    /// sich die Figur schon in dem Bild, in dem die Taste gedrückt wird.
     pub fn position(&self, alpha: f32) -> Option<Position> {
-        let current = self.current?;
-        let position = self.previous.unwrap_or(current).lerp(current, alpha);
+        let position = ahead(self.current?, self.input, alpha);
         Some(
             Position { x: position.x + self.correction.0, y: position.y + self.correction.1 }
                 .clamped(),
         )
     }
+}
+
+/// Position nach einem Teil des nächsten Schritts mit derselben Eingabe.
+fn ahead(position: Position, input: Input, alpha: f32) -> Position {
+    position.lerp(step(position, input), alpha)
 }
 
 #[cfg(test)]
@@ -96,7 +110,7 @@ mod tests {
             } else {
                 Input::default()
             };
-            in_flight.push_back(predictor.advance(input));
+            in_flight.push_back(predictor.advance(input, 0.5));
             // 6 Schritte Verzögerung, jedes vierte Paket geht verloren.
             if in_flight.len() > 6 {
                 let packet = in_flight.pop_front().unwrap();
@@ -110,8 +124,28 @@ mod tests {
             predictor.reconcile(host, queue.last_applied());
         }
 
-        let shown = predictor.position(1.0).unwrap();
+        let shown = predictor.position(0.0).unwrap();
         assert!((shown.x - host.x).abs() < 0.5 && (shown.y - host.y).abs() < 0.5);
+    }
+
+    #[test]
+    fn movement_is_visible_at_once_and_never_jumps() {
+        let mut predictor = Predictor::default();
+        predictor.reconcile(START, 0);
+        let right = Input::new(false, false, false, true);
+        let left = Input::new(false, false, true, false);
+        let distance = crate::PLAYER_SPEED * crate::TICK_SECONDS;
+        predictor.advance(right, 0.0);
+        let mut shown = predictor.position(0.7).unwrap().x;
+        assert!(shown - START.x >= distance, "schon im ersten Bild");
+        for input in [right, right, Input::default(), Input::default(), left, left, right] {
+            predictor.advance(input, 0.7);
+            let next = predictor.position(0.7).unwrap().x;
+            assert!((next - shown).abs() <= distance * 1.6, "{shown} -> {next}");
+            let (direction, _) = input.direction();
+            assert!((next - shown) * direction >= 0.0, "nicht rückwärts: {shown} -> {next}");
+            shown = next;
+        }
     }
 
     #[test]

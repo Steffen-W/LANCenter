@@ -6,7 +6,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Spiel | Spieler |
 |---|---|
 | Vier gewinnt | 2, alle anderen können zusehen |
-| Arena (Bewegen in Echtzeit, WASD oder Pfeiltasten) | bis zu 8 |
+| Arena (Bewegen in Echtzeit, mit Tastatur oder Maus) | bis zu 8 |
 
 ## Spielen
 
@@ -28,6 +28,20 @@ reserviert.
 Der Code gilt, solange es die Gruppe gibt, und enthält IP-Adressen. Er gehört deshalb
 nur in private Kanäle. Mitglieder lassen sich nicht aussperren: Wer jemanden nicht mehr
 dabeihaben will, erstellt eine neue Gruppe.
+
+### Tastatur
+
+| Taste | Wirkung |
+|---|---|
+| Tab, Umschalt+Tab, Pfeiltasten | Auswahl bewegen |
+| Eingabe, Leertaste | auslösen |
+| Strg+V im Startmenü | mit kopiertem Code beitreten |
+| Strg+C in der Gruppe | Einladung kopieren |
+| ← → und Eingabe, oder 1 bis 7 | Vier gewinnt: Stein einwerfen |
+| WASD oder Pfeiltasten | Arena: bewegen; oder linke Maustaste halten, dann läuft die Figur zum Zeiger |
+| Esc | zurück zur Gruppe; während eines Spiels zweimal drücken |
+
+Auf dem Mac gilt Cmd statt Strg.
 
 ## Braucht es einen Server?
 

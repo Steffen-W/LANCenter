@@ -203,7 +203,7 @@ impl Bot {
         }
         let phase = tick / (TICK_RATE / 2) % 4;
         let input = Input::new(phase == 0, phase == 2, phase == 3, phase == 1);
-        self.group.send_input(info.id, self.predictor.advance(input));
+        self.group.send_input(info.id, self.predictor.advance(input, 0.0));
     }
 
     fn report(&mut self, view: &GroupView) {

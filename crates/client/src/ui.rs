@@ -1,9 +1,13 @@
 //! Kleine Bedienelemente auf einer virtuellen Fläche von 1280 × 720, die sich
-//! jeder Fenstergröße anpasst.
+//! jeder Fenstergröße anpasst. Alles lässt sich mit Maus oder Tastatur bedienen.
+
+use std::cell::RefCell;
 
 use lancenter_core::{WORLD_HEIGHT, WORLD_WIDTH};
 use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
 use macroquad::prelude::*;
+
+use crate::focus::{Focus, Keys, Kind, State, Step};
 
 pub(crate) const BACKGROUND: Color = Color::new(0.07, 0.08, 0.11, 1.0);
 pub(crate) const PANEL: Color = Color::new(0.12, 0.14, 0.19, 1.0);
@@ -21,6 +25,13 @@ pub(crate) struct Ui {
     font: Font,
     scale: f32,
     offset: Vec2,
+    focus: RefCell<Focus>,
+    mouse: Vec2,
+    /// Eingegebene Zeichen dieses Bildes.
+    typed: String,
+    /// Wann eine gehaltene Rücktaste das nächste Zeichen löscht.
+    next_erase: f64,
+    erase: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,7 +44,16 @@ pub(crate) enum Align {
 impl Ui {
     pub(crate) fn new() -> Self {
         let font = load_ttf_font_from_bytes(FONT).expect("mitgelieferte Schrift ist gültig");
-        Self { font, scale: 1.0, offset: Vec2::ZERO }
+        Self {
+            font,
+            scale: 1.0,
+            offset: Vec2::ZERO,
+            focus: RefCell::default(),
+            mouse: mouse_position().into(),
+            typed: String::new(),
+            next_erase: 0.0,
+            erase: false,
+        }
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -41,6 +61,82 @@ impl Ui {
         self.scale = (screen.x / WORLD_WIDTH).min(screen.y / WORLD_HEIGHT).max(0.1);
         self.offset = (screen - vec2(WORLD_WIDTH, WORLD_HEIGHT) * self.scale) / 2.0;
         clear_background(BACKGROUND);
+        self.read_keyboard();
+    }
+
+    fn read_keyboard(&mut self) {
+        /// Pause, bis eine gehaltene Rücktaste weiterlöscht, und Abstand danach.
+        const ERASE_DELAY: f64 = 0.45;
+        const ERASE_INTERVAL: f64 = 0.04;
+
+        let mouse = Vec2::from(mouse_position());
+        let moved = mouse != self.mouse || is_mouse_button_pressed(MouseButton::Left);
+        self.mouse = mouse;
+        let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+        // Alt+Tab wechselt nur das Fenster.
+        let tab = is_key_pressed(KeyCode::Tab) && !is_key_down(KeyCode::LeftAlt);
+        let step = [
+            (tab && shift, Step::Previous),
+            (tab, Step::Next),
+            (is_key_pressed(KeyCode::Left), Step::Left),
+            (is_key_pressed(KeyCode::Right), Step::Right),
+            (is_key_pressed(KeyCode::Up), Step::Up),
+            (is_key_pressed(KeyCode::Down), Step::Down),
+        ];
+        self.focus.get_mut().begin(Keys {
+            step: step.into_iter().find_map(|(pressed, step)| pressed.then_some(step)),
+            enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
+            space: is_key_pressed(KeyCode::Space),
+            mouse: moved,
+        });
+
+        // Immer abholen, sonst landen alte Zeichen später im Namensfeld.
+        self.typed.clear();
+        while let Some(c) = get_char_pressed() {
+            if !command_key() {
+                self.typed.push(c);
+            }
+        }
+        let now = get_time();
+        let first = is_key_pressed(KeyCode::Backspace);
+        self.erase = first || (is_key_down(KeyCode::Backspace) && now >= self.next_erase);
+        if self.erase {
+            self.next_erase = now + if first { ERASE_DELAY } else { ERASE_INTERVAL };
+        }
+    }
+
+    /// Nennt die aktuelle Ansicht, damit der Fokus in jeder von vorn beginnt.
+    pub(crate) fn scene(&self, name: &'static str) {
+        self.focus.borrow_mut().scene(name);
+    }
+
+    /// Ob gerade mit der Tastatur bedient wird.
+    pub(crate) fn by_keyboard(&self) -> bool {
+        self.focus.borrow().is_visible()
+    }
+
+    /// Meldet eine Spielfläche an, die Pfeiltasten und Eingabetaste bekommt.
+    pub(crate) fn canvas(&self, label: &str, area: Rect) -> State {
+        self.focus.borrow_mut().add(label, area, Kind::Canvas)
+    }
+
+    /// Meldet ein Element an. Liefert, ob es hervorgehoben ist und ob es
+    /// angeklickt oder mit der Tastatur ausgelöst wurde.
+    fn interact(&self, label: &str, area: Rect) -> (bool, bool) {
+        let state = self.focus.borrow_mut().add(label, area, Kind::Button);
+        let clicked = self.clicked(area);
+        if clicked {
+            self.focus.borrow_mut().select_last();
+        }
+        if self.by_keyboard() {
+            if state.focused {
+                let frame = Rect::new(area.x - 4.0, area.y - 4.0, area.w + 8.0, area.h + 8.0);
+                self.outline(frame, TEXT);
+            }
+            (state.focused, state.activated)
+        } else {
+            (self.hovered(area), clicked)
+        }
     }
 
     pub(crate) fn panel(&self, area: Rect, color: Color) {
@@ -76,17 +172,19 @@ impl Ui {
     pub(crate) fn link(&self, x: f32, y: f32, label: &str) -> bool {
         let width = measure_text(label, Some(&self.font), self.font_size(14.0), 1.0).width;
         let area = Rect::new(x, y - 18.0, width / self.scale, 26.0);
-        let color = if self.hovered(area) { TEXT } else { MUTED };
+        let (highlighted, pressed) = self.interact(label, area);
+        let color = if highlighted { TEXT } else { MUTED };
         self.text(label, x, y, 14.0, color, Align::Left);
-        self.clicked(area)
+        pressed
     }
 
     /// Unauffällige Schaltfläche mit einem einzelnen Zeichen.
     pub(crate) fn small_button(&self, area: Rect, label: &str) -> bool {
-        let color = if self.hovered(area) { TEXT } else { MUTED };
+        let (highlighted, pressed) = self.interact(label, area);
+        let color = if highlighted { TEXT } else { MUTED };
         let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0 + 6.0);
         self.text(label, x, y, 18.0, color, Align::Center);
-        self.clicked(area)
+        pressed
     }
 
     pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {
@@ -116,12 +214,13 @@ impl Ui {
     }
 
     pub(crate) fn button(&self, area: Rect, label: &str, enabled: bool) -> bool {
-        let hovered = enabled && self.hovered(area);
+        let (highlighted, pressed) =
+            if enabled { self.interact(label, area) } else { (false, false) };
         self.panel(
             area,
             if !enabled {
                 FIELD
-            } else if hovered {
+            } else if highlighted {
                 ACCENT_HOVER
             } else {
                 ACCENT
@@ -136,42 +235,54 @@ impl Ui {
             color,
             Align::Center,
         );
-        enabled && self.clicked(area)
+        pressed
     }
 
     pub(crate) fn checkbox(&self, x: f32, y: f32, label: &str, value: &mut bool) {
         const SIZE: f32 = 22.0;
         let area = Rect::new(x, y, 480.0, SIZE);
         let square = Rect::new(x, y, SIZE, SIZE);
+        let (highlighted, pressed) = self.interact(label, area);
+        if pressed {
+            *value = !*value;
+        }
         self.panel(square, FIELD);
         if *value {
             self.panel(Rect::new(x + 5.0, y + 5.0, SIZE - 10.0, SIZE - 10.0), GOOD);
         }
-        if self.hovered(area) {
+        if highlighted {
             self.outline(square, ACCENT_HOVER);
-            if is_mouse_button_pressed(MouseButton::Left) {
-                *value = !*value;
-            }
         }
         self.text(label, x + SIZE + 12.0, y + 17.0, 17.0, TEXT, Align::Left);
     }
 
-    /// Eingabefeld für den Namen. Es hat als einziges Feld immer den Fokus.
     pub(crate) fn name_field(&self, area: Rect, value: &mut String) {
-        while let Some(c) = get_char_pressed() {
-            let shortcut = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::LeftSuper);
-            if !shortcut && PlayerName::is_allowed(c) && value.chars().count() < MAX_NAME_CHARS {
-                value.push(c);
-            }
-        }
-        if is_key_pressed(KeyCode::Backspace) {
-            value.pop();
+        let mut state = self.focus.borrow_mut().add("Name", area, Kind::Field);
+        if self.clicked(area) {
+            self.focus.borrow_mut().select_last();
+            state.focused = true;
         }
         self.panel(area, FIELD);
-        self.outline(area, ACCENT);
-        let cursor = if get_time().fract() < 0.5 { "|" } else { "" };
+        let mut cursor = "";
+        if state.focused {
+            for c in self.typed.chars().filter(|&c| PlayerName::is_allowed(c)) {
+                if value.chars().count() < MAX_NAME_CHARS {
+                    value.push(c);
+                }
+            }
+            if self.erase {
+                value.pop();
+            }
+            self.outline(area, ACCENT);
+            cursor = if get_time().fract() < 0.5 { "|" } else { "" };
+        }
         let baseline = area.y + area.h / 2.0 + 7.0;
         self.text(&format!("{value}{cursor}"), area.x + 14.0, baseline, 20.0, TEXT, Align::Left);
+    }
+
+    /// Mauszeiger auf der virtuellen Fläche.
+    pub(crate) fn pointer(&self) -> Vec2 {
+        (self.mouse - self.offset) / self.scale
     }
 
     pub(crate) fn hovered(&self, area: Rect) -> bool {
@@ -190,6 +301,19 @@ impl Ui {
             area.h * self.scale,
         )
     }
+}
+
+/// Ob die Taste zusammen mit Strg gedrückt wurde, auf dem Mac mit Cmd.
+pub(crate) fn shortcut(key: KeyCode) -> bool {
+    command_key() && is_key_pressed(key)
+}
+
+/// Windows meldet `AltGr` zusätzlich als Strg; damit entstehen aber Zeichen wie @.
+fn command_key() -> bool {
+    [KeyCode::LeftControl, KeyCode::RightControl, KeyCode::LeftSuper, KeyCode::RightSuper]
+        .into_iter()
+        .any(is_key_down)
+        && !is_key_down(KeyCode::RightAlt)
 }
 
 /// Verbindung eines Mitglieds in Worten.

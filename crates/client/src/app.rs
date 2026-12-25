@@ -12,7 +12,7 @@ use crate::{
     log,
     restart::{Handover, Restart},
     settings::Settings,
-    ui::{Align, MUTED, PANEL, TEXT, Ui, WARNING},
+    ui::{Align, MUTED, PANEL, TEXT, Ui, WARNING, shortcut},
 };
 
 /// So viele LAN-Gruppen passen in die Liste.
@@ -20,6 +20,9 @@ const VISIBLE_GROUPS: usize = 6;
 
 pub(crate) struct App {
     settings: Settings,
+    /// Zuletzt gespeicherter Stand der Einstellungen.
+    stored: Settings,
+    settings_file: PathBuf,
     profile: Profile,
     /// Ordner der Protokolle.
     logs: PathBuf,
@@ -54,20 +57,24 @@ impl App {
     pub(crate) fn new(
         net: &Net,
         release: Release,
-        (profile, logs): (Profile, PathBuf),
+        (profile, folder): (Profile, PathBuf),
         handover: Handover,
     ) -> Self {
         let notice =
             handover.updated.then(|| format!("Auf Version {} aktualisiert", release.version));
+        let settings_file = Settings::file(&folder, profile.is_first());
+        let settings = Settings::load(&settings_file, &folder);
         let mut app = Self {
-            settings: Settings::load(),
+            stored: settings.clone(),
+            settings,
+            settings_file,
             clipboard: Clipboard::new()
                 .inspect_err(|error| tracing::warn!(%error, "Zwischenablage nicht verfügbar"))
                 .ok(),
             screen: menu(net, &profile, notice),
             restart: None,
             profile,
-            logs,
+            logs: log::folder(&folder),
             release,
         };
         if let Some(group) = handover.group {
@@ -93,7 +100,6 @@ impl App {
                 if let Some(entry) = entry {
                     let keep_previous = state.saved.is_some();
                     self.settings.name = self.settings.player_name().to_string();
-                    self.settings.save();
                     self.enter(net, entry, keep_previous);
                 }
                 None
@@ -136,22 +142,20 @@ impl App {
         }
         match following {
             None => {}
-            Some(Some(screen)) => self.show(screen),
+            Some(Some(screen)) => self.screen = screen,
             Some(None) => self.leave(net),
         }
-    }
-
-    fn show(&mut self, screen: Screen) {
-        // Übrig gebliebene Tastendrücke gehören nicht ins Namensfeld.
-        clear_input_queue();
-        self.screen = screen;
+        // Sofort, damit auch beim Schließen nichts verloren geht.
+        if self.settings != self.stored {
+            self.settings.save(&self.settings_file);
+            self.stored = self.settings.clone();
+        }
     }
 
     fn leave(&mut self, net: &Net) {
         if matches!(&self.screen, Screen::Group(group) if group.is_saved()) {
             self.profile.forget_group();
         }
-        clear_input_queue();
         let previous = std::mem::replace(&mut self.screen, menu(net, &self.profile, None));
         if let Screen::Group(group) = previous {
             group.leave();
@@ -169,7 +173,7 @@ impl App {
             entry,
         });
         let screen = GroupScreen::new(group, self.release.version, keep_previous);
-        self.show(Screen::Group(Box::new(screen)));
+        self.screen = Screen::Group(Box::new(screen));
     }
 }
 
@@ -182,6 +186,7 @@ impl Menu {
         release: &Release,
         clipboard: &mut Option<Clipboard>,
     ) -> Option<Entry> {
+        ui.scene("Menü");
         ui.text("LANCenter", 640.0, 90.0, 52.0, TEXT, Align::Center);
         let subtitle = "Zusammen spielen – im LAN und übers Internet";
         ui.text(subtitle, 640.0, 126.0, 18.0, MUTED, Align::Center);
@@ -193,8 +198,9 @@ impl Menu {
         let version = format!("Version {}", release.version);
         ui.text(&version, 1210.0, 700.0, 14.0, MUTED, Align::Right);
 
+        let own = self.own(ui, settings, clipboard);
         let nearby = self.nearby(ui, release);
-        self.own(ui, settings, clipboard).or(nearby)
+        own.or(nearby)
     }
 
     /// Linke Seite: Name, Einstieg und Einstellungen.
@@ -233,10 +239,8 @@ impl Menu {
         }
         let hint = "Dort kopierst du die Einladung und schickst sie den anderen";
         ui.text(hint, LEFT, y + 72.0, 14.0, MUTED, Align::Left);
-        let paste = (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::LeftSuper))
-            && is_key_pressed(KeyCode::V);
         let join = Rect::new(LEFT, y + 90.0, 490.0, 52.0);
-        if ui.button(join, "Mit kopiertem Code beitreten", true) || paste {
+        if ui.button(join, "Mit kopiertem Code beitreten", true) || shortcut(KeyCode::V) {
             match invite_from(clipboard) {
                 Ok(invite) => entry = Some(Entry::Join(invite)),
                 Err(message) => self.notice = Some(message),

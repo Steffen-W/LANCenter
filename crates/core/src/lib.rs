@@ -18,8 +18,9 @@ pub use world::{PlayerId, PlayerState, Position, Snapshot, World, step};
 pub const TICK_RATE: u32 = 60;
 /// Dauer eines Simulationsschritts in Sekunden.
 pub const TICK_SECONDS: f32 = 1.0 / TICK_RATE as f32;
-/// Der ausrichtende Rechner verschickt jeden n-ten Schritt einen Zustand (30 pro Sekunde).
-pub const TICKS_PER_SNAPSHOT: u32 = 2;
+/// Der ausrichtende Rechner verschickt jeden n-ten Schritt einen Zustand. Bei jedem
+/// Schritt sind es mit acht Spielern rund 0,5 Mbit/s, dafür sieht man die anderen früher.
+pub const TICKS_PER_SNAPSHOT: u32 = 1;
 
 /// Größe der Spielwelt.
 pub const WORLD_WIDTH: f32 = 1280.0;

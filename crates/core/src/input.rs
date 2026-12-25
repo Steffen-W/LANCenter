@@ -6,41 +6,39 @@ use serde::{Deserialize, Serialize};
 /// überbrückt das nächste Paket den Verlust seiner Vorgänger.
 pub const MAX_INPUTS_PER_PACKET: usize = 12;
 
-/// Gedrückte Richtungen während eines Simulationsschritts.
+/// Gewünschte Bewegung während eines Simulationsschritts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Input(u8);
+pub struct Input {
+    x: i8,
+    y: i8,
+}
 
 impl Input {
-    const UP: u8 = 1;
-    const DOWN: u8 = 2;
-    const LEFT: u8 = 4;
-    const RIGHT: u8 = 8;
+    const FULL: f32 = i8::MAX as f32;
 
+    /// Richtungstasten.
     #[expect(clippy::fn_params_excessive_bools, reason = "vier Richtungstasten")]
     pub fn new(up: bool, down: bool, left: bool, right: bool) -> Self {
-        let bit = |pressed, bit| if pressed { bit } else { 0 };
-        Self(
-            bit(up, Self::UP)
-                | bit(down, Self::DOWN)
-                | bit(left, Self::LEFT)
-                | bit(right, Self::RIGHT),
-        )
+        let axis = |negative, positive| f32::from(i8::from(positive) - i8::from(negative));
+        Self::towards(axis(left, right), axis(up, down))
     }
 
-    /// Bewegungsrichtung mit Länge 0 oder 1, damit es diagonal nicht schneller geht.
-    pub fn direction(self) -> (f32, f32) {
-        let axis = |negative, positive| {
-            let pressed = |bit| f32::from(u8::from(self.0 & bit != 0));
-            pressed(positive) - pressed(negative)
-        };
-        let (x, y) = (axis(Self::LEFT, Self::RIGHT), axis(Self::UP, Self::DOWN));
-        if x != 0.0 && y != 0.0 {
-            let diagonal = std::f32::consts::FRAC_1_SQRT_2;
-            (x * diagonal, y * diagonal)
-        } else {
-            (x, y)
-        }
+    /// Beliebige Richtung. Die Länge bestimmt das Tempo, ab 1 ist es das volle.
+    pub fn towards(x: f32, y: f32) -> Self {
+        let (x, y) = limited(x, y);
+        Self { x: (x * Self::FULL).round() as i8, y: (y * Self::FULL).round() as i8 }
     }
+
+    /// Bewegungsrichtung mit einer Länge von höchstens 1. Das gilt auch für
+    /// manipulierte Werte aus dem Netz.
+    pub fn direction(self) -> (f32, f32) {
+        limited(f32::from(self.x) / Self::FULL, f32::from(self.y) / Self::FULL)
+    }
+}
+
+fn limited(x: f32, y: f32) -> (f32, f32) {
+    let length = x.hypot(y).max(1.0);
+    (x / length, y / length)
 }
 
 /// Die letzten Eingaben eines Mitspielers, aufsteigend nach Schritt geordnet.
@@ -130,7 +128,19 @@ mod tests {
     fn opposite_directions_cancel_and_diagonals_are_normalised() {
         assert_eq!(Input::new(true, true, true, true).direction(), (0.0, 0.0));
         let (x, y) = Input::new(true, false, true, false).direction();
-        assert!((x.hypot(y) - 1.0).abs() < 1e-6);
+        assert!((x.hypot(y) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn no_input_is_faster_than_full_speed() {
+        let manipulated = Input { x: i8::MIN, y: i8::MIN };
+        for input in [manipulated, Input::towards(500.0, -3.0), Input::towards(-0.8, 0.8)] {
+            let (x, y) = input.direction();
+            assert!(x.hypot(y) <= 1.0 + 1e-6, "{input:?}");
+        }
+        let (x, y) = Input::towards(0.5, 0.0).direction();
+        assert!((x - 0.5).abs() < 0.01 && y == 0.0, "langsamer geht");
+        assert_eq!(Input::towards(f32::NAN, 0.0), Input::default());
     }
 
     #[test]

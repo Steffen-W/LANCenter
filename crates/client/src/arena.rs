@@ -25,12 +25,16 @@ const COLORS: [Color; lancenter_core::MAX_PLAYERS] = [
 const STALLED_AFTER: f64 = 1.5;
 /// Nach einem Ruckler werden höchstens so viele Schritte nachgeholt.
 const MAX_STEPS_PER_FRAME: u32 = 6;
+/// Ab diesem Abstand zum Mauszeiger läuft die Figur mit vollem Tempo.
+const BRAKING_DISTANCE: f32 = 40.0;
 
 pub(crate) struct Arena {
     id: MatchId,
     predictor: Predictor,
     interpolator: Interpolator,
     accumulator: f32,
+    /// Angefangener Anteil des nächsten Schritts, wie zuletzt dargestellt.
+    alpha: f32,
     last_snapshot: f64,
 }
 
@@ -41,6 +45,7 @@ impl Arena {
             predictor: Predictor::default(),
             interpolator: Interpolator::default(),
             accumulator: 0.0,
+            alpha: 0.0,
             last_snapshot: get_time(),
         }
     }
@@ -56,8 +61,10 @@ impl Arena {
         view: &GroupView,
         (key, info): (MatchKey, &MatchInfo),
     ) {
+        // Pfeiltasten steuern hier die Figur und nicht den Fokus.
+        ui.canvas("Arena", Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT));
         let me = info.seat(view.me).map(|seat| seat.id);
-        self.simulate(group, me);
+        self.simulate(ui, group, me);
         self.draw_world(ui, me, info);
         draw_players(ui, view, key, info);
         if get_time() - self.last_snapshot > STALLED_AFTER {
@@ -65,7 +72,7 @@ impl Arena {
         }
     }
 
-    fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>) {
+    fn simulate(&mut self, ui: &Ui, group: &mut Group, me: Option<PlayerId>) {
         while let Some((id, snapshot)) = group.poll_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
             if id != self.id || !self.interpolator.push(&snapshot) {
@@ -82,9 +89,32 @@ impl Arena {
             (self.accumulator + elapsed).min(MAX_STEPS_PER_FRAME as f32 * TICK_SECONDS);
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
-            group.send_input(self.id, self.predictor.advance(read_input()));
+            let packet = self.predictor.advance(self.read_input(ui), self.alpha);
+            group.send_input(self.id, packet);
+            self.alpha = 0.0;
         }
+        self.alpha = self.accumulator / TICK_SECONDS;
         self.interpolator.advance(elapsed);
+    }
+
+    /// Tasten haben Vorrang. Sonst läuft die Figur zum Mauszeiger, solange die linke
+    /// Maustaste gedrückt ist.
+    fn read_input(&self, ui: &Ui) -> Input {
+        let down = |a, b| is_key_down(a) || is_key_down(b);
+        let keys = Input::new(
+            down(KeyCode::W, KeyCode::Up),
+            down(KeyCode::S, KeyCode::Down),
+            down(KeyCode::A, KeyCode::Left),
+            down(KeyCode::D, KeyCode::Right),
+        );
+        if keys != Input::default() || !is_mouse_button_down(MouseButton::Left) {
+            return keys;
+        }
+        let Some(position) = self.predictor.position(0.0) else { return keys };
+        let way = ui.pointer() - vec2(position.x, position.y);
+        // Kurz vor dem Ziel wird sie langsamer, statt darüber hinauszuschießen.
+        let input = way / BRAKING_DISTANCE;
+        Input::towards(input.x, input.y)
     }
 
     fn draw_world(&self, ui: &Ui, me: Option<PlayerId>, info: &MatchInfo) {
@@ -104,7 +134,7 @@ impl Arena {
             draw(player.id, player.position);
         }
         if let Some(me) = me
-            && let Some(position) = self.predictor.position(self.accumulator / TICK_SECONDS)
+            && let Some(position) = self.predictor.position(self.alpha)
         {
             draw(me, position);
         }
@@ -126,16 +156,6 @@ fn draw_players(ui: &Ui, view: &GroupView, key: MatchKey, info: &MatchInfo) {
             ui.text(&status, 420.0, y, 15.0, color, Align::Right);
         }
     }
-}
-
-fn read_input() -> Input {
-    let down = |a, b| is_key_down(a) || is_key_down(b);
-    Input::new(
-        down(KeyCode::W, KeyCode::Up),
-        down(KeyCode::S, KeyCode::Down),
-        down(KeyCode::A, KeyCode::Left),
-        down(KeyCode::D, KeyCode::Right),
-    )
 }
 
 /// Platznummern kommen aus dem Netz, daher ohne Annahme über ihren Wert.

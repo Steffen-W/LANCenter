@@ -5,6 +5,7 @@ use std::time::Duration;
 mod app;
 mod arena;
 mod connect_four;
+mod focus;
 mod group;
 mod log;
 mod restart;
@@ -41,9 +42,7 @@ async fn run() {
     let patience = Duration::from_secs(if handover.updated { 10 } else { 0 });
     let folder = settings::folder().expect("Kein Benutzerordner vorhanden");
     let profile = Profile::open(&folder, patience);
-    // Eigener Ordner, damit niemand versehentlich den Schlüssel mitverschickt.
-    let logs = folder.join("logs");
-    log::start(&logs, if profile.is_first() { "lancenter" } else { "lancenter-2" });
+    log::start(&log::folder(&folder), if profile.is_first() { "lancenter" } else { "lancenter-2" });
     tracing::info!(
         version = %Version::current(),
         platform = platform(),
@@ -55,7 +54,7 @@ async fn run() {
     cleanup(&release);
     let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
     let mut ui = Ui::new();
-    let mut app = App::new(&net, release, (profile, logs), handover);
+    let mut app = App::new(&net, release, (profile, folder), handover);
 
     // Beim Schließen des Fensters erst ordentlich bei den anderen abmelden.
     prevent_quit();

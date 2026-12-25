@@ -15,11 +15,28 @@ const BOARD_HOVER: Color = Color::new(0.20, 0.36, 0.72, 1.0);
 /// So lange fällt ein Stein.
 const FALL_SECONDS: f64 = 0.28;
 
-/// Merkt sich nur, was für die Animation nötig ist.
-#[derive(Default)]
+const COLUMN_KEYS: [KeyCode; COLUMNS as usize] = [
+    KeyCode::Key1,
+    KeyCode::Key2,
+    KeyCode::Key3,
+    KeyCode::Key4,
+    KeyCode::Key5,
+    KeyCode::Key6,
+    KeyCode::Key7,
+];
+
 pub(crate) struct ConnectFourScreen {
+    /// Zuletzt gefallener Stein und seit wann er fällt.
     last: Option<(u8, u8)>,
     since: f64,
+    /// Mit der Tastatur gewählte Spalte.
+    column: u8,
+}
+
+impl Default for ConnectFourScreen {
+    fn default() -> Self {
+        Self { last: None, since: 0.0, column: COLUMNS / 2 }
+    }
 }
 
 impl ConnectFourScreen {
@@ -43,27 +60,51 @@ impl ConnectFourScreen {
         for side in [Side::One, Side::Two] {
             player(ui, view, info, side, ready && status == Status::Turn(side));
         }
-        let hovered = my_turn.then(|| self.hovered_column(ui, game)).flatten();
-        self.draw_board(ui, game, hovered.zip(mine));
-        if let Some(column) = hovered
-            && ui.clicked(column_area(column))
+        let over = !matches!(status, Status::Turn(_));
+        // Auch beim Warten angemeldet, damit der Fokus nicht auf „Zurück“ springt.
+        let (selected, chosen) =
+            if mine.is_some() && !over { self.choose(ui) } else { (None, false) };
+        let settled = get_time() - self.since > FALL_SECONDS;
+        let playable =
+            selected.filter(|&column| my_turn && settled && game.landing_row(column).is_some());
+        self.draw_board(ui, game, playable.zip(mine));
+        if mine.is_some() && !over && ui.by_keyboard() {
+            draw_column_numbers(ui, self.column);
+        }
+        if let Some(column) = playable
+            && chosen
         {
             group.play(Move::ConnectFour { column });
         }
         if ready
             && mine.is_some()
-            && !matches!(status, Status::Turn(_))
+            && over
             && ui.button(Rect::new(540.0, 648.0, 200.0, 46.0), "Nochmal", true)
         {
             group.rematch();
         }
     }
 
-    fn hovered_column(&self, ui: &Ui, game: &ConnectFour) -> Option<u8> {
-        let settled = get_time() - self.since > FALL_SECONDS;
-        (0..COLUMNS)
-            .filter(|_| settled)
-            .find(|&column| ui.hovered(column_area(column)) && game.landing_row(column).is_some())
+    /// Gewählte Spalte und ob dort ein Stein hinein soll. Mit der Tastatur geht das
+    /// über Pfeiltasten und Eingabe oder direkt mit den Ziffern.
+    fn choose(&mut self, ui: &Ui) -> (Option<u8>, bool) {
+        let area = Rect::new(LEFT, TOP, f32::from(COLUMNS) * CELL, f32::from(ROWS) * CELL);
+        let board = ui.canvas("Spielbrett", area);
+        if let Some((column, _)) = (0..COLUMNS).zip(COLUMN_KEYS).find(|&(_, k)| is_key_pressed(k)) {
+            self.column = column;
+            return (Some(column), true);
+        }
+        if ui.by_keyboard() {
+            if board.focused && is_key_pressed(KeyCode::Left) {
+                self.column = self.column.saturating_sub(1);
+            }
+            if board.focused && is_key_pressed(KeyCode::Right) {
+                self.column = (self.column + 1).min(COLUMNS - 1);
+            }
+            return (board.focused.then_some(self.column), board.activated);
+        }
+        let hovered = (0..COLUMNS).find(|&column| ui.hovered(column_area(column)));
+        (hovered, hovered.is_some_and(|column| ui.clicked(column_area(column))))
     }
 
     fn draw_board(&self, ui: &Ui, game: &ConnectFour, preview: Option<(u8, Side)>) {
@@ -97,6 +138,15 @@ impl ConnectFourScreen {
         {
             ui.circle(center(column, row), RADIUS, Color { a: 0.35, ..color(side) });
         }
+    }
+}
+
+/// Die Ziffern, mit denen sich ein Stein direkt einwerfen lässt.
+fn draw_column_numbers(ui: &Ui, selected: u8) {
+    for column in 0..COLUMNS {
+        let color = if column == selected { TEXT } else { MUTED };
+        let x = center(column, 0).x;
+        ui.text(&(column + 1).to_string(), x, TOP - 14.0, 16.0, color, Align::Center);
     }
 }
 
