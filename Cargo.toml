@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 lancenter-core = { path = "crates/core" }
+lancenter-games = { path = "crates/games" }
 lancenter-net = { path = "crates/net" }
 lancenter-update = { path = "crates/update" }
 

@@ -1734,6 +1734,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lancenter-games"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "lancenter-headless"
 version = "0.1.0"
 dependencies = [
