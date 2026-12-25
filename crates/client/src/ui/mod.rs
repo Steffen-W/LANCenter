@@ -2,27 +2,36 @@
 //! jeder Fenstergröße anpasst. Alles lässt sich mit Maus oder Tastatur bedienen.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
+    f32::consts::FRAC_PI_2,
     time::Duration,
 };
 
 mod focus;
 
-use lancenter_arena::{WORLD_HEIGHT, WORLD_WIDTH};
 use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
 use macroquad::prelude::*;
 
 use self::focus::{Focus, Keys, Kind, State, Step};
+use crate::scene::{
+    Stage,
+    palette::{
+        self, ACCENT, ACCENT_HOVER, BACKGROUND, FIELD, GOOD, MUTED, PANEL, SHADOW, TEXT, WARNING,
+    },
+};
 
-pub(crate) const BACKGROUND: Color = Color::new(0.07, 0.08, 0.11, 1.0);
-pub(crate) const PANEL: Color = Color::new(0.12, 0.14, 0.19, 1.0);
-pub(crate) const TEXT: Color = Color::new(0.93, 0.94, 0.97, 1.0);
-pub(crate) const MUTED: Color = Color::new(0.60, 0.64, 0.72, 1.0);
-pub(crate) const GOOD: Color = Color::new(0.38, 0.82, 0.53, 1.0);
-pub(crate) const WARNING: Color = Color::new(1.0, 0.74, 0.35, 1.0);
-const ACCENT: Color = Color::new(0.22, 0.46, 0.92, 1.0);
-const ACCENT_HOVER: Color = Color::new(0.31, 0.55, 1.0, 1.0);
-pub(crate) const FIELD: Color = Color::new(0.18, 0.21, 0.28, 1.0);
+/// Größe der virtuellen Fläche. Sie wird so in das Fenster eingepasst, dass sie ganz
+/// zu sehen ist; an den Rändern bleibt bei anderem Seitenverhältnis Hintergrund.
+pub(crate) const SURFACE: Vec2 = Vec2::new(1280.0, 720.0);
+
+/// Größte Rundung der Ecken von Tafeln, Feldern und Schaltflächen.
+const CORNER: f32 = 10.0;
+/// So viele Stücke hat der Bogen einer Ecke.
+const CORNER_STEPS: u16 = 6;
+/// Punkte auf dem Umriss einer Fläche mit runden Ecken.
+const OUTLINE_POINTS: u16 = 4 * (CORNER_STEPS + 1);
+/// Um so viel ragt eine Schaltfläche aus ihrem Sockel, bis man sie drückt.
+const BUTTON_RISE: f32 = 3.0;
 
 /// So lange nach der letzten Eingabe oder Bewegung wird jedes Bild gezeichnet.
 const ACTIVE_SECONDS: f64 = 1.0;
@@ -40,6 +49,9 @@ pub(crate) struct Ui {
     offset: Vec2,
     active_until: Cell<f64>,
     focus: RefCell<Focus>,
+    stage: RefCell<Stage>,
+    /// Dreiecke der Fläche, die gerade gezeichnet wird; behält ihren Speicher.
+    mesh: RefCell<Mesh>,
     mouse: Vec2,
     /// Eingegebene Zeichen dieses Bildes.
     typed: String,
@@ -56,7 +68,8 @@ pub(crate) enum Align {
 }
 
 impl Ui {
-    pub(crate) fn new() -> Self {
+    /// `simple` ist die Einstellung „Einfache Grafik“.
+    pub(crate) fn new(simple: bool) -> Self {
         let font = load_ttf_font_from_bytes(FONT).expect("mitgelieferte Schrift ist gültig");
         Self {
             font,
@@ -64,6 +77,8 @@ impl Ui {
             offset: Vec2::ZERO,
             active_until: Cell::new(0.0),
             focus: RefCell::default(),
+            stage: RefCell::new(Stage::new(simple)),
+            mesh: RefCell::new(Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None }),
             mouse: mouse_position().into(),
             typed: String::new(),
             next_erase: 0.0,
@@ -73,9 +88,10 @@ impl Ui {
 
     pub(crate) fn begin_frame(&mut self) {
         let screen = vec2(screen_width(), screen_height());
-        self.scale = (screen.x / WORLD_WIDTH).min(screen.y / WORLD_HEIGHT).max(0.1);
-        self.offset = (screen - vec2(WORLD_WIDTH, WORLD_HEIGHT) * self.scale) / 2.0;
+        self.scale = (screen.x / SURFACE.x).min(screen.y / SURFACE.y).max(0.1);
+        self.offset = (screen - SURFACE * self.scale) / 2.0;
         clear_background(BACKGROUND);
+        self.stage.get_mut().tick(self.scale, get_frame_time());
         self.read_keyboard();
     }
 
@@ -86,6 +102,9 @@ impl Ui {
 
     /// Schont Prozessor und Akku, solange nichts passiert.
     pub(crate) fn end_frame(&self) {
+        if self.stage.borrow().is_busy() {
+            self.animate();
+        }
         if get_time() >= self.active_until.get() {
             std::thread::sleep(IDLE_PAUSE);
         }
@@ -139,6 +158,11 @@ impl Ui {
         }
     }
 
+    /// Zeichenfläche für die Körper der Spiele. Nicht über das Bild hinaus festhalten.
+    pub(crate) fn stage(&self) -> RefMut<'_, Stage> {
+        self.stage.borrow_mut()
+    }
+
     /// Nennt die aktuelle Ansicht, damit der Fokus in jeder von vorn beginnt.
     pub(crate) fn scene(&self, name: &'static str) {
         self.focus.borrow_mut().scene(name);
@@ -173,29 +197,102 @@ impl Ui {
         }
     }
 
+    /// Fläche mit runden Ecken und einem Hauch von Wölbung.
     pub(crate) fn panel(&self, area: Rect, color: Color) {
-        let r = self.to_screen(area);
-        draw_rectangle(r.x, r.y, r.w, r.h, color);
+        self.fill(area, corner(area), [palette::shade(color, 1.07), palette::shade(color, 0.95)]);
+    }
+
+    /// Tafel, die Zusammengehöriges trägt. Sie hebt sich mit einem weichen Schatten
+    /// und einer hellen Kante vom Hintergrund ab.
+    pub(crate) fn card(&self, area: Rect) {
+        let radius = corner(area);
+        self.halo(area.offset(vec2(0.0, 5.0)), radius, 16.0, palette::with_alpha(SHADOW, 0.34));
+        self.panel(area, PANEL);
+        self.stroke(area, radius, 1.0, palette::with_alpha(TEXT, 0.055));
     }
 
     pub(crate) fn outline(&self, area: Rect, color: Color) {
-        let r = self.to_screen(area);
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0 * self.scale, color);
-    }
-
-    pub(crate) fn circle(&self, center: Vec2, radius: f32, color: Color) {
-        let center = self.offset + center * self.scale;
-        draw_poly(center.x, center.y, 48, radius * self.scale, 0.0, color);
-    }
-
-    pub(crate) fn ring(&self, center: Vec2, radius: f32, color: Color) {
-        let center = self.offset + center * self.scale;
-        draw_poly_lines(center.x, center.y, 48, radius * self.scale, 0.0, 5.0 * self.scale, color);
+        self.stroke(area, corner(area), 2.0, color);
     }
 
     /// Kleiner Punkt vor einem Listeneintrag.
     pub(crate) fn dot(&self, center: Vec2, color: Color) {
-        self.circle(center, 5.0, color);
+        const RADIUS: f32 = 5.0;
+        let area = Rect::new(center.x - RADIUS, center.y - RADIUS, 2.0 * RADIUS, 2.0 * RADIUS);
+        self.fill(area, RADIUS, [color, color]);
+    }
+
+    /// Füllt eine Fläche mit runden Ecken, oben in der ersten und unten in der zweiten
+    /// Farbe. Der Rand läuft über einen Bildpunkt aus, damit er auch ohne
+    /// Kantenglättung des Fensters nicht stufig wirkt.
+    fn fill(&self, area: Rect, radius: f32, [top, bottom]: [Color; 2]) {
+        let rect = self.to_screen(area);
+        let tone = |point: Vec2| palette::mix(top, bottom, (point.y - rect.y) / rect.h.max(1.0));
+        let mut mesh = self.mesh.borrow_mut();
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        mesh.vertices.push(vertex(rect.center(), palette::mix(top, bottom, 0.5)));
+        let points = || outline(rect, radius * self.scale);
+        mesh.vertices.extend(points().map(|(point, out)| vertex(point - out * 0.5, tone(point))));
+        mesh.vertices.extend(
+            points().map(|(point, out)| {
+                vertex(point + out * 0.5, palette::with_alpha(tone(point), 0.0))
+            }),
+        );
+        for point in 0..OUTLINE_POINTS {
+            let next = (point + 1) % OUTLINE_POINTS;
+            mesh.indices.extend([0, 1 + point, 1 + next]);
+        }
+        bridge(&mut mesh.indices, 1, 1 + OUTLINE_POINTS);
+        draw_mesh(&mesh);
+    }
+
+    /// Linie der Breite `width` innen entlang des Rands einer Fläche mit runden Ecken.
+    fn stroke(&self, area: Rect, radius: f32, width: f32, color: Color) {
+        let rect = self.to_screen(area);
+        let (radius, width) = (radius * self.scale, (width * self.scale).max(1.0));
+        let inner = Rect::new(
+            rect.x + width,
+            rect.y + width,
+            (rect.w - 2.0 * width).max(0.0),
+            (rect.h - 2.0 * width).max(0.0),
+        );
+        let clear = palette::with_alpha(color, 0.0);
+        let mut mesh = self.mesh.borrow_mut();
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        // Von außen nach innen: durchsichtig, Farbe, Farbe, durchsichtig.
+        let rings = [(rect, radius, 0.5, clear), (rect, radius, -0.5, color)]
+            .into_iter()
+            .chain([(inner, radius - width, 0.5, color), (inner, radius - width, -0.5, clear)]);
+        for (ring, (rect, radius, shift, color)) in (0u16..).zip(rings) {
+            let points = outline(rect, radius.max(0.0));
+            mesh.vertices.extend(points.map(|(point, out)| vertex(point + out * shift, color)));
+            if ring > 0 {
+                bridge(&mut mesh.indices, (ring - 1) * OUTLINE_POINTS, ring * OUTLINE_POINTS);
+            }
+        }
+        draw_mesh(&mesh);
+    }
+
+    /// Weicher Schein um eine Fläche mit runden Ecken, der nach `spread` verklungen ist.
+    fn halo(&self, area: Rect, radius: f32, spread: f32, color: Color) {
+        let rect = self.to_screen(area);
+        let mut mesh = self.mesh.borrow_mut();
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        mesh.vertices.push(vertex(rect.center(), color));
+        let points = || outline(rect, radius * self.scale);
+        mesh.vertices.extend(points().map(|(point, _)| vertex(point, color)));
+        mesh.vertices.extend(points().map(|(point, out)| {
+            vertex(point + out * spread * self.scale, palette::with_alpha(color, 0.0))
+        }));
+        for point in 0..OUTLINE_POINTS {
+            let next = (point + 1) % OUTLINE_POINTS;
+            mesh.indices.extend([0, 1 + point, 1 + next]);
+        }
+        bridge(&mut mesh.indices, 1, 1 + OUTLINE_POINTS);
+        draw_mesh(&mesh);
     }
 
     pub(crate) fn clicked(&self, area: Rect) -> bool {
@@ -222,8 +319,13 @@ impl Ui {
 
     pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {
         let fraction = if total == 0 { 0.0 } else { (done as f64 / total as f64) as f32 };
-        self.panel(area, FIELD);
-        self.panel(Rect { w: area.w * fraction.clamp(0.0, 1.0), ..area }, GOOD);
+        let radius = corner(area);
+        self.fill(area, radius, [palette::shade(FIELD, 0.85), FIELD]);
+        // Schmaler als hoch wäre der Balken keine runde Form mehr.
+        let width = (area.w * fraction.clamp(0.0, 1.0)).max(area.h);
+        if fraction > 0.0 {
+            self.fill(Rect { w: width, ..area }, radius, [palette::shade(GOOD, 1.1), GOOD]);
+        }
         let label = format!("{:.1} von {:.1} MB", done as f64 / 1e6, total as f64 / 1e6);
         let (x, y) = (area.x + area.w / 2.0, area.y + area.h + 24.0);
         self.text(&label, x, y, 15.0, MUTED, Align::Center);
@@ -248,23 +350,30 @@ impl Ui {
     pub(crate) fn button(&self, area: Rect, label: &str, enabled: bool) -> bool {
         let (highlighted, pressed) =
             if enabled { self.interact(label, area) } else { (false, false) };
-        self.panel(
-            area,
-            if !enabled {
-                FIELD
-            } else if highlighted {
-                ACCENT_HOVER
-            } else {
-                ACCENT
-            },
-        );
-        let color = if enabled { TEXT } else { MUTED };
+        let radius = corner(area);
+        let held = enabled && self.hovered(area) && is_mouse_button_down(MouseButton::Left);
+        // Die Schaltfläche steht auf einem dunkleren Sockel und sinkt beim Drücken hinein.
+        let sink = if held { BUTTON_RISE - 1.0 } else { 0.0 };
+        let face = Rect::new(area.x, area.y + sink, area.w, area.h - BUTTON_RISE);
+        let color = if !enabled {
+            FIELD
+        } else if highlighted {
+            ACCENT_HOVER
+        } else {
+            ACCENT
+        };
+        let base = Rect::new(area.x, area.y + BUTTON_RISE, area.w, area.h - BUTTON_RISE);
+        self.fill(base, radius, [palette::shade(color, 0.62); 2]);
+        self.fill(face, radius, [palette::shade(color, 1.08), palette::shade(color, 0.92)]);
+        if enabled {
+            self.stroke(face, radius, 1.0, palette::with_alpha(TEXT, 0.14));
+        }
         self.text(
             label,
             area.x + area.w / 2.0,
-            area.y + area.h / 2.0 + 7.0,
+            face.y + face.h / 2.0 + 7.0,
             20.0,
-            color,
+            if enabled { TEXT } else { MUTED },
             Align::Center,
         );
         pressed
@@ -278,9 +387,17 @@ impl Ui {
         if pressed {
             *value = !*value;
         }
-        self.panel(square, FIELD);
         if *value {
-            self.panel(Rect::new(x + 5.0, y + 5.0, SIZE - 10.0, SIZE - 10.0), GOOD);
+            self.panel(square, GOOD);
+            // Haken aus zwei Strichen.
+            let point = |dx: f32, dy: f32| self.offset + vec2(x + dx, y + dy) * self.scale;
+            let [start, bend, end] = [point(5.5, 11.5), point(9.5, 15.5), point(16.5, 7.0)];
+            let thickness = 2.6 * self.scale;
+            draw_line(start.x, start.y, bend.x, bend.y, thickness, BACKGROUND);
+            draw_line(bend.x, bend.y, end.x, end.y, thickness, BACKGROUND);
+        } else {
+            self.panel(square, palette::shade(FIELD, 1.25));
+            self.stroke(square, corner(square), 1.0, palette::with_alpha(TEXT, 0.2));
         }
         if highlighted {
             self.outline(square, ACCENT_HOVER);
@@ -294,7 +411,8 @@ impl Ui {
             self.focus.borrow_mut().select_last();
             state.focused = true;
         }
-        self.panel(area, FIELD);
+        // Oben dunkler: Das Feld wirkt eingelassen statt aufgesetzt.
+        self.fill(area, corner(area), [palette::shade(FIELD, 0.82), FIELD]);
         let mut cursor = "";
         if state.focused {
             for c in self.typed.chars().filter(|&c| PlayerName::is_allowed(c)) {
@@ -337,6 +455,44 @@ impl Ui {
             area.w * self.scale,
             area.h * self.scale,
         )
+    }
+}
+
+/// Rundung der Ecken einer Fläche: bei kleinen Flächen entsprechend weniger.
+fn corner(area: Rect) -> f32 {
+    (area.w.min(area.h) * 0.3).min(CORNER)
+}
+
+fn vertex(point: Vec2, color: Color) -> Vertex {
+    Vertex::new2(point.extend(0.0), Vec2::ZERO, color)
+}
+
+/// Punkte auf dem Umriss einer Fläche mit runden Ecken, einmal herum, jeweils mit
+/// der Richtung nach außen. Es sind immer [`OUTLINE_POINTS`] Punkte.
+fn outline(rect: Rect, radius: f32) -> impl Iterator<Item = (Vec2, Vec2)> {
+    let radius = radius.min(rect.w / 2.0).min(rect.h / 2.0).max(0.0);
+    // Mittelpunkte der Eckbögen: links oben, rechts oben, rechts unten, links unten.
+    let centers = [
+        vec2(rect.x + radius, rect.y + radius),
+        vec2(rect.right() - radius, rect.y + radius),
+        vec2(rect.right() - radius, rect.bottom() - radius),
+        vec2(rect.x + radius, rect.bottom() - radius),
+    ];
+    (0u16..).zip(centers).flat_map(move |(quarter, center)| {
+        (0..=CORNER_STEPS).map(move |step| {
+            let turn = f32::from(quarter + 2) + f32::from(step) / f32::from(CORNER_STEPS);
+            let out = Vec2::from_angle(turn * FRAC_PI_2);
+            (center + out * radius, out)
+        })
+    })
+}
+
+/// Verbindet zwei Umrisse, die bei `inner` und `outer` beginnen, zu einem Band.
+fn bridge(indices: &mut Vec<u16>, inner: u16, outer: u16) {
+    for point in 0..OUTLINE_POINTS {
+        let next = (point + 1) % OUTLINE_POINTS;
+        indices.extend([inner + point, outer + point, outer + next]);
+        indices.extend([inner + point, outer + next, inner + next]);
     }
 }
 

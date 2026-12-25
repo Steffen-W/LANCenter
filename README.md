@@ -115,6 +115,9 @@ beliebige Programme unterschieben.
 Grafiktreiber des Herstellers; über Remotedesktop und in virtuellen Maschinen fehlt
 OpenGL oft. Den genauen Grund nennen eine Meldung und das Protokoll.
 
+**Es ruckelt:** „Einfache Grafik“ im Startmenü verzichtet auf geglättete Kanten und
+einen Teil der Effekte. Vollständig wirkt das nach dem nächsten Start.
+
 Aus einem Terminal gestartet, erscheinen alle Meldungen auch dort. Windows zeigt dabei
 sofort wieder die Eingabezeile; das ist bei Programmen mit Fenster normal.
 
@@ -161,7 +164,9 @@ cargo run -p lancenter-headless -- join CODE
 1. Regeln als Modul in `crates/games`, nach dem Vorbild von `connect_four.rs`.
 2. Einträge in `BoardKind`, `Board` und `Move` (`games/src/lib.rs`) sowie in
    `GameKind::ALL` (`net/src/matches.rs`).
-3. Darstellung im `client` nach dem Vorbild von `connect_four.rs`.
+3. Darstellung als eigener Ordner in `client/src/games`, nach dem Vorbild von
+   `connect_four`. Körper, Licht, Schatten und Farben für alle Spiele liegen in
+   `client/src/scene`, Bedienelemente in `client/src/ui`.
 
 Fehlt ein Eintrag, meldet das der Compiler; nur `GameKind::ALL` prüft er nicht. Das
 Netzwerk braucht keine Änderung: Der Rechner dessen, der das Spiel startet, prüft jeden

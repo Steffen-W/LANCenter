@@ -10,11 +10,13 @@ use lancenter_update::{BundleError, Installed, Release, StagedUpdate};
 use macroquad::prelude::*;
 
 use crate::{
+    Start,
     group::{GroupScreen, Outcome},
     log,
-    restart::{Handover, Restart},
+    restart::Restart,
+    scene::palette::{MUTED, TEXT, WARNING},
     settings::Settings,
-    ui::{Align, MUTED, PANEL, TEXT, Ui, WARNING, shortcut},
+    ui::{Align, Ui, shortcut},
     version_label,
 };
 
@@ -96,16 +98,10 @@ impl Drop for Installation {
 }
 
 impl App {
-    pub(crate) fn new(
-        net: &Net,
-        release: Release,
-        (profile, folder): (Profile, PathBuf),
-        handover: Handover,
-    ) -> Self {
+    pub(crate) fn new(net: &Net, release: Release, start: Start) -> Self {
+        let Start { handover, profile, logs, settings, settings_file } = start;
         let updated = || format!("Auf Version {} aktualisiert", release.version);
         let notice = handover.notice.map(Into::into).or_else(|| handover.updated.then(updated));
-        let settings_file = Settings::file(&folder, profile.is_first());
-        let settings = Settings::load(&settings_file, &folder);
         let mut app = Self {
             stored: settings.clone(),
             settings,
@@ -116,7 +112,7 @@ impl App {
             screen: menu(net, &profile, notice),
             restart: None,
             profile,
-            logs: log::folder(&folder),
+            logs,
             release,
         };
         if let Some(group) = handover.group {
@@ -186,6 +182,7 @@ impl App {
         }
         // Sofort, damit auch beim Schließen nichts verloren geht.
         if self.settings != self.stored {
+            ui.stage().set_simple(self.settings.simple_graphics);
             self.settings.save(&self.settings_file);
             self.stored = self.settings.clone();
         }
@@ -251,11 +248,11 @@ impl Menu {
     ) -> Option<Entry> {
         const LEFT: f32 = 100.0;
         let mut entry = None;
-        ui.panel(Rect::new(70.0, 156.0, 550.0, 500.0), PANEL);
-        ui.text("Dein Name", LEFT, 190.0, 17.0, MUTED, Align::Left);
-        ui.name_field(Rect::new(LEFT, 200.0, 490.0, 44.0), &mut settings.name);
+        ui.card(Rect::new(70.0, 150.0, 550.0, 514.0));
+        ui.text("Dein Name", LEFT, 182.0, 17.0, MUTED, Align::Left);
+        ui.name_field(Rect::new(LEFT, 192.0, 490.0, 44.0), &mut settings.name);
 
-        let mut y = 264.0;
+        let mut y = 252.0;
         if let Some(saved) = &self.saved {
             if ui.button(Rect::new(LEFT, y, 490.0, 52.0), "Wieder verbinden", true) {
                 entry = Some(Entry::Resume(saved.clone()));
@@ -271,14 +268,14 @@ impl Menu {
                 format!("Gruppe mit {}", names.join(", "))
             };
             ui.text(&hint, LEFT, y + 72.0, 14.0, MUTED, Align::Left);
-            y += 90.0;
+            y += 88.0;
         }
         if ui.button(Rect::new(LEFT, y, 490.0, 52.0), "Neue Gruppe erstellen", true) {
             entry = Some(Entry::Create);
         }
         let hint = "Dort kopierst du die Einladung und schickst sie den anderen";
         ui.text(hint, LEFT, y + 72.0, 14.0, MUTED, Align::Left);
-        let join = Rect::new(LEFT, y + 90.0, 490.0, 52.0);
+        let join = Rect::new(LEFT, y + 88.0, 490.0, 52.0);
         if ui.button(join, "Mit kopiertem Code beitreten", true) || shortcut(KeyCode::V) {
             match invite_from(clipboard) {
                 Ok(invite) => entry = Some(Entry::Join(invite)),
@@ -286,22 +283,24 @@ impl Menu {
             }
         }
         let hint = "Zuerst die Einladung kopieren, die dir jemand geschickt hat";
-        ui.text(hint, LEFT, y + 162.0, 14.0, MUTED, Align::Left);
+        ui.text(hint, LEFT, y + 160.0, 14.0, MUTED, Align::Left);
 
-        ui.checkbox(LEFT, 548.0, "Im LAN anzeigen", &mut settings.visible_in_lan);
-        ui.text("Dort kann dann jeder beitreten", 134.0, 584.0, 14.0, MUTED, Align::Left);
+        let hint = |text, y| ui.text(text, 134.0, y, 14.0, MUTED, Align::Left);
+        ui.checkbox(LEFT, 518.0, "Im LAN anzeigen", &mut settings.visible_in_lan);
+        hint("Dort kann dann jeder beitreten", 554.0);
         let label = "Nur Direktverbindung, keine Hilfsserver";
-        ui.checkbox(LEFT, 600.0, label, &mut settings.direct_only);
-        let hint = "Internet klappt dann nur, wenn jemand direkt erreichbar ist";
-        ui.text(hint, 134.0, 636.0, 14.0, MUTED, Align::Left);
+        ui.checkbox(LEFT, 566.0, label, &mut settings.direct_only);
+        hint("Internet klappt dann nur, wenn jemand direkt erreichbar ist", 602.0);
+        ui.checkbox(LEFT, 614.0, "Einfache Grafik", &mut settings.simple_graphics);
+        hint("Für ältere Rechner. Wirkt ganz erst nach dem nächsten Start", 650.0);
         entry
     }
 
     /// Rechte Seite: Gruppen im lokalen Netzwerk.
     fn nearby(&self, ui: &Ui, release: &Release) -> Option<Entry> {
         let mut entry = None;
-        ui.panel(Rect::new(660.0, 156.0, 550.0, 500.0), PANEL);
-        ui.text("Gruppen im lokalen Netzwerk", 690.0, 190.0, 17.0, MUTED, Align::Left);
+        ui.card(Rect::new(660.0, 150.0, 550.0, 514.0));
+        ui.text("Gruppen im lokalen Netzwerk", 690.0, 184.0, 17.0, MUTED, Align::Left);
         let groups = self.browser.groups();
         if groups.is_empty() {
             ui.text("Suche läuft …", 690.0, 232.0, 18.0, MUTED, Align::Left);
@@ -319,7 +318,7 @@ impl Menu {
         }
         if groups.len() > VISIBLE_GROUPS {
             let more = format!("und {} weitere", groups.len() - VISIBLE_GROUPS);
-            ui.text(&more, 690.0, 636.0, 15.0, MUTED, Align::Left);
+            ui.text(&more, 690.0, 640.0, 15.0, MUTED, Align::Left);
         }
         entry
     }

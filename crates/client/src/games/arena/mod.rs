@@ -7,19 +7,10 @@ use lancenter_arena::{
 use lancenter_net::{Group, GroupView, MatchId, MatchInfo, MatchKey, Presence};
 use macroquad::prelude::*;
 
-use crate::ui::{Align, PANEL, TEXT, Ui, WARNING, presence_text};
-
-/// Farbe je Platz; die Anzahl entspricht `MAX_PLAYERS`.
-const COLORS: [Color; lancenter_arena::MAX_PLAYERS] = [
-    Color::new(0.35, 0.62, 1.00, 1.0),
-    Color::new(1.00, 0.45, 0.42, 1.0),
-    Color::new(0.42, 0.85, 0.50, 1.0),
-    Color::new(1.00, 0.80, 0.32, 1.0),
-    Color::new(0.78, 0.52, 1.00, 1.0),
-    Color::new(0.30, 0.85, 0.87, 1.0),
-    Color::new(1.00, 0.58, 0.82, 1.0),
-    Color::new(0.75, 0.78, 0.84, 1.0),
-];
+use crate::{
+    scene::palette::{self, PANEL, TEXT, WARNING},
+    ui::{Align, Ui, presence_text},
+};
 
 /// Ohne neue Daten über diese Zeit wird die Verbindung als gestört angezeigt.
 const STALLED_AFTER: f64 = 1.5;
@@ -159,7 +150,6 @@ fn draw_players(ui: &Ui, view: &GroupView, key: MatchKey, info: &MatchInfo) {
     }
 }
 
-/// Platznummern kommen aus dem Netz, daher ohne Annahme über ihren Wert.
 fn color(id: PlayerId) -> Color {
-    COLORS.get(usize::from(id.0)).copied().unwrap_or(WHITE)
+    palette::seat(usize::from(id.0))
 }

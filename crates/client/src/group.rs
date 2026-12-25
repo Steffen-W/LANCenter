@@ -11,7 +11,8 @@ use macroquad::prelude::*;
 
 use crate::{
     games::{arena::Arena, connect_four::ConnectFourScreen},
-    ui::{Align, FIELD, GOOD, MUTED, PANEL, TEXT, Ui, WARNING, presence_text, shortcut},
+    scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
+    ui::{Align, Ui, presence_text, shortcut},
     version_label,
 };
 
@@ -195,7 +196,7 @@ impl GroupScreen {
         }
         self.members(ui, view);
 
-        ui.panel(Rect::new(470.0, 130.0, 770.0, 510.0), PANEL);
+        ui.card(Rect::new(470.0, 130.0, 770.0, 510.0));
         let (top, outcome) = self.update(ui, view, newer);
         if outcome.is_some() {
             return outcome;
@@ -218,7 +219,7 @@ impl GroupScreen {
 
     fn members(&self, ui: &Ui, view: &GroupView) {
         const ROW: f32 = 40.0;
-        ui.panel(Rect::new(40.0, 130.0, 400.0, 510.0), PANEL);
+        ui.card(Rect::new(40.0, 130.0, 400.0, 510.0));
         ui.text("Mitglieder", 60.0, 164.0, 17.0, MUTED, Align::Left);
         for (row, member) in view.members.iter().take(11).enumerate() {
             let y = 200.0 + row as f32 * ROW;

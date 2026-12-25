@@ -14,11 +14,18 @@ pub(crate) struct Settings {
     pub name: String,
     pub visible_in_lan: bool,
     pub direct_only: bool,
+    /// Für alte Rechner: keine Kantenglättung und weniger Teilchen.
+    pub simple_graphics: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { name: "Spieler".into(), visible_in_lan: true, direct_only: false }
+        Self {
+            name: "Spieler".into(),
+            visible_in_lan: true,
+            direct_only: false,
+            simple_graphics: false,
+        }
     }
 }
 
@@ -52,14 +59,16 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "name={}\nvisible_in_lan={}\ndirect_only={}\n",
+            "name={}\nvisible_in_lan={}\ndirect_only={}\nsimple_graphics={}\n",
             self.player_name(),
             self.visible_in_lan,
-            self.direct_only
+            self.direct_only,
+            self.simple_graphics
         )
     }
 
-    /// Unbekannte oder ungültige Zeilen werden übergangen.
+    /// Unbekannte oder ungültige Zeilen werden übergangen, und was fehlt, behält seine
+    /// Vorgabe. So bleiben Dateien älterer und neuerer Versionen lesbar.
     fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
@@ -70,6 +79,9 @@ impl Settings {
                 }
                 "direct_only" => {
                     settings.direct_only = value.parse().unwrap_or(settings.direct_only);
+                }
+                "simple_graphics" => {
+                    settings.simple_graphics = value.parse().unwrap_or(settings.simple_graphics);
                 }
                 _ => {}
             }
@@ -90,9 +102,25 @@ mod tests {
 
     #[test]
     fn settings_survive_saving_and_loading() {
-        let settings =
-            Settings { name: "Jörg = 1".into(), visible_in_lan: false, direct_only: true };
+        let settings = Settings {
+            name: "Jörg = 1".into(),
+            visible_in_lan: false,
+            direct_only: true,
+            simple_graphics: true,
+        };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
+    }
+
+    #[test]
+    fn files_of_older_versions_stay_readable() {
+        let settings = Settings::parse("name=Anna\nvisible_in_lan=false\ndirect_only=true\n");
+        let expected = Settings {
+            name: "Anna".into(),
+            visible_in_lan: false,
+            direct_only: true,
+            simple_graphics: false,
+        };
+        assert_eq!(settings, expected);
     }
 
     #[test]

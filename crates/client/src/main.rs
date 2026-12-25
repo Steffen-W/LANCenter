@@ -10,6 +10,7 @@ mod games;
 mod group;
 mod log;
 mod restart;
+mod scene;
 mod settings;
 mod terminal;
 mod ui;
@@ -19,6 +20,7 @@ use lancenter_net::{Net, Profile};
 use lancenter_update::{Release, Version, cleanup, platform};
 use macroquad::prelude::*;
 use restart::{Handover, Restart};
+use settings::Settings;
 use ui::Ui;
 
 fn main() {
@@ -53,15 +55,27 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--resume") {
         handover.resume(&profile);
     }
-    let mut config = Conf {
+    // Schon hier, weil die Kantenglättung beim Öffnen des Fensters feststehen muss.
+    let settings_file = Settings::file(&folder, profile.is_first());
+    let settings = Settings::load(&settings_file, &folder);
+    let mut window = Conf {
         window_title: "LANCenter".into(),
         window_width: 1280,
         window_height: 720,
-        sample_count: 1,
+        // Vierfach geglättete Kanten; bietet die Grafikkarte das nicht, wählt miniquad
+        // das Nächstliegende.
+        sample_count: if settings.simple_graphics { 1 } else { 4 },
         ..Default::default()
     };
-    config.platform.swap_interval = Some(1);
-    macroquad::Window::from_config(config, run(handover, folder, profile));
+    window.platform.swap_interval = Some(1);
+    let config = macroquad::conf::Conf {
+        miniquad_conf: window,
+        draw_call_vertex_capacity: scene::DRAW_CALL_VERTICES,
+        draw_call_index_capacity: scene::DRAW_CALL_INDICES,
+        ..Default::default()
+    };
+    let start = Start { handover, profile, logs, settings, settings_file };
+    macroquad::Window::from_config(config, run(start));
 }
 
 /// Version samt Commit, damit sich jeder Stand eindeutig zuordnen lässt.
@@ -69,13 +83,23 @@ pub(crate) fn version_label() -> String {
     format!("{} ({})", Version::current(), env!("LANCENTER_COMMIT"))
 }
 
-async fn run(handover: Handover, folder: PathBuf, profile: Profile) {
+/// Was vor dem Öffnen des Fensters feststeht.
+pub(crate) struct Start {
+    pub handover: Handover,
+    pub profile: Profile,
+    /// Ordner der Protokolle.
+    pub logs: PathBuf,
+    pub settings: Settings,
+    pub settings_file: PathBuf,
+}
+
+async fn run(start: Start) {
     tracing::info!("Fenster geöffnet");
     let release = Release::running().expect("Pfad des Programms ist unbekannt");
     cleanup(&release);
     let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
-    let mut ui = Ui::new();
-    let mut app = App::new(&net, release, (profile, folder), handover);
+    let mut ui = Ui::new(start.settings.simple_graphics);
+    let mut app = App::new(&net, release, start);
 
     // Beim Schließen des Fensters erst ordentlich bei den anderen abmelden.
     prevent_quit();
