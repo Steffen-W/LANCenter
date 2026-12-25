@@ -41,9 +41,11 @@ tokio = { version = "1.55", features = ["fs", "io-util", "macros", "rt-multi-thr
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Nur mit ausdrücklicher Begründung an der einzelnen Stelle (`expect`).
+unsafe_code = "deny"
 unreachable_pub = "deny"
 
 [workspace.lints.clippy]

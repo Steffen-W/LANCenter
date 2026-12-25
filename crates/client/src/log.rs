@@ -10,8 +10,10 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
+    thread,
 };
 
+use crate::crash;
 use tracing_subscriber::{EnvFilter, fmt::writer::MakeWriterExt};
 
 /// Mit `RUST_LOG` lässt sich mehr anzeigen, etwa `RUST_LOG=info,iroh=debug`.
@@ -44,10 +46,16 @@ pub(crate) fn start(folder: &Path, name: &str) {
     }
     // Unter Windows gibt es kein Terminal, ein Absturz bliebe sonst unerklärt.
     let previous = panic::take_hook();
+    let main = thread::current().id();
+    let folder = folder.to_owned();
     panic::set_hook(Box::new(move |info| {
         let trace = std::backtrace::Backtrace::force_capture();
         tracing::error!("Absturz: {info}\n{trace}");
         previous(info);
+        // Fehler in Hintergrundaufgaben beenden das Programm nicht.
+        if thread::current().id() == main {
+            crash::report(info.payload_as_str().unwrap_or("unbekannt"), &folder);
+        }
     }));
 }
 

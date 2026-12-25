@@ -92,6 +92,13 @@ beliebige Programme unterschieben.
 
 ## Wenn etwas nicht klappt
 
+**Es erscheint kein Fenster:** LANCenter braucht OpenGL. Meist hilft der aktuelle
+Grafiktreiber des Herstellers; über Remotedesktop und in virtuellen Maschinen fehlt
+OpenGL oft. Den genauen Grund nennen eine Meldung und das Protokoll.
+
+Aus einem Terminal gestartet, erscheinen alle Meldungen auch dort. Windows zeigt dabei
+sofort wieder die Eingabezeile; das ist bei Programmen mit Fenster normal.
+
 „Protokolle öffnen“ im Programm zeigt den Ordner mit `lancenter.log` (unter Linux
 `~/.config/lancenter/logs`, unter Windows `%APPDATA%\lancenter\config\logs`). Darin stehen
 Verbindungen, Abbrüche mit Grund und Abstürze. Am meisten hilft die Datei von allen

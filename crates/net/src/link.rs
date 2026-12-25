@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendDatagramError, SendStream};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
     group::{Event, MemberId},
@@ -26,6 +26,7 @@ pub(crate) struct Link {
     pub number: u64,
     /// Programmlauf der Gegenseite, siehe [`crate::protocol::Hello`].
     pub session: u64,
+    pub since: Instant,
     connection: Connection,
     outbox: mpsc::Sender<Message>,
 }
@@ -41,7 +42,7 @@ impl Link {
     ) -> (Self, impl Future<Output = ()> + Send) {
         let (outbox, messages) = mpsc::channel(64);
         let task = run(number, connection.clone(), streams, greeting, messages, events);
-        (Self { number, session, connection, outbox }, task)
+        (Self { number, session, since: Instant::now(), connection, outbox }, task)
     }
 
     pub(crate) fn send(&self, message: Message) {

@@ -36,6 +36,8 @@ use crate::{
 
 /// Takt für alles, was nicht durch Ereignisse ausgelöst wird.
 const HOUSEKEEPING: Duration = Duration::from_millis(250);
+/// So lange gilt eine Verbindung als frisch, siehe [`Actor::arrived`].
+const SETTLING: Duration = Duration::from_secs(1);
 /// Wartezeit nach dem ersten Fehlversuch; sie verdoppelt sich bis zum Höchstwert.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_mins(1);
@@ -348,8 +350,13 @@ impl Actor {
         let peer = self.peers.get(&id);
         let link = peer.and_then(|peer| peer.link.as_ref());
         let duplicate = match link {
-            // Nach einem Neustart der Gegenseite ist die alte Verbindung wertlos.
-            Some(link) => link.session == hello.session && !hello.insist,
+            // Nach einem Neustart der Gegenseite ist die alte Verbindung wertlos. Auf
+            // eine ganz frische zu verzichten, obwohl sich beide gerade erst gefunden
+            // haben, wäre falsch: Jede Seite könnte dann eine andere behalten.
+            Some(link) => {
+                let settled = link.since.elapsed() >= SETTLING;
+                link.session == hello.session && !(hello.insist && settled)
+            }
             None => {
                 peer.is_some_and(|peer| peer.dial.running) && self.own.id() < id && !hello.insist
             }
@@ -453,9 +460,20 @@ impl Actor {
         peer.dial.running = false;
         tracing::info!(peer = %peer.contact, %result, "Verbindungsversuch");
         match result {
+            // Die Gegenseite war schneller. Beide behalten die Verbindung, die das
+            // Gerät mit der kleineren Kennung aufgebaut hat.
+            Dialed::Linked { connection, session, .. }
+                if self.own.id() > id
+                    && peer.link.as_ref().is_some_and(|link| {
+                        link.session == session && link.since.elapsed() < SETTLING
+                    }) =>
+            {
+                CloseCode::Replaced.close(&connection);
+            }
             Dialed::Linked { connection, streams, session, contact } => {
                 self.connected(connection, streams, session, contact, None);
             }
+            Dialed::Duplicate if peer.link.is_some() => {}
             Dialed::Duplicate => {
                 peer.dial.insist = true;
                 peer.dial.next = Instant::now() + FIRST_RETRY;
