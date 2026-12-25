@@ -25,9 +25,10 @@ pub(crate) const FIELD: Color = Color::new(0.18, 0.21, 0.28, 1.0);
 /// So lange nach der letzten Eingabe oder Bewegung wird jedes Bild gezeichnet.
 const ACTIVE_SECONDS: f64 = 1.0;
 /// Danach liegt zwischen zwei Bildern diese Pause. Kurz genug, dass niemand sie bemerkt,
-/// wenn es weitergeht. `blocking_event_loop` von miniquad scheidet aus: Unter Windows
+/// wenn es weitergeht, und bei 60 Hz sicher vor dem übernächsten Bildwechsel zu Ende: Das
+/// ergibt 30 Bilder pro Sekunde. `blocking_event_loop` von miniquad scheidet aus: Unter Windows
 /// und X11 weckt es das Fenster nur bei Eingaben, nicht bei Nachrichten aus dem Netz.
-const IDLE_PAUSE: Duration = Duration::from_millis(30);
+const IDLE_PAUSE: Duration = Duration::from_millis(25);
 
 const FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 

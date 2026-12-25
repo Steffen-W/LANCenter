@@ -15,7 +15,7 @@ use crate::{
 /// Begrenzt sowohl die Länge von Einladungen als auch die Zahl der Ziele, die
 /// fremde Angaben anwählen lassen können.
 pub(crate) const MAX_ADDRESSES: usize = 12;
-const MAX_RELAY_URL: usize = 200;
+pub(crate) const MAX_RELAY_URL: usize = 200;
 
 /// Name und Adressen eines Mitglieds. Aus dem Netz gelesene Adressen sind
 /// bereits auf brauchbare beschränkt.

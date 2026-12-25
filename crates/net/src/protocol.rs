@@ -168,8 +168,9 @@ pub(crate) enum Packet {
     Snapshot { id: MatchId, snapshot: Snapshot },
 }
 
-/// Größte zuverlässige Nachricht.
-const MAX_FRAME: usize = 8192;
+/// Größte zuverlässige Nachricht. Selbst die längste Kontaktliste passt hinein, sonst
+/// könnte ein Mitglied mit absichtlich langen Adressen die Listen der anderen verhindern.
+const MAX_FRAME: usize = 32 * 1024;
 
 /// Länge der Nachricht am Anfang jedes Rahmens.
 type Length = [u8; 2];
@@ -217,7 +218,13 @@ pub(crate) async fn read_frame<T: DeserializeOwned>(stream: &mut RecvStream) -> 
 
 #[cfg(test)]
 mod tests {
+    use iroh::{EndpointAddr, SecretKey};
+
     use super::*;
+    use crate::{
+        contact::{MAX_ADDRESSES, MAX_RELAY_URL, usable},
+        group::MAX_LINKED,
+    };
 
     #[test]
     fn names_are_cleaned_up() {
@@ -229,9 +236,26 @@ mod tests {
     #[test]
     fn frames_start_with_their_length_and_are_limited() {
         assert_eq!(encode_frame(&"abc").unwrap()[..], *b"\x00\x04\x03abc");
-        // Ein Text braucht zusätzlich zwei Bytes für seine eigene Länge.
-        assert!(encode_frame(&"x".repeat(MAX_FRAME - 2)).is_ok());
-        assert!(encode_frame(&"x".repeat(MAX_FRAME - 1)).is_err());
+        // Ein Text braucht zusätzlich drei Bytes für seine eigene Länge.
+        assert!(encode_frame(&"x".repeat(MAX_FRAME - 3)).is_ok());
+        assert!(encode_frame(&"x".repeat(MAX_FRAME - 2)).is_err());
+    }
+
+    #[test]
+    fn even_the_longest_contact_list_fits_into_a_frame() {
+        let longest = || {
+            let mut addr = EndpointAddr::new(SecretKey::generate().public());
+            for number in 0..2 * MAX_ADDRESSES {
+                let start = format!("https://{number:02}.example./");
+                let path = "x".repeat(MAX_RELAY_URL - start.len() - 1);
+                addr = addr.with_relay_url(format!("{start}{path}/").parse().unwrap());
+            }
+            let addr = usable(addr, None);
+            assert_eq!(addr.addrs.len(), MAX_ADDRESSES);
+            Contact { addr, name: "\u{1f3ae}".repeat(MAX_NAME_CHARS).as_str().into() }
+        };
+        let contacts = std::iter::repeat_with(longest).take(MAX_LINKED + 1).collect();
+        assert!(encode_frame(&Message::Contacts(contacts)).unwrap().len() > MAX_FRAME / 2);
     }
 
     #[test]

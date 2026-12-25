@@ -91,7 +91,8 @@ impl Link {
     }
 }
 
-/// Serialisiert eine Nachricht. Das kann nur durch einen Programmierfehler scheitern.
+/// Serialisiert eine Nachricht. Alle Bestandteile sind begrenzt und passen zusammen in
+/// einen Rahmen, scheitern kann das also nur durch einen Programmierfehler.
 pub(crate) fn encode(message: &Message) -> Option<Bytes> {
     encode_frame(message)
         .inspect_err(|error| tracing::error!(%error, "Nachricht nicht darstellbar"))

@@ -31,7 +31,7 @@ require_newer() {
     [[ -n $latest ]] || return 0
     if [[ $latest == "$tag" ]]; then
         [[ $(git rev-list -n 1 "$tag") == "$(git rev-parse HEAD)" ]] ||
-            fail "$tag wurde schon aus einem anderen Commit derselben Minute gebaut."
+            fail "$tag wurde schon aus einem anderen Commit gebaut, vermutlich auf einem anderen Branch."
         return 0
     fi
     [[ $(printf '%s\n' "$latest" "$tag" | sort -V | tail -n 1) == "$tag" ]] ||
@@ -44,7 +44,7 @@ require_newer() {
 require_clean
 cargo build --release --locked --package lancenter-release
 version=$(target/release/lancenter-release version)
-[[ $version != *.0 ]] || fail "Ohne Git gibt es keine Version."
+[[ $version != *.0 ]] || fail "Nur ein vollständiges Git-Repository ergibt eine Version, kein flacher Klon."
 require_newer "$version"
 commit=$(git rev-parse HEAD)
 

@@ -2,9 +2,11 @@
 //! `0.2.202612251935`.
 //!
 //! So ist jeder Commit von selbst neuer als seine Vorgänger. Fallen zwei in dieselbe Minute
-//! oder ging die Uhr falsch, zählt die Zahl einfach um eins weiter. Ohne Git bleibt die letzte
-//! Stelle 0; ein solcher Stand gilt als der älteste und wird nie versehentlich als Update
-//! angeboten. Entwicklungsstände aus `scripts/dev.sh` tragen den Zeitpunkt des Bauens.
+//! oder ging die Uhr falsch, zählt die Zahl einfach um eins weiter.
+//!
+//! Das braucht die ganze Historie. Ohne sie, also ohne Git oder im flachen Klon, bleibt die
+//! letzte Stelle 0; ein solcher Stand gilt als der älteste und wird nie versehentlich als
+//! Update angeboten. Entwicklungsstände aus `scripts/dev.sh` tragen den Zeitpunkt des Bauens.
 
 use std::{env, fs, path::Path, process::Command};
 
@@ -27,6 +29,13 @@ fn commit_time() -> Option<u64> {
     // Das Protokoll ändert sich mit jedem Commit und jedem Wechsel des Stands.
     let log = git(&["rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"])?;
     println!("cargo::rerun-if-changed={log}");
+    // Die Datei gibt es nur im flachen Klon. Mit gekürzter Historie käme derselbe Commit
+    // womöglich auf eine andere Zahl.
+    let shallow = git(&["rev-parse", "--path-format=absolute", "--git-path", "shallow"])?;
+    if Path::new(&shallow).exists() {
+        println!("cargo::rerun-if-changed={shallow}");
+        return None;
+    }
     // In der Zeitzone des Commits, damit jeder Rechner dieselbe Version baut.
     let times = git(&[
         "log",

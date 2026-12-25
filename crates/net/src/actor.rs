@@ -543,7 +543,7 @@ impl Actor {
 
     /// Macht alle Verbundenen miteinander bekannt.
     fn share_contacts(&self) {
-        let linked = self.peers.values().filter(|peer| peer.link.is_some());
+        let linked = self.peers.values().filter(|peer| peer.link.is_some()).take(MAX_LINKED);
         let contacts: Vec<_> =
             std::iter::once(&self.own).chain(linked.map(|peer| &peer.contact)).cloned().collect();
         self.broadcast(&Message::Contacts(contacts));
