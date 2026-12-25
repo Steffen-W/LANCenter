@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+//! Spielwelt der Arena und ihre Bewegungsregeln.
+
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +54,7 @@ pub struct Snapshot {
     pub tick: u32,
     /// Letzte ausgeführte Eingabe des Empfängers.
     pub acknowledged_input: u32,
-    pub players: Vec<PlayerState>,
+    pub players: Arc<[PlayerState]>,
 }
 
 /// Verbindlicher Spielzustand beim ausrichtenden Rechner.
@@ -80,8 +82,8 @@ impl World {
         }
     }
 
-    pub fn players(&self) -> Vec<PlayerState> {
-        self.players.iter().map(|(&id, &position)| PlayerState { id, position }).collect()
+    pub fn players(&self) -> impl Iterator<Item = PlayerState> {
+        self.players.iter().map(|(&id, &position)| PlayerState { id, position })
     }
 
     /// Verteilt die Startplätze gleichmäßig in zwei Reihen.

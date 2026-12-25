@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-# Nur die ersten beiden Stellen zählen. Die dritte ist immer die Anzahl der Commits,
+# Nur die ersten beiden Stellen zählen. Dahinter steht immer der Zeitpunkt des Commits,
 # siehe crates/update/build.rs.
 version = "0.2.0"
 edition = "2024"
@@ -24,7 +24,7 @@ ed25519-dalek = "3"
 flate2 = "1.1"
 # Ohne Post-Quanten-Schlüsselaustausch (`tls-ring-ml-kem`): Nur so passt der Beginn des
 # Handschlags in ein Paket, und die Empfängerangabe ist lesbar (net/src/recipient.rs).
-iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "metrics", "portmapper", "tls-ring"] }
+iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-ring"] }
 iroh-mdns-address-lookup = "0.6"
 iroh-tickets = "1.0"
 macroquad = { version = "0.4.16", default-features = false }
@@ -32,7 +32,7 @@ n0-future = "0.3"
 postcard = { version = "1.1", features = ["use-std"] }
 rand = "0.10"
 self-replace = "1.5"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "0.11"
 subtle = "2.6"
 tempfile = "3"

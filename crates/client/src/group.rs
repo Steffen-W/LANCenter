@@ -4,7 +4,7 @@ use arboard::Clipboard;
 use lancenter_games::{Board, BoardKind, Status};
 use lancenter_net::{
     EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MatchInfo, MatchKey, Member,
-    MemberId, Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
+    Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
 };
 use lancenter_update::{StagedUpdate, Version};
 use macroquad::prelude::*;
@@ -112,7 +112,8 @@ impl GroupScreen {
         let watched = self.watching.filter(|&key| view.match_info(key).is_some());
         self.watching = watched;
         // Entwicklungsstände gehen vor: Wer den neuen hat, spielt ohnehin nicht mehr mit.
-        let unasked = self.unasked(&view).is_some();
+        let newer = newest(&view.members, self.own);
+        let unasked = newer.is_some_and(|(_, version)| version.updates_unasked(self.own));
         if let Some(key) = view.playing.or(watched).filter(|_| !unasked) {
             ui.scene("Spiel");
             self.play(ui, &view, key);
@@ -121,7 +122,7 @@ impl GroupScreen {
         self.arena = None;
         self.escape_asked = None;
         ui.scene("Gruppe");
-        self.lobby(ui, &view, clipboard)
+        self.lobby(ui, &view, newer, clipboard)
     }
 
     fn save(&mut self, view: &GroupView, profile: &Profile) {
@@ -186,6 +187,7 @@ impl GroupScreen {
         &mut self,
         ui: &Ui,
         view: &GroupView,
+        newer: Option<(&Member, Version)>,
         clipboard: &mut Option<Clipboard>,
     ) -> Option<Outcome> {
         ui.text("Deine Gruppe", 40.0, 66.0, 34.0, TEXT, Align::Left);
@@ -195,7 +197,7 @@ impl GroupScreen {
         self.members(ui, view);
 
         ui.panel(Rect::new(470.0, 130.0, 770.0, 510.0), PANEL);
-        let (top, outcome) = self.update(ui, view);
+        let (top, outcome) = self.update(ui, view, newer);
         if outcome.is_some() {
             return outcome;
         }
@@ -288,10 +290,15 @@ impl GroupScreen {
     }
 
     /// Hinweis auf eine neuere Version. Liefert die Höhe, ab der noch Platz ist.
-    fn update(&mut self, ui: &Ui, view: &GroupView) -> (f32, Option<Outcome>) {
+    /// `newer` ist das Ergebnis von [`newest`].
+    fn update(
+        &mut self,
+        ui: &Ui,
+        view: &GroupView,
+        newer: Option<(&Member, Version)>,
+    ) -> (f32, Option<Outcome>) {
         const TOP: f32 = 130.0;
         let state = self.transfer.as_ref().map(Transfer::state);
-        let newer = newest(&view.members, self.own);
         if state.is_none() && newer.is_none() {
             return (TOP, None);
         }
@@ -302,13 +309,19 @@ impl GroupScreen {
         let line =
             |text: &str, y, color| ui.text(text, 510.0, area.y + y, 16.0, color, Align::Left);
         let button = Rect::new(1024.0, area.y + 18.0, 180.0, 42.0);
-        let mut fetch = None;
+        // Zwischen Entwicklungsständen ohne Nachfrage, nach einem Fehler mit etwas Abstand.
+        let idle = match state {
+            None => true,
+            Some(TransferState::Failed(_)) => get_time() - self.fetched_at > RETRY_SECONDS,
+            Some(_) => false,
+        };
+        let mut fetch = newer.is_some_and(|(_, version)| idle && version.updates_unasked(self.own));
         match state {
             None => {
                 if let Some((member, version)) = newer {
                     line(&format!("{} hat Version {version}", member.name), 32.0, TEXT);
                     line("Vom Entwickler signiert, startet danach neu", 58.0, MUTED);
-                    fetch = ui.button(button, "Aktualisieren", true).then_some(member.id);
+                    fetch |= ui.button(button, "Aktualisieren", true);
                 }
             }
             Some(TransferState::Connecting) => line("Update wird vorbereitet …", 45.0, TEXT),
@@ -324,32 +337,14 @@ impl GroupScreen {
             Some(TransferState::Failed(error)) => {
                 line("Update fehlgeschlagen", 32.0, WARNING);
                 line(&error.to_string(), 58.0, MUTED);
-                if ui.button(button, "Nochmal", newer.is_some()) {
-                    fetch = newer.map(|(member, _)| member.id);
-                }
+                fetch |= ui.button(button, "Nochmal", newer.is_some());
             }
         }
-        let idle = match self.transfer.as_ref().map(Transfer::state) {
-            None => true,
-            Some(TransferState::Failed(_)) => get_time() - self.fetched_at > RETRY_SECONDS,
-            Some(_) => false,
-        };
-        if let Some(member) = fetch.or_else(|| self.unasked(view).filter(|_| idle)) {
-            self.fetch(member);
+        if let Some((member, _)) = newer.filter(|_| fetch) {
+            self.fetched_at = get_time();
+            self.transfer = Some(self.group.fetch_update(member.id));
         }
         (below, None)
-    }
-
-    /// Mitglied, dessen Version ohne Nachfrage installiert wird.
-    fn unasked(&self, view: &GroupView) -> Option<MemberId> {
-        newest(&view.members, self.own)
-            .filter(|(_, version)| version.updates_unasked(self.own))
-            .map(|(member, _)| member.id)
-    }
-
-    fn fetch(&mut self, member: MemberId) {
-        self.fetched_at = get_time();
-        self.transfer = Some(self.group.fetch_update(member));
     }
 
     fn notice(&mut self, ui: &Ui, view: &GroupView) {

@@ -1,3 +1,5 @@
+//! Einladung in eine Gruppe und ihr Geheimnis.
+
 use std::{fmt, net::IpAddr};
 
 use iroh::EndpointAddr;
@@ -70,14 +72,14 @@ impl Invite {
     }
 
     /// Einladung mit den Adressen der einen und dem Geheimnis der anderen Gruppe.
-    #[doc(hidden)]
+    #[cfg(feature = "test-util")]
     pub fn with_secret_of(host: &Self, other: &Self) -> Self {
         Self { secret: other.secret, ..host.clone() }
     }
 
     /// Dieselbe Einladung, ergänzt um die Adressen eines anderen Geräts. So sieht es
     /// aus, wenn zwei private Netzwerke dieselben Adressen vergeben.
-    #[doc(hidden)]
+    #[cfg(feature = "test-util")]
     pub fn with_addresses_of(&self, other: &Self) -> Self {
         let mut both = self.clone();
         both.host.addrs.extend(other.host.addrs.iter().cloned());

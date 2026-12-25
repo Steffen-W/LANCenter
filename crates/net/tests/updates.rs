@@ -63,7 +63,7 @@ fn updated(device: &Device, major: u16) -> (Device, TempDir) {
 }
 
 fn saved(group: &Group) -> SavedGroup {
-    wait_for("gespeicherte Gruppe", || group.view().saved)
+    wait_for("gespeicherte Gruppe", || group.view().saved.clone())
 }
 
 #[test]

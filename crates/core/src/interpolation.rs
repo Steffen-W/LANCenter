@@ -1,3 +1,5 @@
+//! Geglättete Darstellung der anderen Mitspieler.
+
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::{PlayerId, PlayerState, Position, Snapshot, TICK_RATE};
@@ -118,7 +120,7 @@ mod tests {
         Snapshot {
             tick,
             acknowledged_input: 0,
-            players: vec![PlayerState { id: PlayerId(1), position }],
+            players: vec![PlayerState { id: PlayerId(1), position }].into(),
         }
     }
 

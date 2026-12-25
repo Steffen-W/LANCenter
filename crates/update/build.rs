@@ -1,7 +1,8 @@
 //! Bildet die Version aus `Cargo.toml` und dem Zeitpunkt des Commits, etwa
 //! `0.2.202612251935`.
 //!
-//! So ist jeder Commit von selbst neuer als seine Vorgänger. Ohne Git bleibt die letzte
+//! So ist jeder Commit von selbst neuer als seine Vorgänger. Fallen zwei in dieselbe Minute
+//! oder ging die Uhr falsch, zählt die Zahl einfach um eins weiter. Ohne Git bleibt die letzte
 //! Stelle 0; ein solcher Stand gilt als der älteste und wird nie versehentlich als Update
 //! angeboten. Entwicklungsstände aus `scripts/dev.sh` tragen den Zeitpunkt des Bauens.
 
@@ -11,12 +12,12 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=LANCENTER_DEV_BUILD");
     let build = env::var("LANCENTER_DEV_BUILD")
-        .map_or_else(|_| commit_time().unwrap_or_else(|| "0".into()), |time| format!("{time}-dev"));
+        .map_or_else(|_| commit_time().unwrap_or(0).to_string(), |time| format!("{time}-dev"));
     let (major, minor) = (env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
     println!("cargo::rustc-env=LANCENTER_VERSION={major}.{minor}.{build}");
 }
 
-fn commit_time() -> Option<String> {
+fn commit_time() -> Option<u64> {
     // Liegt der Quelltext nur zufällig in einem fremden Repository, zählt es nicht.
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let repository = git(&["rev-parse", "--show-toplevel"])?;
@@ -27,7 +28,16 @@ fn commit_time() -> Option<String> {
     let log = git(&["rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"])?;
     println!("cargo::rerun-if-changed={log}");
     // In der Zeitzone des Commits, damit jeder Rechner dieselbe Version baut.
-    git(&["log", "-1", "--no-show-signature", "--format=%cd", "--date=format:%Y%m%d%H%M"])
+    let times = git(&[
+        "log",
+        "--first-parent",
+        "--reverse",
+        "--no-show-signature",
+        "--format=%cd",
+        "--date=format:%Y%m%d%H%M",
+    ])?;
+    // Vom ältesten zum neuesten Commit, damit jeder Rechner auf dieselbe Zahl kommt.
+    times.lines().try_fold(0, |previous, time| Some((previous + 1).max(time.parse().ok()?)))
 }
 
 fn git(arguments: &[&str]) -> Option<String> {

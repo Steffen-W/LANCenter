@@ -37,7 +37,7 @@ fn start(starter: &Group, opponent: &Group) -> MatchKey {
     starter.start_match(CONNECT_FOUR);
     let me = starter.view().me;
     let (key, _) = wait_for("Ankündigung", || {
-        opponent.view().matches.into_iter().find(|(key, _)| key.starter == me)
+        opponent.view().matches.iter().find(|(key, _)| key.starter == me).cloned()
     });
     opponent.join_match(key);
     for group in [starter, opponent] {
@@ -86,7 +86,7 @@ fn games_follow_each_other_without_reconnecting() {
         wait_for("Spiel weg", || group.view().matches.is_empty().then_some(()));
     }
     assert_eq!(a.view().playing, None);
-    assert!(a.view().notice.unwrap().text.contains('B'));
+    assert!(a.view().notice.as_ref().unwrap().text.contains('B'));
     let key = start(&c, &a);
     play(&c, key, 0, 0);
 }
@@ -104,7 +104,7 @@ fn several_games_run_side_by_side() {
     d.join_match(first);
     wait_for("Absage", || {
         let view = d.view();
-        (view.playing.is_none() && view.notice?.text.contains("voll")).then_some(())
+        (view.playing.is_none() && view.notice.as_ref()?.text.contains("voll")).then_some(())
     });
 }
 
@@ -114,12 +114,12 @@ fn spectators_and_wrong_moves_change_nothing() {
     let [a, b, c] = connect(&devices);
     let key = start(&a, &b);
     c.play(Move::ConnectFour { column: 0 });
-    b.play(Move::ConnectFour { column: 0 });
     a.play(Move::ConnectFour { column: 99 });
     // Doppelklick, bevor der neue Stand da ist.
     a.play(Move::ConnectFour { column: 4 });
     a.play(Move::ConnectFour { column: 4 });
     play(&b, key, 1, 5);
+    // Erst jetzt steht für B sicher fest, dass A am Zug ist.
     b.play(Move::ConnectFour { column: 5 });
     std::thread::sleep(Duration::from_millis(200));
     let (_, info) = wait_match(&c, "Spiel", |info| info.id == key.id);

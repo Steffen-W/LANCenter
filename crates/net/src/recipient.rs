@@ -37,8 +37,9 @@ pub(crate) fn is_for_someone_else(incoming: &Incoming, own: EndpointId) -> bool 
 
 fn names_someone_else(alpn: &[u8], own: EndpointId) -> bool {
     alpn.strip_prefix(PREFIX)
-        .and_then(|rest| rest.split_first_chunk::<NONCE_LENGTH>())
-        .is_some_and(|(nonce, named)| named != tag(*nonce, own))
+        .and_then(|rest| rest.split_first_chunk())
+        .and_then(|(nonce, named)| Some((*nonce, <[u8; TAG_LENGTH]>::try_from(named).ok()?)))
+        .is_some_and(|(nonce, named)| named != tag(nonce, own))
 }
 
 fn tag(nonce: [u8; NONCE_LENGTH], recipient: EndpointId) -> [u8; TAG_LENGTH] {
@@ -65,6 +66,15 @@ mod tests {
         assert!(!names_someone_else(&alpn, own));
         assert!(names_someone_else(&alpn, other));
         assert_ne!(alpn, recipient_alpn(own), "nicht wiedererkennbar");
+    }
+
+    #[test]
+    fn a_name_of_the_wrong_length_does_not_count() {
+        let [own, other] = [(); 2].map(|()| SecretKey::generate().public());
+        let alpn = recipient_alpn(other);
+        for wrong in [&alpn[..alpn.len() - 1], &[&alpn[..], b"x"].concat()] {
+            assert!(!names_someone_else(wrong, own));
+        }
     }
 
     #[test]

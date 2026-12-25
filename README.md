@@ -95,7 +95,8 @@ Gruppe an.
    Update dort angeboten.
 
 Die Version entsteht von selbst: `0.2` steht in `Cargo.toml`, dahinter folgen Datum und
-Uhrzeit des Commits. Jeder Commit ist damit eine eigene, neuere Version, und nur gleiche
+Uhrzeit des Commits; folgt ein zweiter in derselben Minute, zählt die Zahl um eins weiter.
+Jeder Commit ist damit eine eigene, neuere Version, und nur gleiche
 Versionen spielen zusammen. Anzeige und Protokoll nennen zusätzlich den Commit, etwa
 `0.2.202612251935 (1a2b3c4)`; „geändert“ dahinter heißt, dass noch etwas nicht committet war.
 

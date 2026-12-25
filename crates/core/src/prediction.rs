@@ -1,3 +1,5 @@
+//! Vorhersage der eigenen Bewegung.
+
 use std::collections::VecDeque;
 
 use crate::{Input, InputPacket, MAX_INPUTS_PER_PACKET, Position, step};

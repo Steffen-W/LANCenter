@@ -8,7 +8,9 @@ use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
     group::{Event, MemberId},
-    protocol::{CloseCode, Message, Packet, Reply, read_frame, write_frame},
+    protocol::{
+        CloseCode, Message, Packet, Reply, encode_frame, read_frame, send_frame, write_frame,
+    },
 };
 
 pub(crate) type Streams = (SendStream, RecvStream);
@@ -28,7 +30,11 @@ pub(crate) struct Link {
     pub session: u64,
     pub since: Instant,
     connection: Connection,
-    outbox: mpsc::Sender<Message>,
+    /// Fertig serialisierte Nachrichten.
+    outbox: mpsc::Sender<Bytes>,
+    /// Ob schon gemeldet wurde, dass Datagramme nicht zustellbar sind. In der Arena
+    /// beträfe das jedes der 60 Pakete pro Sekunde.
+    datagrams_failed: bool,
 }
 
 impl Link {
@@ -42,22 +48,35 @@ impl Link {
     ) -> (Self, impl Future<Output = ()> + Send) {
         let (outbox, messages) = mpsc::channel(64);
         let task = run(number, connection.clone(), streams, greeting, messages, events);
-        (Self { number, session, since: Instant::now(), connection, outbox }, task)
+        let since = Instant::now();
+        (Self { number, session, since, connection, outbox, datagrams_failed: false }, task)
     }
 
-    pub(crate) fn send(&self, message: Message) {
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.outbox.try_send(message) {
+    pub(crate) fn send(&self, message: &Message) {
+        if let Some(frame) = encode(message) {
+            self.send_encoded(frame);
+        }
+    }
+
+    /// Schickt eine Nachricht aus [`encode`], die an mehrere Mitglieder geht.
+    pub(crate) fn send_encoded(&self, frame: Bytes) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.outbox.try_send(frame) {
             tracing::warn!("Mitglied nimmt keine Nachrichten mehr an");
             self.close(CloseCode::Replaced);
         }
     }
 
-    pub(crate) fn send_packet(&self, packet: &Packet) {
+    pub(crate) fn send_packet(&mut self, packet: &Packet) {
         let Ok(payload) = postcard::to_stdvec(packet) else { return };
         match self.connection.send_datagram(Bytes::from(payload)) {
             // Ein Abbruch wird über `closed()` behandelt.
             Ok(()) | Err(SendDatagramError::ConnectionLost(_)) => {}
-            Err(error) => tracing::warn!(%error, "Datagramm nicht zustellbar"),
+            Err(error) => {
+                if !std::mem::replace(&mut self.datagrams_failed, true) {
+                    let peer = self.connection.remote_id();
+                    tracing::warn!(peer = %peer.fmt_short(), %error, "Datagramme nicht zustellbar");
+                }
+            }
         }
     }
 
@@ -70,6 +89,13 @@ impl Link {
     pub(crate) fn close(&self, code: CloseCode) {
         code.close(&self.connection);
     }
+}
+
+/// Serialisiert eine Nachricht. Das kann nur durch einen Programmierfehler scheitern.
+pub(crate) fn encode(message: &Message) -> Option<Bytes> {
+    encode_frame(message)
+        .inspect_err(|error| tracing::error!(%error, "Nachricht nicht darstellbar"))
+        .ok()
 }
 
 /// Wie ein Mitglied die Verbindung beendet hat.
@@ -86,7 +112,7 @@ async fn run(
     connection: Connection,
     (mut send, mut recv): Streams,
     greeting: Option<Reply>,
-    mut messages: mpsc::Receiver<Message>,
+    mut messages: mpsc::Receiver<Bytes>,
     events: mpsc::Sender<Event>,
 ) {
     let peer: MemberId = connection.remote_id();
@@ -98,8 +124,8 @@ async fn run(
         {
             return;
         }
-        while let Some(message) = messages.recv().await {
-            if write_frame(&mut send, &message).await.is_err() {
+        while let Some(frame) = messages.recv().await {
+            if send_frame(&mut send, &frame).await.is_err() {
                 return;
             }
         }

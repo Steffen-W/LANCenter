@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Eingriffe, die nur Tests brauchen, etwa gefälschte Einladungen und Verbindungsabbrüche.
+test-util = []
+
 [dependencies]
 lancenter-core.workspace = true
 lancenter-games.workspace = true
@@ -27,6 +31,8 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Dieses Crate selbst, damit seine Tests `test-util` immer eingeschaltet haben.
+lancenter-net = { path = ".", features = ["test-util"] }
 tempfile.workspace = true
 
 [lints]

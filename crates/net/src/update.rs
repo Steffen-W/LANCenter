@@ -6,7 +6,7 @@
 //! allein die Signatur des Entwicklers (siehe `lancenter-update`).
 
 use std::{
-    io,
+    fmt, io,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -22,7 +22,7 @@ use lancenter_update::{
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncReadExt,
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     time::timeout,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -34,7 +34,7 @@ use crate::{
     endpoint::connect,
     group::Dialed,
     invite::Secret,
-    protocol::{CloseCode, HANDSHAKE_TIMEOUT, read_frame, write_frame},
+    protocol::{CloseCode, HANDSHAKE_TIMEOUT, RejectReason, read_frame, write_frame},
 };
 
 /// Darf sich nie ändern, ebenso wenig wie die Nachrichten in dieser Datei.
@@ -96,11 +96,18 @@ impl From<BundleError> for UpdateError {
     }
 }
 
-impl From<io::Error> for UpdateError {
-    fn from(error: io::Error) -> Self {
-        tracing::info!(%error, "Update-Verbindung gestört");
-        Self::Interrupted
-    }
+/// Protokolliert die Ursache; angezeigt wird nur, dass es nicht geklappt hat.
+fn interrupted(error: impl fmt::Display) -> UpdateError {
+    tracing::info!(%error, "Update-Verbindung gestört");
+    UpdateError::Interrupted
+}
+
+/// Wartet höchstens so lange auf eine Antwort der Gegenseite.
+async fn within<T, E: fmt::Display>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, UpdateError> {
+    timeout(limit, work).await.map_err(interrupted)?.map_err(interrupted)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,13 +187,10 @@ pub(crate) async fn fetch(
     let exchange = async {
         let connection =
             connect(&endpoint, &addr, &[UPDATE_ALPN]).await.ok_or(UpdateError::Unreachable)?;
-        let (mut send, mut recv) =
-            connection.open_bi().await.map_err(|_| UpdateError::Interrupted)?;
-        write_frame(&mut send, &Request { secret, intent: Intent::Fetch }).await?;
-        let answer = timeout(HANDSHAKE_TIMEOUT, read_frame(&mut recv))
-            .await
-            .map_err(|_| UpdateError::Interrupted)??;
-        match answer {
+        let (mut send, mut recv) = connection.open_bi().await.map_err(interrupted)?;
+        let request = Request { secret, intent: Intent::Fetch };
+        write_frame(&mut send, &request).await.map_err(interrupted)?;
+        match within(HANDSHAKE_TIMEOUT, read_frame(&mut recv)).await? {
             Answer::Go => {}
             Answer::Unavailable => return Err(UpdateError::Unavailable),
             Answer::InvalidInvite => return Err(UpdateError::InvalidInvite),
@@ -223,7 +227,7 @@ pub(crate) async fn exchange_versions(
     write_frame(&mut send, &Request { secret, intent }).await?;
     Ok(match read_frame(&mut recv).await? {
         Answer::Version { version, name } => Dialed::OtherVersion { version, name },
-        Answer::InvalidInvite => Dialed::Rejected(crate::protocol::RejectReason::InvalidInvite),
+        Answer::InvalidInvite => Dialed::Rejected(RejectReason::InvalidInvite),
         _ => Dialed::Unreachable,
     })
 }
@@ -241,12 +245,15 @@ impl Default for UpdateService {
 
 impl UpdateService {
     /// Liefert das Gegenüber und dessen Version, falls es sich vorgestellt hat.
+    /// `permit` begrenzt, wie viele Fremde gleichzeitig verbunden sein können. Es wird
+    /// erst für die Übertragung frei, denn die bekommt nur, wer das Geheimnis kennt.
     pub(crate) async fn serve(
         &self,
         connection: &Connection,
+        permit: OwnedSemaphorePermit,
         reception: &Reception,
     ) -> Option<(Contact, Version)> {
-        let result = self.try_serve(connection, reception).await;
+        let result = self.try_serve(connection, permit, reception).await;
         CloseCode::Rejected.close(connection);
         result
             .inspect_err(|error| tracing::info!(%error, "Update-Anfrage nicht erfüllt"))
@@ -257,15 +264,15 @@ impl UpdateService {
     async fn try_serve(
         &self,
         connection: &Connection,
+        permit: OwnedSemaphorePermit,
         reception: &Reception,
     ) -> Result<Option<(Contact, Version)>, UpdateError> {
-        let (mut send, request) = timeout(HANDSHAKE_TIMEOUT, async {
-            let (send, mut recv) = connection.accept_bi().await.map_err(io::Error::other)?;
+        let (mut send, request) = within(HANDSHAKE_TIMEOUT, async {
+            let (send, mut recv) = connection.accept_bi().await?;
             let request = read_frame::<Request>(&mut recv).await?;
             io::Result::Ok((send, request))
         })
-        .await
-        .map_err(|_| UpdateError::Interrupted)??;
+        .await?;
 
         if request.secret != reception.secret {
             answer(connection, &mut send, Answer::InvalidInvite).await?;
@@ -282,11 +289,12 @@ impl UpdateService {
                     answer(connection, &mut send, Answer::Unavailable).await?;
                     return Ok(None);
                 };
-                let Ok(_permit) = self.uploads.try_acquire() else {
+                let Ok(_upload) = self.uploads.try_acquire() else {
                     answer(connection, &mut send, Answer::Busy).await?;
                     return Ok(None);
                 };
-                write_frame(&mut send, &Answer::Go).await?;
+                drop(permit);
+                write_frame(&mut send, &Answer::Go).await.map_err(interrupted)?;
                 upload(&bundle, connection, &mut send).await?;
                 Ok(None)
             }
@@ -300,7 +308,7 @@ async fn answer(
     send: &mut SendStream,
     answer: Answer,
 ) -> Result<(), UpdateError> {
-    write_frame(send, &answer).await?;
+    write_frame(send, &answer).await.map_err(interrupted)?;
     send.finish().ok();
     // Der Empfänger schließt, sobald er die Antwort gelesen hat.
     timeout(Duration::from_secs(3), connection.closed()).await.ok();
@@ -314,20 +322,16 @@ async fn upload(
     send: &mut SendStream,
 ) -> Result<(), UpdateError> {
     let total = bundle.size();
-    let mut file = tokio::fs::File::open(bundle.path()).await?.take(total);
+    let mut file = tokio::fs::File::open(bundle.path()).await.map_err(interrupted)?.take(total);
     let mut buffer = vec![0; CHUNK];
     loop {
-        let length = file.read(&mut buffer).await?;
+        let length = file.read(&mut buffer).await.map_err(interrupted)?;
         let Some(chunk) = buffer.get(..length).filter(|chunk| !chunk.is_empty()) else { break };
-        timeout(STALL_TIMEOUT, send.write_all(chunk))
-            .await
-            .map_err(|_| UpdateError::Interrupted)?
-            .map_err(io::Error::other)?;
+        within(STALL_TIMEOUT, send.write_all(chunk)).await?;
     }
-    send.finish().map_err(io::Error::other)?;
+    send.finish().map_err(interrupted)?;
     // Der Empfänger schließt erst nach erfolgreicher Prüfung mit `Delivered`.
-    let closed =
-        timeout(STALL_TIMEOUT, connection.closed()).await.map_err(|_| UpdateError::Interrupted)?;
+    let closed = timeout(STALL_TIMEOUT, connection.closed()).await.map_err(interrupted)?;
     if CloseCode::Delivered.matches(&closed) { Ok(()) } else { Err(UpdateError::Interrupted) }
 }
 
@@ -337,27 +341,19 @@ async fn receive(
     release: &Release,
     progress: &watch::Sender<TransferState>,
 ) -> Result<StagedUpdate, UpdateError> {
-    let header = timeout(STALL_TIMEOUT, async {
-        let mut prefix = [0; PREFIX_LENGTH];
-        recv.read_exact(&mut prefix).await.map_err(io::Error::other)?;
-        let mut header = prefix.to_vec();
-        header.resize(header_length(&prefix)?, 0);
-        let body = header.get_mut(PREFIX_LENGTH..).unwrap_or_default();
-        recv.read_exact(body).await.map_err(io::Error::other)?;
-        Ok::<_, UpdateError>(header)
-    })
-    .await
-    .map_err(|_| UpdateError::Interrupted)??;
+    let mut prefix = [0; PREFIX_LENGTH];
+    within(STALL_TIMEOUT, recv.read_exact(&mut prefix)).await?;
+    let mut header = prefix.to_vec();
+    header.resize(header_length(&prefix)?, 0);
+    let body = header.get_mut(PREFIX_LENGTH..).unwrap_or_default();
+    within(STALL_TIMEOUT, recv.read_exact(body)).await?;
 
     let mut receiver = BundleReceiver::start(header, release)?;
     let mut buffer = vec![0; CHUNK];
     loop {
         let (done, total) = receiver.progress();
         progress.send_replace(TransferState::Transferring { done, total });
-        let length = timeout(STALL_TIMEOUT, recv.read(&mut buffer))
-            .await
-            .map_err(|_| UpdateError::Interrupted)?
-            .map_err(io::Error::other)?;
+        let length = within(STALL_TIMEOUT, recv.read(&mut buffer)).await?;
         let Some(chunk) = length.and_then(|length| buffer.get(..length)) else { break };
         // Festplattenzugriffe sollen die übrigen Verbindungen nicht aufhalten.
         tokio::task::block_in_place(|| receiver.write(chunk))?;

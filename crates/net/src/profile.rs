@@ -49,6 +49,7 @@ impl Identity {
 pub struct Profile {
     identity: Identity,
     storage: Option<Storage>,
+    problem: Option<String>,
 }
 
 struct Storage {
@@ -62,10 +63,13 @@ impl Profile {
     pub fn open(folder: &Path, patience: Duration) -> Self {
         match Self::try_open(folder, patience) {
             Ok(profile) => profile,
-            Err(error) => {
-                tracing::warn!(%error, "Profil nicht verfügbar, dieses Mal wird nichts gespeichert");
-                Self { identity: Identity::temporary(), storage: None }
-            }
+            Err(error) => Self {
+                identity: Identity::temporary(),
+                storage: None,
+                problem: Some(format!(
+                    "Profil nicht verfügbar, dieses Mal wird nichts gespeichert: {error}"
+                )),
+            },
         }
     }
 
@@ -85,7 +89,18 @@ impl Profile {
         }
 
         let path = folder.join(KEY_FILE);
-        let key = if let Some(key) = read_key(&path) {
+        let mut problem = None;
+        let key = match fs::read(&path) {
+            Ok(content) => parse_key(&content).or_else(|| {
+                problem =
+                    Some("Schlüsseldatei beschädigt, dieses Gerät bekommt einen neuen".into());
+                None
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            // Vielleicht nur vorübergehend nicht lesbar, also auf keinen Fall ersetzen.
+            Err(error) => return Err(error),
+        };
+        let key = if let Some(key) = key {
             key
         } else {
             let key = SecretKey::generate();
@@ -93,7 +108,13 @@ impl Profile {
             key
         };
         let storage = Storage { folder: folder.to_owned(), _lock: lock };
-        Ok(Self { identity: Identity::new(key), storage: Some(storage) })
+        Ok(Self { identity: Identity::new(key), storage: Some(storage), problem })
+    }
+
+    /// Was beim Öffnen schiefging. Wird nicht selbst protokolliert, weil das Protokoll
+    /// erst danach beginnen kann: Sein Dateiname hängt von [`Self::is_first`] ab.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     /// `false`, wenn bereits ein anderes Programm dieses Profil benutzt.
@@ -108,7 +129,11 @@ impl Profile {
     /// Zuletzt benutzte Gruppe, falls man sie nicht verlassen hat.
     pub fn load_group(&self) -> Option<SavedGroup> {
         let path = self.storage.as_ref()?.folder.join(GROUP_FILE);
-        SavedGroup::parse(&fs::read_to_string(path).ok()?)
+        let group = SavedGroup::parse(&fs::read_to_string(path).ok()?);
+        if group.is_none() {
+            tracing::warn!("Gespeicherte Gruppe nicht lesbar");
+        }
+        group
     }
 
     pub fn save_group(&self, group: &SavedGroup) {
@@ -129,8 +154,8 @@ impl Profile {
     }
 }
 
-fn read_key(path: &Path) -> Option<SecretKey> {
-    let bytes = HEXLOWER.decode(fs::read_to_string(path).ok()?.trim().as_bytes()).ok()?;
+fn parse_key(content: &[u8]) -> Option<SecretKey> {
+    let bytes = HEXLOWER.decode(content.trim_ascii()).ok()?;
     Some(SecretKey::from_bytes(&bytes.try_into().ok()?))
 }
 
@@ -138,8 +163,13 @@ fn read_key(path: &Path) -> Option<SecretKey> {
 /// ausgetauscht, damit nach einem Absturz nie eine halbe Datei zurückbleibt.
 fn write_private(path: &Path, content: &str) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
+    // Ein Überrest von einem Absturz behielte seine eigenen Zugriffsrechte.
+    match fs::remove_file(&temporary) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&temporary)?;
@@ -156,13 +186,30 @@ mod tests {
     #[test]
     fn identity_survives_a_restart_and_damaged_files_are_replaced() {
         let folder = tempfile::tempdir().unwrap();
-        let open = || Profile::open(folder.path(), Duration::ZERO).identity().id();
-        let first = open();
-        assert_eq!(open(), first);
-        fs::write(folder.path().join(KEY_FILE), "kaputt").unwrap();
-        let second = open();
+        let open = || {
+            let profile = Profile::open(folder.path(), Duration::ZERO);
+            (profile.identity().id(), profile.problem().is_some())
+        };
+        let (first, problem) = open();
+        assert!(!problem);
+        assert_eq!(open(), (first, false));
+        fs::write(folder.path().join(KEY_FILE), b"kaputt\xff").unwrap();
+        let (second, problem) = open();
         assert_ne!(second, first);
-        assert_eq!(open(), second);
+        assert!(problem);
+        assert_eq!(open(), (second, false));
+    }
+
+    #[test]
+    fn an_unreadable_key_is_never_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        // Ein Ordner lässt sich auf jedem System nicht als Datei lesen.
+        let path = folder.path().join(KEY_FILE);
+        fs::create_dir(&path).unwrap();
+        let profile = Profile::open(folder.path(), Duration::ZERO);
+        assert!(!profile.is_first());
+        assert!(profile.problem().is_some());
+        assert!(path.is_dir());
     }
 
     #[test]
@@ -179,6 +226,10 @@ mod tests {
     fn the_key_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
+        // Überrest eines Absturzes, den alle lesen dürfen.
+        let leftover = folder.path().join(KEY_FILE).with_extension("tmp");
+        fs::write(&leftover, "alt").unwrap();
+        fs::set_permissions(&leftover, fs::Permissions::from_mode(0o644)).unwrap();
         Profile::open(folder.path(), Duration::ZERO);
         let mode = fs::metadata(folder.path().join(KEY_FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

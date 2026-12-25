@@ -6,6 +6,7 @@
 
 use std::{fmt, io, time::Duration};
 
+use bytes::Bytes;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
 use lancenter_core::{InputPacket, Snapshot};
 use lancenter_games::Move;
@@ -170,26 +171,40 @@ pub(crate) enum Packet {
 /// Größte zuverlässige Nachricht.
 const MAX_FRAME: usize = 8192;
 
-/// Schreibt eine Nachricht mit vorangestellter Länge.
+/// Länge der Nachricht am Anfang jedes Rahmens.
+type Length = [u8; 2];
+
+/// Serialisiert eine Nachricht mit vorangestellter Länge.
+pub(crate) fn encode_frame<T: Serialize>(message: &T) -> io::Result<Bytes> {
+    let placeholder = Length::default().to_vec();
+    let mut frame = postcard::to_extend(message, placeholder).map_err(io::Error::other)?;
+    let (length, payload) =
+        frame.split_first_chunk_mut().ok_or_else(|| io::Error::other("empty frame"))?;
+    *length = u16::try_from(payload.len())
+        .ok()
+        .filter(|&length| usize::from(length) <= MAX_FRAME)
+        .ok_or_else(|| io::Error::other("message too large"))?
+        .to_be_bytes();
+    Ok(frame.into())
+}
+
+/// Schreibt eine Nachricht aus [`encode_frame`].
+pub(crate) async fn send_frame(stream: &mut SendStream, frame: &[u8]) -> io::Result<()> {
+    tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(frame)).await??;
+    Ok(())
+}
+
 pub(crate) async fn write_frame<T: Serialize>(
     stream: &mut SendStream,
     message: &T,
 ) -> io::Result<()> {
-    let payload = postcard::to_stdvec(message).map_err(io::Error::other)?;
-    let length = u16::try_from(payload.len())
-        .ok()
-        .filter(|&length| usize::from(length) <= MAX_FRAME)
-        .ok_or_else(|| io::Error::other("message too large"))?;
-    let mut frame = length.to_be_bytes().to_vec();
-    frame.extend(payload);
-    tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&frame)).await??;
-    Ok(())
+    send_frame(stream, &encode_frame(message)?).await
 }
 
 /// Liest eine Nachricht. Nicht abbruchsicher: nach einem Abbruch darf derselbe
 /// Stream nicht weiter gelesen werden.
 pub(crate) async fn read_frame<T: DeserializeOwned>(stream: &mut RecvStream) -> io::Result<T> {
-    let mut length = [0; 2];
+    let mut length = Length::default();
     stream.read_exact(&mut length).await.map_err(io::Error::other)?;
     let length = usize::from(u16::from_be_bytes(length));
     if length > MAX_FRAME {
@@ -209,6 +224,14 @@ mod tests {
         assert_eq!(PlayerName::from("  Jörg \n").as_str(), "Jörg");
         assert_eq!(PlayerName::from("\u{202e}\u{200b} ").as_str(), "Spieler");
         assert_eq!(PlayerName::from("x".repeat(500).as_str()).as_str().len(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn frames_start_with_their_length_and_are_limited() {
+        assert_eq!(encode_frame(&"abc").unwrap()[..], *b"\x00\x04\x03abc");
+        // Ein Text braucht zusätzlich zwei Bytes für seine eigene Länge.
+        assert!(encode_frame(&"x".repeat(MAX_FRAME - 2)).is_ok());
+        assert!(encode_frame(&"x".repeat(MAX_FRAME - 1)).is_err());
     }
 
     #[test]

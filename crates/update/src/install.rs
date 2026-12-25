@@ -1,3 +1,5 @@
+//! Installation eines geprüften Pakets über das laufende Programm.
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

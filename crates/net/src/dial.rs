@@ -115,15 +115,15 @@ pub(crate) async fn receive(endpoint: Endpoint, reception: Arc<Reception>, tasks
     }
 }
 
+/// Der Platz bleibt belegt, bis geklärt ist, ob das Gegenüber dazugehört.
 async fn greet(incoming: Incoming, permit: OwnedSemaphorePermit, reception: &Reception) {
     let handshake = async { incoming.accept().ok()?.await.ok() };
     let Ok(Some(connection)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await else {
         return;
     };
     if connection.alpn() == UPDATE_ALPN {
-        drop(permit);
         let updates = &reception.updates;
-        if let Some((contact, version)) = updates.serve(&connection, reception).await {
+        if let Some((contact, version)) = updates.serve(&connection, permit, reception).await {
             reception.events.send(Event::OtherVersion { contact, version }).await.ok();
         }
         return;
@@ -154,4 +154,47 @@ pub(crate) async fn reject(connection: Connection, (mut send, _recv): Streams, r
         tokio::time::timeout(Duration::from_secs(3), connection.closed()).await.ok();
     }
     CloseCode::Rejected.close(&connection);
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+    use lancenter_update::Trust;
+
+    use super::*;
+    use crate::{
+        NetworkMode,
+        endpoint::{bind, local_port},
+    };
+
+    /// Wer das Geheimnis nicht kennt, darf auch über den Update-Kanal nicht beliebig
+    /// viele Verbindungen offen halten.
+    #[tokio::test]
+    async fn silent_strangers_cannot_exceed_the_limit() {
+        let version = Version::new(1, 0, 0);
+        let open = async || {
+            bind(NetworkMode::DirectOnly, version, &SecretKey::generate(), Some(0)).await.unwrap()
+        };
+        let (own, stranger) = (open().await, open().await);
+        let (events, _events) = mpsc::channel(1);
+        let release = Release { version, trust: Trust::developer(), executable: "nichts".into() };
+        let reception = Arc::new(Reception {
+            release: Arc::new(release),
+            name: "A".into(),
+            secret: Secret::generate(),
+            updates: UpdateService::default(),
+            events,
+            cancel: CancellationToken::new(),
+        });
+        tokio::spawn(receive(own.clone(), reception, TaskTracker::new()));
+
+        let address = ([127, 0, 0, 1], local_port(&own)).into();
+        let addr = EndpointAddr::new(own.id()).with_ip_addr(address);
+        let mut silent = Vec::new();
+        while let Ok(connection) = stranger.connect(addr.clone(), UPDATE_ALPN).await {
+            silent.push(connection);
+            assert!(silent.len() <= MAX_PENDING, "Grenze überschritten");
+        }
+        assert_eq!(silent.len(), MAX_PENDING);
+    }
 }

@@ -11,13 +11,13 @@ use std::{
 };
 
 use iroh::{Endpoint, Watcher, endpoint::Connection};
-use lancenter_core::TICK_RATE;
+use lancenter_core::{InputPacket, TICK_RATE};
 use lancenter_update::{Release, Version};
 use tokio::sync::{mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    GameKind, Invite, NetworkMode, PlayerName, SavedGroup,
+    GameKind, Invite, MatchId, NetworkMode, PlayerName, SavedGroup,
     contact::{Contact, is_public},
     dial::{self, Reception},
     endpoint::{bind, local_port, primary_address},
@@ -28,10 +28,10 @@ use crate::{
     },
     invite::Secret,
     lan,
-    link::{Departure, Link, LinkInfo, Streams},
+    link::{Departure, Link, LinkInfo, Streams, encode},
     matches::{Hosted, MatchInfo, Outcome, RESERVATION},
     protocol::{CloseCode, Hello, Message, Packet, RejectReason, Reply, Request},
-    update::{self, UpdateService},
+    update::{self, UpdateError, UpdateService},
 };
 
 /// Takt für alles, was nicht durch Ereignisse ausgelöst wird.
@@ -97,7 +97,7 @@ impl Peer {
         self.dial.next = Instant::now() + delay.min(LAST_RETRY);
     }
 
-    fn send(&self, message: Message) {
+    fn send(&self, message: &Message) {
         if let Some(link) = &self.link {
             link.send(message);
         }
@@ -138,7 +138,8 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
         Ok(endpoint) => endpoint,
         Err(error) => {
             driver.view.send_modify(|view| {
-                view.status = GroupStatus::Ended(EndReason::Network(error.to_string()));
+                let reason = EndReason::Network(error.to_string());
+                Arc::make_mut(view).status = GroupStatus::Ended(reason);
             });
             return;
         }
@@ -269,17 +270,14 @@ impl Actor {
                     }
                     true
                 }
-                _ = housekeeping.tick() => {
-                    self.housekeeping();
-                    true
-                }
+                _ = housekeeping.tick() => self.housekeeping(),
             };
             if changed {
                 let view = self.view();
                 driver.view.send_if_modified(|current| {
-                    let changed = *current != view;
+                    let changed = **current != view;
                     if changed {
-                        *current = view;
+                        *current = Arc::new(view);
                     }
                     changed
                 });
@@ -302,27 +300,7 @@ impl Actor {
                 self.arrived(connection, streams, hello);
             }
             Event::Dialed { peer, result } => self.dialed(peer, result),
-            Event::OtherVersion { contact, version } => {
-                let id = contact.id();
-                tracing::info!(peer = %contact, %version, "Andere Version meldet sich");
-                // Das Gerät hat neu gestartet, ohne sich abmelden zu können.
-                let link = self.peers.get(&id).and_then(|peer| peer.link.as_ref());
-                if let Some(link) = link.filter(|_| version != self.release.version) {
-                    link.close(CloseCode::Replaced);
-                    self.disconnected(id, Departure::Interrupted);
-                }
-                if version != self.release.version
-                    && id != self.own.id()
-                    && (self.peers.contains_key(&id) || self.peers.len() < MAX_LINKED)
-                {
-                    let peer =
-                        self.peers.entry(id).or_insert_with(|| Peer::new(contact.clone(), true));
-                    peer.contact = contact;
-                    peer.known = true;
-                    peer.version = Some(version);
-                    peer.dial.next = Instant::now() + VERSION_RETRY;
-                }
-            }
+            Event::OtherVersion { contact, version } => self.other_version(contact, version),
             Event::Packet { peer, number, packet } => {
                 if current(&self.peers, peer, number) {
                     self.packet(peer, packet, driver);
@@ -413,8 +391,29 @@ impl Actor {
         peer.fresh = true;
         self.status = GroupStatus::Active;
         let current = self.hosted.as_ref().map(|hosted| hosted.info.clone());
-        self.send(id, Message::Match(current));
+        self.send(id, &Message::Match(current));
         self.share_contacts();
+    }
+
+    /// Ein Gerät mit gültigem Geheimnis nennt seine abweichende Version.
+    fn other_version(&mut self, contact: Contact, version: Version) {
+        let id = contact.id();
+        if version == self.release.version || id == self.own.id() {
+            return;
+        }
+        tracing::info!(peer = %contact, %version, "Andere Version meldet sich");
+        // Das Gerät hat neu gestartet, ohne sich abmelden zu können.
+        if let Some(link) = self.peers.get(&id).and_then(|peer| peer.link.as_ref()) {
+            link.close(CloseCode::Replaced);
+            self.disconnected(id, Departure::Interrupted);
+        }
+        if self.peers.contains_key(&id) || self.peers.len() < MAX_LINKED {
+            let peer = self.peers.entry(id).or_insert_with(|| Peer::new(contact.clone(), true));
+            peer.contact = contact;
+            peer.known = true;
+            peer.version = Some(version);
+            peer.dial.next = Instant::now() + VERSION_RETRY;
+        }
     }
 
     fn disconnected(&mut self, id: MemberId, departure: Departure) {
@@ -570,8 +569,12 @@ impl Actor {
         }
     }
 
-    fn housekeeping(&mut self) {
+    /// `true`, wenn sich die Ansicht geändert haben kann.
+    fn housekeeping(&mut self) -> bool {
+        // Der Ping schwankt ständig; angezeigt werden nur ganze Millisekunden.
+        let visible = |path: Option<LinkInfo>| path.map(|p| (p.relayed, p.ping.as_millis()));
         let now = Instant::now();
+        let mut changed = false;
         for peer in self.peers.values_mut() {
             let path = peer.link.as_ref().and_then(Link::info);
             if let Some(path) = path
@@ -580,6 +583,7 @@ impl Actor {
                 let ping = path.ping;
                 tracing::info!(peer = %peer.contact, relay = path.relayed, ?ping, "Weg");
             }
+            changed |= visible(path) != visible(peer.path);
             peer.path = path;
         }
         let expired: Vec<_> = self
@@ -588,6 +592,7 @@ impl Actor {
             .filter(|(_, peer)| peer.lost.is_some() && !peer.recently_lost(now))
             .map(|(&id, peer)| (id, peer.contact.name.clone()))
             .collect();
+        changed |= !expired.is_empty();
         for (id, name) in expired {
             if let Some(peer) = self.peers.get_mut(&id) {
                 peer.lost = None;
@@ -596,6 +601,7 @@ impl Actor {
             self.gone(id, &name);
         }
         self.dial_missing(now);
+        changed
     }
 
     fn name_of(&self, member: MemberId) -> PlayerName {
@@ -603,15 +609,16 @@ impl Actor {
         peer.map_or_else(|| self.own.name.clone(), |peer| peer.contact.name.clone())
     }
 
-    fn send(&self, member: MemberId, message: Message) {
+    fn send(&self, member: MemberId, message: &Message) {
         if let Some(peer) = self.peers.get(&member) {
             peer.send(message);
         }
     }
 
     fn broadcast(&self, message: &Message) {
-        for peer in self.peers.values() {
-            peer.send(message.clone());
+        let Some(frame) = encode(message) else { return };
+        for link in self.peers.values().filter_map(|peer| peer.link.as_ref()) {
+            link.send_encoded(frame.clone());
         }
     }
 
@@ -664,11 +671,11 @@ impl Actor {
             // oder die Anmeldung ging verloren.
             let was_seated = previous.is_some_and(|previous| previous.seat(me).is_some());
             if !seated && (was_seated || fresh) {
-                self.send(from, request(Request::Join));
+                self.send(from, &request(Request::Join));
             }
         } else if seated {
             // Die eigene Abmeldung ging verloren.
-            self.send(from, request(Request::Leave));
+            self.send(from, &request(Request::Leave));
         }
     }
 
@@ -680,10 +687,10 @@ impl Actor {
             Outcome::Unchanged => {
                 // Wer etwas Veraltetes schickt, bekommt den aktuellen Stand.
                 let info = hosted.info.clone();
-                self.send(from, Message::Match(Some(info)));
+                self.send(from, &Message::Match(Some(info)));
             }
             Outcome::Changed => self.share_match(),
-            Outcome::Refused => self.send(from, Message::Refused(id)),
+            Outcome::Refused => self.send(from, &Message::Refused(id)),
             Outcome::Ended => {
                 self.end_own_match();
                 if from != self.own.id() {
@@ -711,7 +718,7 @@ impl Actor {
         if key.starter == self.own.id() {
             self.end_own_match();
         } else {
-            self.send(key.starter, Message::Request { id: key.id, request: Request::Leave });
+            self.send(key.starter, &Message::Request { id: key.id, request: Request::Leave });
         }
     }
 
@@ -721,7 +728,7 @@ impl Actor {
         if key.starter == self.own.id() {
             self.apply(key.starter, &self.own.name.clone(), request);
         } else {
-            self.send(key.starter, Message::Request { id: key.id, request });
+            self.send(key.starter, &Message::Request { id: key.id, request });
         }
     }
 
@@ -743,14 +750,8 @@ impl Actor {
             }
             Command::LeaveMatch => self.leave_match(),
             Command::Play(action) => {
-                let turn =
-                    self.playing.and_then(|key| self.match_info(key)).and_then(|info| match &info
-                        .stage
-                    {
-                        crate::Stage::Board(board) => Some(board.turn()),
-                        crate::Stage::Arena => None,
-                    });
-                if let Some(turn) = turn {
+                let info = self.playing.and_then(|key| self.match_info(key));
+                if let Some(turn) = info.and_then(MatchInfo::turn) {
                     self.request(Request::Play { turn, action });
                 }
             }
@@ -764,7 +765,7 @@ impl Actor {
             }
             Command::FetchUpdate(member, transfer) => {
                 let Some(peer) = self.peers.get(&member) else {
-                    return transfer.fail(update::UpdateError::Unreachable);
+                    return transfer.fail(UpdateError::Unreachable);
                 };
                 self.tasks.spawn(self.cancel.clone().run_until_cancelled_owned(update::fetch(
                     self.endpoint.clone(),
@@ -774,6 +775,7 @@ impl Actor {
                     transfer,
                 )));
             }
+            #[cfg(feature = "test-util")]
             Command::Interrupt => {
                 for link in self.peers.values().filter_map(|peer| peer.link.as_ref()) {
                     link.close(CloseCode::Replaced);
@@ -808,7 +810,7 @@ impl Actor {
         for (member, snapshot) in hosted.tick() {
             if member == self.own.id() {
                 driver.snapshots.try_send((id, snapshot)).ok();
-            } else if let Some(link) = self.peers.get(&member).and_then(|peer| peer.link.as_ref()) {
+            } else if let Some(link) = self.peers.get_mut(&member).and_then(|p| p.link.as_mut()) {
                 link.send_packet(&Packet::Snapshot { id, snapshot });
             }
         }
@@ -829,13 +831,13 @@ impl Actor {
         }
     }
 
-    fn send_input(&mut self, id: crate::MatchId, input: lancenter_core::InputPacket) {
+    fn send_input(&mut self, id: MatchId, input: InputPacket) {
         let Some(key) = self.playing.filter(|key| key.id == id) else { return };
         if key.starter == self.own.id() {
             if let Some(hosted) = &mut self.hosted {
                 hosted.input(key.starter, id, &input);
             }
-        } else if let Some(link) = self.peers.get(&key.starter).and_then(|p| p.link.as_ref()) {
+        } else if let Some(link) = self.peers.get_mut(&key.starter).and_then(|p| p.link.as_mut()) {
             link.send_packet(&Packet::Input { id, input });
         }
     }

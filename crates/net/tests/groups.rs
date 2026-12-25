@@ -11,7 +11,7 @@ use lancenter_net::{
 
 fn saved(group: &lancenter_net::Group, others: usize) -> SavedGroup {
     wait_for("gespeicherte Gruppe", || {
-        group.view().saved.filter(|saved| saved.names().count() == others)
+        group.view().saved.clone().filter(|saved| saved.names().count() == others)
     })
 }
 
@@ -186,7 +186,7 @@ fn lan_browser_finds_visible_groups_and_can_join() {
     let secret_source = Invite::find_in(&code(&group)).unwrap();
     let browser = b.net.browse_lan();
     let found = wait_for("Gruppe im LAN", || {
-        browser.groups().into_iter().find(|g| Invite::same_group(&g.invite, &secret_source))
+        browser.groups().iter().find(|g| g.invite.same_group(&secret_source)).cloned()
     });
     assert_eq!(found.names, ["LAN-A".into()]);
     let joined = b.enter(Entry::Join(found.invite));

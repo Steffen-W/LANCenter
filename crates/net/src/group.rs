@@ -24,7 +24,7 @@ use crate::{
     contact::Contact,
     link::{Departure, LinkInfo, Streams},
     matches::{MatchId, MatchInfo},
-    protocol::{Hello, Message, Packet},
+    protocol::{Hello, Message, Packet, RejectReason},
     update::{self, TransferDriver},
 };
 
@@ -165,13 +165,14 @@ pub(crate) enum Command {
     Rematch,
     Forget(MemberId),
     FetchUpdate(MemberId, TransferDriver),
+    #[cfg(feature = "test-util")]
     Interrupt,
 }
 
 /// Mitgliedschaft in einer Gruppe. Wird sie verworfen, ist man für die anderen
 /// offline, bleibt aber Mitglied.
 pub struct Group {
-    view: watch::Receiver<GroupView>,
+    view: watch::Receiver<Arc<GroupView>>,
     commands: mpsc::UnboundedSender<Command>,
     inputs: mpsc::Sender<(MatchId, InputPacket)>,
     snapshots: mpsc::Receiver<(MatchId, Snapshot)>,
@@ -180,7 +181,8 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn view(&self) -> GroupView {
+    /// Aktueller Zustand. Ein Abruf kostet nichts, solange sich nichts ändert.
+    pub fn view(&self) -> Arc<GroupView> {
         self.view.borrow().clone()
     }
 
@@ -235,7 +237,7 @@ impl Group {
     }
 
     /// Kappt alle Verbindungen, als wäre das Netzwerk kurz ausgefallen.
-    #[doc(hidden)]
+    #[cfg(feature = "test-util")]
     pub fn interrupt(&self) {
         self.command(Command::Interrupt);
     }
@@ -248,7 +250,7 @@ impl Group {
 
 /// Hintergrundseite der [`Group`].
 pub(crate) struct Driver {
-    pub view: watch::Sender<GroupView>,
+    pub view: watch::Sender<Arc<GroupView>>,
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub inputs: mpsc::Receiver<(MatchId, InputPacket)>,
     pub snapshots: mpsc::Sender<(MatchId, Snapshot)>,
@@ -257,7 +259,7 @@ pub(crate) struct Driver {
 }
 
 pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
-    let (view_tx, view) = watch::channel(GroupView {
+    let (view_tx, view) = watch::channel(Arc::new(GroupView {
         status: GroupStatus::Connecting,
         me,
         members: vec![Member { id: me, name, presence: Presence::Me }],
@@ -266,7 +268,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
         invite: None,
         saved: None,
         notice: None,
-    });
+    }));
     let (commands, commands_rx) = mpsc::unbounded_channel();
     let (inputs, inputs_rx) = mpsc::channel(16);
     let (snapshots_tx, snapshots) = mpsc::channel(64);
@@ -328,7 +330,7 @@ pub(crate) enum Event {
 pub(crate) enum Dialed {
     Linked { connection: Connection, streams: Streams, session: u64, contact: Contact },
     Duplicate,
-    Rejected(crate::protocol::RejectReason),
+    Rejected(RejectReason),
     OtherVersion { version: Version, name: PlayerName },
     Unreachable,
 }

@@ -87,7 +87,7 @@ impl Device {
 }
 
 pub fn code(group: &Group) -> String {
-    wait_for("Einladung", || group.view().invite.map(|info| info.invite.to_string()))
+    wait_for("Einladung", || group.view().invite.as_ref().map(|info| info.invite.to_string()))
 }
 
 /// Namen aller, mit denen gerade eine Verbindung besteht.
@@ -103,20 +103,12 @@ pub fn online(view: &GroupView) -> Vec<String> {
 }
 
 pub fn wait_online(group: &Group, names: &[&str]) {
-    let mut last = Vec::new();
-    wait_for(&format!("online: {names:?}"), || {
-        let current = online(&group.view());
-        let done = current == names;
-        if current != last {
-            last.clone_from(&current);
-        }
-        done.then_some(())
-    });
+    wait_for(&format!("online: {names:?}"), || (online(&group.view()) == names).then_some(()));
 }
 
 pub fn wait_end(group: &Group) -> EndReason {
-    wait_for("Ende", || match group.view().status {
-        GroupStatus::Ended(reason) => Some(reason),
+    wait_for("Ende", || match &group.view().status {
+        GroupStatus::Ended(reason) => Some(reason.clone()),
         _ => None,
     })
 }
@@ -127,5 +119,5 @@ pub fn wait_match(
     what: &str,
     condition: impl Fn(&MatchInfo) -> bool,
 ) -> (MatchKey, MatchInfo) {
-    wait_for(what, || group.view().matches.into_iter().find(|(_, info)| condition(info)))
+    wait_for(what, || group.view().matches.iter().find(|(_, info)| condition(info)).cloned())
 }

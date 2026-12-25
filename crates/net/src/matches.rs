@@ -4,7 +4,7 @@
 //! jeden Zug. Alle anderen bekommen nach jeder Änderung den vollständigen Stand.
 //! Dieses Modul kennt keine Verbindungen und ist dadurch einzeln testbar.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use lancenter_core::{
     InputPacket, InputQueue, MAX_PLAYERS, PlayerId, Snapshot, TICKS_PER_SNAPSHOT, World,
@@ -68,6 +68,14 @@ impl MatchInfo {
         match &self.stage {
             Stage::Board(board) => GameKind::Board(board.kind()),
             Stage::Arena => GameKind::Arena,
+        }
+    }
+
+    /// Zahl der bisherigen Züge; `None` in der Arena.
+    pub fn turn(&self) -> Option<u16> {
+        match &self.stage {
+            Stage::Board(board) => Some(board.turn()),
+            Stage::Arena => None,
         }
     }
 
@@ -256,7 +264,8 @@ impl Arena {
         if !self.tick.is_multiple_of(TICKS_PER_SNAPSHOT) {
             return Vec::new();
         }
-        let players = self.world.players();
+        // Alle bekommen dieselbe Liste, nur die Bestätigung unterscheidet sich.
+        let players: Arc<[_]> = self.world.players().collect();
         self.queues
             .iter()
             .map(|(&id, queue)| {

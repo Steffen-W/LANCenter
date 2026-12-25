@@ -1,3 +1,5 @@
+//! Regeln von „Vier gewinnt“.
+
 use serde::{Deserialize, Serialize};
 
 use crate::{IllegalMove, Side, Status};

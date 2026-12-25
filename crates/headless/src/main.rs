@@ -105,10 +105,10 @@ fn search_lan(net: &Net) -> Result<Invite, String> {
     let browser = net.browse_lan();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(found) = browser.groups().into_iter().next() {
+        if let Some(found) = browser.groups().first() {
             let names: Vec<_> = found.names.iter().map(PlayerName::as_str).collect();
             println!("Gefunden: {}", names.join(", "));
-            return Ok(found.invite);
+            return Ok(found.invite.clone());
         }
         if Instant::now() > deadline {
             return Err("Keine Gruppe im LAN gefunden".into());

@@ -1,6 +1,6 @@
-//! Neustart nach einem Update.
+//! Neustart nach einem Update und Start anderer Programme.
 
-use std::process::Command;
+use std::{ffi::OsStr, process::Command};
 
 use lancenter_net::{Profile, SavedGroup};
 use lancenter_update::Installed;
@@ -9,6 +9,14 @@ use lancenter_update::Installed;
 /// Aufrufparameter sind sie für andere Benutzer des Rechners nicht sichtbar.
 const GROUP: &str = "LANCENTER_GROUP";
 const UPDATED: &str = "LANCENTER_UPDATED";
+
+/// Startet ein anderes Programm. Ohne die Angaben der vorigen Version, denn das
+/// Geheimnis der Gruppe geht außer der neuen Version niemanden etwas an.
+pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_remove(GROUP).env_remove(UPDATED);
+    command
+}
 
 pub(crate) struct Restart {
     installed: Installed,
@@ -50,14 +58,27 @@ impl Restart {
     }
 
     pub(crate) fn launch(self) {
-        let mut command = Command::new(&self.installed.executable);
-        command.env(UPDATED, "1").env_remove(GROUP);
+        let mut command = command(&self.installed.executable);
+        command.env(UPDATED, "1");
         if let Some(group) = self.group {
             command.env(GROUP, group.to_string());
         }
         if let Err(error) = command.spawn() {
             // Die Installation ist abgeschlossen, ein Start von Hand genügt.
             tracing::error!(%error, version = %self.installed.version, "Neue Version startet nicht");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_programs_never_inherit_the_secret_of_the_group() {
+        let command = command("programm");
+        for name in [GROUP, UPDATED] {
+            assert!(command.get_envs().any(|entry| entry == (OsStr::new(name), None)), "{name}");
         }
     }
 }

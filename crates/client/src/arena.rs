@@ -61,6 +61,7 @@ impl Arena {
         view: &GroupView,
         (key, info): (MatchKey, &MatchInfo),
     ) {
+        ui.animate();
         // Pfeiltasten steuern hier die Figur und nicht den Fokus.
         ui.canvas("Arena", Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT));
         let me = info.seat(view.me).map(|seat| seat.id);

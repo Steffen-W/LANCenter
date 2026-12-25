@@ -1,3 +1,5 @@
+//! Eingaben der Arena: Übertragung und Puffer beim ausrichtenden Rechner.
+
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};

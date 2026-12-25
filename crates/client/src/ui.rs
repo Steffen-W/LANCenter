@@ -1,7 +1,10 @@
 //! Kleine Bedienelemente auf einer virtuellen Fläche von 1280 × 720, die sich
 //! jeder Fenstergröße anpasst. Alles lässt sich mit Maus oder Tastatur bedienen.
 
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use lancenter_core::{WORLD_HEIGHT, WORLD_WIDTH};
 use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
@@ -19,12 +22,20 @@ const ACCENT: Color = Color::new(0.22, 0.46, 0.92, 1.0);
 const ACCENT_HOVER: Color = Color::new(0.31, 0.55, 1.0, 1.0);
 pub(crate) const FIELD: Color = Color::new(0.18, 0.21, 0.28, 1.0);
 
+/// So lange nach der letzten Eingabe oder Bewegung wird jedes Bild gezeichnet.
+const ACTIVE_SECONDS: f64 = 1.0;
+/// Danach liegt zwischen zwei Bildern diese Pause. Kurz genug, dass niemand sie bemerkt,
+/// wenn es weitergeht. `blocking_event_loop` von miniquad scheidet aus: Unter Windows
+/// und X11 weckt es das Fenster nur bei Eingaben, nicht bei Nachrichten aus dem Netz.
+const IDLE_PAUSE: Duration = Duration::from_millis(30);
+
 const FONT: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 
 pub(crate) struct Ui {
     font: Font,
     scale: f32,
     offset: Vec2,
+    active_until: Cell<f64>,
     focus: RefCell<Focus>,
     mouse: Vec2,
     /// Eingegebene Zeichen dieses Bildes.
@@ -48,6 +59,7 @@ impl Ui {
             font,
             scale: 1.0,
             offset: Vec2::ZERO,
+            active_until: Cell::new(0.0),
             focus: RefCell::default(),
             mouse: mouse_position().into(),
             typed: String::new(),
@@ -64,6 +76,18 @@ impl Ui {
         self.read_keyboard();
     }
 
+    /// Etwas bewegt sich, also vorerst jedes Bild zeichnen.
+    pub(crate) fn animate(&self) {
+        self.active_until.set(get_time() + ACTIVE_SECONDS);
+    }
+
+    /// Schont Prozessor und Akku, solange nichts passiert.
+    pub(crate) fn end_frame(&self) {
+        if get_time() >= self.active_until.get() {
+            std::thread::sleep(IDLE_PAUSE);
+        }
+    }
+
     fn read_keyboard(&mut self) {
         /// Pause, bis eine gehaltene Rücktaste weiterlöscht, und Abstand danach.
         const ERASE_DELAY: f64 = 0.45;
@@ -72,6 +96,13 @@ impl Ui {
         let mouse = Vec2::from(mouse_position());
         let moved = mouse != self.mouse || is_mouse_button_pressed(MouseButton::Left);
         self.mouse = mouse;
+        if moved
+            || is_mouse_button_down(MouseButton::Left)
+            || !get_keys_down().is_empty()
+            || !get_keys_pressed().is_empty()
+        {
+            self.animate();
+        }
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         // Alt+Tab wechselt nur das Fenster.
         let tab = is_key_pressed(KeyCode::Tab) && !is_key_down(KeyCode::LeftAlt);
@@ -170,8 +201,7 @@ impl Ui {
 
     /// Unauffällige Schaltfläche als Text; `y` ist die Grundlinie.
     pub(crate) fn link(&self, x: f32, y: f32, label: &str) -> bool {
-        let width = measure_text(label, Some(&self.font), self.font_size(14.0), 1.0).width;
-        let area = Rect::new(x, y - 18.0, width / self.scale, 26.0);
+        let area = Rect::new(x, y - 18.0, self.text_width(label, 14.0) / self.scale, 26.0);
         let (highlighted, pressed) = self.interact(label, area);
         let color = if highlighted { TEXT } else { MUTED };
         self.text(label, x, y, 14.0, color, Align::Left);
@@ -198,13 +228,12 @@ impl Ui {
 
     /// Einzeiliger Text; `y` ist die Grundlinie.
     pub(crate) fn text(&self, text: &str, x: f32, y: f32, size: f32, color: Color, align: Align) {
-        let font_size = self.font_size(size);
-        let width = measure_text(text, Some(&self.font), font_size, 1.0).width;
         let shift = match align {
             Align::Left => 0.0,
-            Align::Center => width / 2.0,
-            Align::Right => width,
+            Align::Center => self.text_width(text, size) / 2.0,
+            Align::Right => self.text_width(text, size),
         };
+        let font_size = self.font_size(size);
         draw_text_ex(
             text,
             (self.offset.x + x * self.scale - shift).round(),
@@ -291,6 +320,11 @@ impl Ui {
 
     fn font_size(&self, size: f32) -> u16 {
         (size * self.scale).round().max(6.0) as u16
+    }
+
+    /// Breite in Bildpunkten des Fensters.
+    fn text_width(&self, text: &str, size: f32) -> f32 {
+        measure_text(text, Some(&self.font), self.font_size(size), 1.0).width
     }
 
     fn to_screen(&self, area: Rect) -> Rect {

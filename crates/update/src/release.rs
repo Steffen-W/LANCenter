@@ -1,3 +1,5 @@
+//! Die laufende Version und der Schlüssel, dem sie vertraut.
+
 use std::{io, path::PathBuf};
 
 use data_encoding::HEXLOWER;

@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+//! Ablauf des Programms: Startmenü, Gruppe und Installation eines Updates.
+
+use std::{path::PathBuf, thread::JoinHandle};
 
 use arboard::Clipboard;
 use lancenter_net::{
     Entry, GroupConfig, Invite, InviteError, LanBrowser, LanGroup, Net, Profile, SavedGroup,
 };
-use lancenter_update::{Release, StagedUpdate};
+use lancenter_update::{BundleError, Installed, Release, StagedUpdate};
 use macroquad::prelude::*;
 
 use crate::{
@@ -37,7 +39,15 @@ pub(crate) struct App {
 enum Screen {
     Menu(Menu),
     Group(Box<GroupScreen>),
-    Installing(Box<Installation>),
+    Installing(Installation),
+}
+
+/// Wie es nach einem Bild weitergeht.
+enum Following {
+    Stay,
+    Show(Screen),
+    /// Gruppe endgültig verlassen und zurück ins Menü.
+    Leave,
 }
 
 struct Menu {
@@ -47,11 +57,42 @@ struct Menu {
     notice: Option<String>,
 }
 
+/// Läuft in einem eigenen Thread: Die neue Version muss erst zeigen, dass sie startet,
+/// und so lange soll das Fenster nicht als abgestürzt gelten.
 struct Installation {
-    /// Wird erst nach dem ersten Bild entnommen, damit die Meldung sichtbar ist.
-    update: Option<StagedUpdate>,
-    announced: bool,
+    /// `None`, sobald das Ergebnis abgeholt ist.
+    work: Option<JoinHandle<Result<Installed, BundleError>>>,
     group: Option<SavedGroup>,
+}
+
+impl Installation {
+    fn start(update: StagedUpdate, release: Release, group: Option<SavedGroup>) -> Self {
+        let work = std::thread::spawn(move || update.install(&release));
+        Self { work: Some(work), group }
+    }
+
+    /// Einmalig das Ergebnis, sobald es feststeht.
+    fn poll(&mut self) -> Option<Result<Restart, String>> {
+        let work = self.work.take_if(|work| work.is_finished())?;
+        Some(match work.join() {
+            Ok(Ok(installed)) => Ok(Restart::new(installed, self.group.take())),
+            Ok(Err(error)) => Err(error.to_string()),
+            // Den Grund hat schon der Absturzbericht protokolliert.
+            Err(_) => Err("Das Update ließ sich nicht installieren".into()),
+        })
+    }
+}
+
+/// Wird das Fenster währenddessen geschlossen, muss der Austausch des Programms trotzdem
+/// zu Ende laufen. Mittendrin abgebrochen, könnte es ganz fehlen.
+impl Drop for Installation {
+    fn drop(&mut self) {
+        if let Some(work) = self.work.take()
+            && !matches!(work.join(), Ok(Ok(_)))
+        {
+            tracing::error!("Update beim Beenden nicht installiert");
+        }
+    }
 }
 
 impl App {
@@ -103,32 +144,29 @@ impl App {
                     self.settings.name = self.settings.player_name().to_string();
                     self.enter(net, entry, keep_previous);
                 }
-                None
+                Following::Stay
             }
-            Screen::Group(group) => {
-                group.frame(ui, &mut self.clipboard, &self.profile).map(|outcome| match outcome {
-                    Outcome::Left => None,
-                    Outcome::Ended(reason) => {
-                        Some(menu(net, &self.profile, Some(reason.to_string())))
-                    }
-                    Outcome::Install(update, group) => Some(installing(update, group)),
-                })
-            }
+            Screen::Group(group) => match group.frame(ui, &mut self.clipboard, &self.profile) {
+                None => Following::Stay,
+                Some(Outcome::Left) => Following::Leave,
+                Some(Outcome::Ended(reason)) => {
+                    Following::Show(menu(net, &self.profile, Some(reason.to_string())))
+                }
+                Some(Outcome::Install(update, group)) => Following::Show(Screen::Installing(
+                    Installation::start(update, self.release.clone(), group),
+                )),
+            },
             Screen::Installing(installation) => {
                 ui.text("Update wird installiert …", 640.0, 360.0, 24.0, TEXT, Align::Center);
-                if !installation.announced {
-                    installation.announced = true;
-                    return;
-                }
-                let Some(update) = installation.update.take() else { return };
-                match update.install(&self.release) {
-                    Ok(installed) => {
-                        self.restart = Some(Restart::new(installed, installation.group.take()));
-                        None
+                match installation.poll() {
+                    None => Following::Stay,
+                    Some(Ok(restart)) => {
+                        self.restart = Some(restart);
+                        Following::Stay
                     }
-                    Err(error) => {
+                    Some(Err(error)) => {
                         tracing::error!(%error, "Update nicht installiert");
-                        Some(Some(menu(net, &self.profile, Some(error.to_string()))))
+                        Following::Show(menu(net, &self.profile, Some(error)))
                     }
                 }
             }
@@ -142,9 +180,9 @@ impl App {
             log::show_folder(&self.logs);
         }
         match following {
-            None => {}
-            Some(Some(screen)) => self.screen = screen,
-            Some(None) => self.leave(net),
+            Following::Stay => {}
+            Following::Show(screen) => self.screen = screen,
+            Following::Leave => self.leave(net),
         }
         // Sofort, damit auch beim Schließen nichts verloren geht.
         if self.settings != self.stored {
@@ -297,10 +335,6 @@ fn title(group: &LanGroup) -> String {
 
 fn menu(net: &Net, profile: &Profile, notice: Option<String>) -> Screen {
     Screen::Menu(Menu { browser: net.browse_lan(), saved: profile.load_group(), notice })
-}
-
-fn installing(update: StagedUpdate, group: Option<SavedGroup>) -> Screen {
-    Screen::Installing(Box::new(Installation { update: Some(update), announced: false, group }))
 }
 
 fn invite_from(clipboard: &mut Option<Clipboard>) -> Result<Invite, String> {

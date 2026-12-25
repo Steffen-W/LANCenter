@@ -1,6 +1,6 @@
 //! Gruppensuche im lokalen Netzwerk über mDNS.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use data_encoding::BASE32_NOPAD;
 use iroh::{
@@ -82,24 +82,24 @@ pub(crate) fn announce(
 
 /// Laufende LAN-Suche.
 pub struct LanBrowser {
-    groups: watch::Receiver<Vec<LanGroup>>,
+    groups: watch::Receiver<Arc<[LanGroup]>>,
     _cancel_on_drop: DropGuard,
 }
 
 impl LanBrowser {
-    pub fn groups(&self) -> Vec<LanGroup> {
+    pub fn groups(&self) -> Arc<[LanGroup]> {
         self.groups.borrow().clone()
     }
 }
 
-pub(crate) fn channel(cancel: CancellationToken) -> (LanBrowser, watch::Sender<Vec<LanGroup>>) {
-    let (publisher, groups) = watch::channel(Vec::new());
+pub(crate) fn channel(cancel: CancellationToken) -> (LanBrowser, watch::Sender<Arc<[LanGroup]>>) {
+    let (publisher, groups) = watch::channel(Arc::default());
     (LanBrowser { groups, _cancel_on_drop: cancel.drop_guard() }, publisher)
 }
 
 pub(crate) async fn browse(
     own: Version,
-    groups: watch::Sender<Vec<LanGroup>>,
+    groups: watch::Sender<Arc<[LanGroup]>>,
     cancel: CancellationToken,
 ) {
     // Die Suche braucht nur irgendeine Kennung und gibt selbst nichts bekannt.
@@ -133,7 +133,7 @@ pub(crate) async fn browse(
             Some(_) => {}
             None => return,
         }
-        groups.send_replace(combine(found.values(), own));
+        groups.send_replace(combine(found.values(), own).into());
     }
 }
 

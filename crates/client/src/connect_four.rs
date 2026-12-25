@@ -51,6 +51,7 @@ impl ConnectFourScreen {
         if game.last() != self.last {
             self.last = game.last();
             self.since = get_time();
+            ui.animate();
         }
         let mine = info.side(view.me);
         let ready = info.is_full();

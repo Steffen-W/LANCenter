@@ -1,3 +1,5 @@
+//! Netzwerkzugang dieses Geräts: Port, Relays und Verbindungsaufbau.
+
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
@@ -107,13 +109,15 @@ pub(crate) async fn connect(
     };
     let attempts = async {
         for number in 1..=ATTEMPTS {
+            if number > 1 {
+                tokio::time::sleep(PAUSE).await;
+            }
             match attempt().await {
                 Ok(connection) => return Some(connection),
                 Err(error) => {
                     tracing::info!(%error, number, "Verbindungsaufbau fehlgeschlagen");
                 }
             }
-            tokio::time::sleep(PAUSE).await;
         }
         None
     };

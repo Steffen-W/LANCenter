@@ -3,6 +3,8 @@
 //! Die Oberfläche wird in jedem Bild neu aufgebaut. Dabei meldet sich jedes
 //! benutzbare Element an; Tasten wirken auf die Elemente des vorigen Bildes.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use macroquad::math::Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,10 +43,10 @@ pub(crate) struct State {
     pub activated: bool,
 }
 
-/// Beschriftung und laufende Nummer unter gleich beschrifteten Elementen.
-type Id = (String, usize);
+/// Hash der Beschriftung und laufende Nummer unter gleich beschrifteten Elementen.
+type Id = (u64, usize);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Widget {
     id: Id,
     area: Rect,
@@ -65,7 +67,8 @@ pub(crate) struct Focus {
 impl Focus {
     /// Beginnt ein neues Bild.
     pub(crate) fn begin(&mut self, keys: Keys) {
-        let widgets = std::mem::take(&mut self.widgets);
+        let capacity = self.widgets.len();
+        let widgets = std::mem::replace(&mut self.widgets, Vec::with_capacity(capacity));
         self.activate = false;
         if keys.mouse {
             self.keyboard = false;
@@ -73,9 +76,9 @@ impl Focus {
         if let Some(current) = &self.current {
             // Verschwindet das Element, übernimmt das nächstgelegene.
             let same = widgets.iter().find(|widget| widget.id == current.id);
-            self.current = same.or_else(|| nearest(&widgets, current.area)).cloned();
+            self.current = same.or_else(|| nearest(&widgets, current.area)).copied();
         }
-        let Some(focused) = self.current.as_ref().or(widgets.first()).cloned() else { return };
+        let Some(focused) = self.current.or(widgets.first().copied()) else { return };
 
         let keeps_arrows = focused.kind == Kind::Canvas;
         let step = match keys.step {
@@ -92,7 +95,7 @@ impl Focus {
         let was_visible = self.keyboard || focused.kind == Kind::Field;
         self.keyboard = true;
         self.current = match step {
-            Some(step) if was_visible || keeps_arrows => target(&widgets, &focused, step).cloned(),
+            Some(step) if was_visible || keeps_arrows => target(&widgets, &focused, step).copied(),
             _ => None,
         }
         .or(Some(focused));
@@ -110,9 +113,12 @@ impl Focus {
 
     /// Meldet ein benutzbares Element an.
     pub(crate) fn add(&mut self, label: &str, area: Rect, kind: Kind) -> State {
+        let mut hasher = DefaultHasher::new();
+        label.hash(&mut hasher);
+        let label = hasher.finish();
         let number = self.widgets.iter().filter(|widget| widget.id.0 == label).count();
-        let widget = Widget { id: (label.into(), number), area, kind };
-        let focused = match &self.current {
+        let widget = Widget { id: (label, number), area, kind };
+        let focused = match self.current {
             Some(current) => current.id == widget.id,
             None => self.widgets.is_empty(),
         };
@@ -122,7 +128,7 @@ impl Focus {
 
     /// Das zuletzt angemeldete Element wurde angeklickt.
     pub(crate) fn select_last(&mut self) {
-        self.current = self.widgets.last().cloned();
+        self.current = self.widgets.last().copied();
     }
 
     pub(crate) fn is_visible(&self) -> bool {

@@ -1,3 +1,5 @@
+//! Versionsnummern und wann eine die andere ersetzen darf.
+
 use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};

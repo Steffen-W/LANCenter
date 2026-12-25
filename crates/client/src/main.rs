@@ -1,3 +1,5 @@
+//! `LANCenter` mit Fenster. Hier beginnt und endet das Programm.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{path::PathBuf, time::Duration};
@@ -28,14 +30,14 @@ fn main() {
         println!("{}", Version::current());
         return;
     }
+    // Vor allem anderen, denn unter Windows bliebe ein Absturz sonst unerklärt.
+    let folder = settings::folder();
+    crash::catch(folder.as_deref().map(log::folder));
+    let folder = folder.expect("Kein Benutzerordner vorhanden");
     let mut handover = Restart::received();
     // Nach einem Update beendet sich die alte Version womöglich gerade noch.
     let patience = Duration::from_secs(if handover.updated { 10 } else { 0 });
-    let folder = settings::folder().expect("Kein Benutzerordner vorhanden");
     let profile = Profile::open(&folder, patience);
-    if std::env::args().nth(1).as_deref() == Some("--resume") {
-        handover.resume(&profile);
-    }
     // Vor dem Fenster, denn gerade daran scheitert es auf manchen Rechnern.
     let logs = log::folder(&folder);
     log::start(&logs, if profile.is_first() { "lancenter" } else { "lancenter-2" });
@@ -47,6 +49,12 @@ fn main() {
         "Programm gestartet"
     );
     tracing::info!(ordner = %logs.display(), "Protokoll");
+    if let Some(problem) = profile.problem() {
+        tracing::warn!("{problem}");
+    }
+    if std::env::args().nth(1).as_deref() == Some("--resume") {
+        handover.resume(&profile);
+    }
     let mut config = Conf {
         window_title: "LANCenter".into(),
         window_width: 1280,
@@ -76,6 +84,7 @@ async fn run(handover: Handover, folder: PathBuf, profile: Profile) {
     while !is_quit_requested() && !app.wants_restart() {
         ui.begin_frame();
         app.frame(&net, &ui);
+        ui.end_frame();
         next_frame().await;
     }
     tracing::info!("Programm wird beendet");
