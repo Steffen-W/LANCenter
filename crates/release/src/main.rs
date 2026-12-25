@@ -18,6 +18,7 @@ Aufruf:
                                                   öffentlichen Schlüssel nach DATEI schreiben
   lancenter-release pack ZIEL PLATTFORM=PROGRAMM…  signiertes Update-Paket erstellen
   lancenter-release verify PAKET                  Signatur und Inhalt anzeigen
+  lancenter-release version                       Version dieses Quelltexts anzeigen
 
 PLATTFORM ist zum Beispiel linux-x86_64, windows-x86_64 oder macos-aarch64.";
 
@@ -32,6 +33,10 @@ fn main() -> ExitCode {
             pack(Path::new(target), programs)
         }
         ["verify", bundle] => verify(Path::new(bundle)),
+        ["version"] => {
+            println!("{}", Version::current());
+            Ok(())
+        }
         _ => Err(USAGE.into()),
     };
     match result {

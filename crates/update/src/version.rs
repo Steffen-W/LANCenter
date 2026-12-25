@@ -14,9 +14,10 @@ pub struct Version {
 }
 
 impl Version {
-    /// Version dieses Programms, aus dem `Cargo.toml` des Projekts.
+    /// Version dieses Programms: die ersten beiden Stellen aus dem `Cargo.toml` des
+    /// Projekts, dahinter die Anzahl der Commits.
     pub fn current() -> Self {
-        env!("CARGO_PKG_VERSION").parse().expect("Projektversion hat die Form 1.2.3")
+        env!("LANCENTER_VERSION").parse().expect("Projektversion hat die Form 1.2.3")
     }
 }
 

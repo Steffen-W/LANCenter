@@ -71,10 +71,19 @@ In den fertigen Archiven ist es enthalten.
 
 ### Neue Version veröffentlichen
 
-1. `version` in `Cargo.toml` erhöhen, danach `cargo check` (aktualisiert `Cargo.lock`).
+1. Änderungen committen.
 2. `scripts/release.sh` ausführen.
 3. Selbst mit einem Archiv aus `dist/` in die Gruppe gehen. Alle anderen bekommen das
    Update dort angeboten.
+
+Die Version entsteht von selbst: `0.2` steht in `Cargo.toml`, die letzte Stelle ist die
+Anzahl der Commits. Jeder Commit ist damit eine eigene, neuere Version, und nur gleiche
+Versionen spielen zusammen. Anzeige und Protokoll nennen zusätzlich den Commit, etwa
+`0.2.7 (1a2b3c4)`; „geändert“ dahinter heißt, dass noch etwas nicht committet war.
+
+Das Skript markiert jedes Release mit einem Git-Tag. Es bricht ab, wenn Änderungen nicht
+committet sind oder der Stand nicht auf dem vorigen Release aufbaut. Am einfachsten
+entstehen Releases deshalb immer auf demselben Branch.
 
 Der Signaturschlüssel liegt außerhalb des Projekts, unter Linux in
 `~/.config/lancenter-release/signing.key`. **Unbedingt sichern:** Ohne ihn nimmt keine

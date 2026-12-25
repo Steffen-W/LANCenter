@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "lancenter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "directories",
@@ -1707,14 +1707,14 @@ dependencies = [
 
 [[package]]
 name = "lancenter-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "lancenter-games"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "serde",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "lancenter-headless"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lancenter-core",
  "lancenter-games",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "lancenter-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "lancenter-release"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "data-encoding",
  "directories",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "lancenter-update"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",

@@ -13,6 +13,7 @@ use crate::{
     arena::Arena,
     connect_four::ConnectFourScreen,
     ui::{Align, FIELD, GOOD, MUTED, PANEL, TEXT, Ui, WARNING, presence_text, shortcut},
+    version_label,
 };
 
 const NOTICE_SECONDS: f64 = 8.0;
@@ -194,7 +195,7 @@ impl GroupScreen {
         self.games(ui, view, top);
 
         self.notice(ui, view);
-        let version = format!("Version {}", self.own);
+        let version = format!("Version {}", version_label());
         ui.text(&version, 1240.0, 700.0, 14.0, MUTED, Align::Right);
         let asked = self.leave_asked.is_some_and(|since| get_time() - since < CONFIRM_SECONDS);
         let label = if asked { "Wirklich verlassen?" } else { "Gruppe verlassen" };

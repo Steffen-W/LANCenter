@@ -13,6 +13,7 @@ use crate::{
     restart::{Handover, Restart},
     settings::Settings,
     ui::{Align, MUTED, PANEL, TEXT, Ui, WARNING, shortcut},
+    version_label,
 };
 
 /// So viele LAN-Gruppen passen in die Liste.
@@ -195,7 +196,7 @@ impl Menu {
             ui.text(problem, 640.0, 682.0, 20.0, WARNING, Align::Center);
             ui.text(advice, 640.0, 706.0, 16.0, TEXT, Align::Center);
         }
-        let version = format!("Version {}", release.version);
+        let version = format!("Version {}", version_label());
         ui.text(&version, 1210.0, 700.0, 14.0, MUTED, Align::Right);
 
         let own = self.own(ui, settings, clipboard);

@@ -36,6 +36,11 @@ fn main() {
     macroquad::Window::from_config(config, run());
 }
 
+/// Version samt Commit, damit sich jeder Stand eindeutig zuordnen lässt.
+pub(crate) fn version_label() -> String {
+    format!("{} ({})", Version::current(), env!("LANCENTER_COMMIT"))
+}
+
 async fn run() {
     let handover = Restart::received();
     // Nach einem Update beendet sich die alte Version womöglich gerade noch.
@@ -44,7 +49,7 @@ async fn run() {
     let profile = Profile::open(&folder, patience);
     log::start(&log::folder(&folder), if profile.is_first() { "lancenter" } else { "lancenter-2" });
     tracing::info!(
-        version = %Version::current(),
+        version = %version_label(),
         platform = platform(),
         updated = handover.updated,
         id = %profile.identity().id().fmt_short(),
