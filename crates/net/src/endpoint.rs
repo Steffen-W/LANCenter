@@ -10,7 +10,7 @@ use iroh::{
 };
 use lancenter_update::Version;
 
-use crate::{protocol::game_alpn, update::UPDATE_ALPN};
+use crate::{protocol::game_alpn, recipient::recipient_alpn, update::UPDATE_ALPN};
 
 /// Bevorzugter UDP-Port. Er ist fest, damit sich bei Bedarf eine Portfreigabe im
 /// Router einrichten lässt.
@@ -100,8 +100,9 @@ pub(crate) async fn connect(
 
     let (first, others) = alpns.split_first()?;
     let attempt = async || -> Result<Connection, ConnectError> {
-        let options = ConnectOptions::new()
-            .with_additional_alpns(others.iter().map(|alpn| alpn.to_vec()).collect());
+        let options = ConnectOptions::new().with_additional_alpns(
+            others.iter().map(|alpn| alpn.to_vec()).chain([recipient_alpn(addr.id)]).collect(),
+        );
         Ok(endpoint.connect_with_opts(addr.clone(), first, options).await?.await?)
     };
     let attempts = async {

@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use arboard::Clipboard;
-use lancenter_net::{Entry, GroupConfig, Invite, LanBrowser, LanGroup, Net, Profile, SavedGroup};
+use lancenter_net::{
+    Entry, GroupConfig, Invite, InviteError, LanBrowser, LanGroup, Net, Profile, SavedGroup,
+};
 use lancenter_update::{Release, StagedUpdate};
 use macroquad::prelude::*;
 
@@ -124,9 +126,12 @@ impl App {
                 }
             }
         };
-        if !matches!(&self.screen, Screen::Group(group) if group.is_playing())
-            && ui.link(290.0, 687.0, "Protokolle öffnen")
-        {
+        let logs_at = match &self.screen {
+            Screen::Group(group) if group.is_playing() => None,
+            Screen::Group(_) => Some(290.0),
+            _ => Some(70.0),
+        };
+        if logs_at.is_some_and(|x| ui.link(x, 687.0, "Protokolle öffnen")) {
             log::show_folder(&self.logs);
         }
         match following {
@@ -181,7 +186,9 @@ impl Menu {
         let subtitle = "Zusammen spielen – im LAN und übers Internet";
         ui.text(subtitle, 640.0, 126.0, 18.0, MUTED, Align::Center);
         if let Some(notice) = &self.notice {
-            ui.text(notice, 640.0, 690.0, 20.0, WARNING, Align::Center);
+            let (problem, advice) = notice.split_once('\n').unwrap_or((notice, ""));
+            ui.text(problem, 640.0, 682.0, 20.0, WARNING, Align::Center);
+            ui.text(advice, 640.0, 706.0, 16.0, TEXT, Align::Center);
         }
         let version = format!("Version {}", release.version);
         ui.text(&version, 1210.0, 700.0, 14.0, MUTED, Align::Right);
@@ -224,17 +231,19 @@ impl Menu {
         if ui.button(Rect::new(LEFT, y, 490.0, 52.0), "Neue Gruppe erstellen", true) {
             entry = Some(Entry::Create);
         }
+        let hint = "Dort kopierst du die Einladung und schickst sie den anderen";
+        ui.text(hint, LEFT, y + 72.0, 14.0, MUTED, Align::Left);
         let paste = (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::LeftSuper))
             && is_key_pressed(KeyCode::V);
-        let join = Rect::new(LEFT, y + 64.0, 490.0, 52.0);
+        let join = Rect::new(LEFT, y + 90.0, 490.0, 52.0);
         if ui.button(join, "Mit kopiertem Code beitreten", true) || paste {
             match invite_from(clipboard) {
                 Ok(invite) => entry = Some(Entry::Join(invite)),
                 Err(message) => self.notice = Some(message),
             }
         }
-        let hint = "Einladung in Discord kopieren, dann hier klicken";
-        ui.text(hint, LEFT, y + 136.0, 14.0, MUTED, Align::Left);
+        let hint = "Zuerst die Einladung kopieren, die dir jemand geschickt hat";
+        ui.text(hint, LEFT, y + 162.0, 14.0, MUTED, Align::Left);
 
         ui.checkbox(LEFT, 548.0, "Im LAN anzeigen", &mut settings.visible_in_lan);
         ui.text("Dort kann dann jeder beitreten", 134.0, 584.0, 14.0, MUTED, Align::Left);
@@ -295,5 +304,14 @@ fn invite_from(clipboard: &mut Option<Clipboard>) -> Result<Invite, String> {
         .ok_or("Die Zwischenablage ist nicht verfügbar")?
         .get_text()
         .map_err(|_| "In der Zwischenablage ist kein Text")?;
-    Invite::find_in(&text).map_err(|error| error.to_string())
+    Invite::find_in(&text).map_err(|error| {
+        let advice = match error {
+            InviteError::NotFound => {
+                "Kopiere die Einladung, die dir jemand geschickt hat, oder erstelle selbst eine Gruppe"
+            }
+            InviteError::Damaged => "Kopiere die Nachricht mit der Einladung noch einmal vollständig",
+            InviteError::UnknownFormat => "Lass dir die neue Version von dieser Person schicken",
+        };
+        format!("{error}\n{advice}")
+    })
 }

@@ -122,6 +122,24 @@ fn secret_of_another_group_is_rejected() {
 }
 
 #[test]
+fn another_device_at_a_known_address_does_not_get_in_the_way() {
+    // Heimnetze vergeben oft dieselben privaten Adressen. Dann antwortet unter
+    // einer davon womöglich ein fremdes LANCenter, und zwar als Erstes.
+    let [a, stranger] = ["A", "Fremder"].map(Device::new);
+    let (group, other) = (a.create(), stranger.create());
+    let invite = Invite::find_in(&code(&group)).unwrap();
+    let mixed = invite.with_addresses_of(&Invite::find_in(&code(&other)).unwrap());
+    for _ in 0..10 {
+        let b = Device::new("B");
+        let joined = b.enter(Entry::Join(mixed.clone()));
+        wait_online(&joined, &["A"]);
+        joined.leave();
+        b.net.shutdown();
+    }
+    assert_eq!(other.view().members.len(), 1);
+}
+
+#[test]
 fn full_group_rejects_newcomers_until_someone_leaves() {
     let first = Device::new("A");
     let group = first.create();

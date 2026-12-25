@@ -20,6 +20,7 @@ use crate::{
         CloseCode, HANDSHAKE_TIMEOUT, Hello, RejectReason, Reply, game_alpn, read_frame,
         write_frame,
     },
+    recipient::is_for_someone_else,
     update::{self, UPDATE_ALPN, UpdateService},
 };
 
@@ -87,6 +88,10 @@ pub(crate) struct Reception {
 pub(crate) async fn receive(endpoint: Endpoint, reception: Arc<Reception>, tasks: TaskTracker) {
     let pending = Arc::new(Semaphore::new(MAX_PENDING));
     while let Some(incoming) = endpoint.accept().await {
+        if is_for_someone_else(&incoming, endpoint.id()) {
+            incoming.ignore();
+            continue;
+        }
         // Unter Last müssen neue Absender erst beweisen, dass ihre IP-Adresse echt
         // ist (RFC 9000, Abschnitt 8.1.2). Immer verlangt würde das Beitritte
         // verhindern, wenn jemand über wechselnde Adressen sendet. Bei Relays

@@ -75,6 +75,15 @@ impl Invite {
         Self { secret: other.secret, ..host.clone() }
     }
 
+    /// Dieselbe Einladung, ergänzt um die Adressen eines anderen Geräts. So sieht es
+    /// aus, wenn zwei private Netzwerke dieselben Adressen vergeben.
+    #[doc(hidden)]
+    pub fn with_addresses_of(&self, other: &Self) -> Self {
+        let mut both = self.clone();
+        both.host.addrs.extend(other.host.addrs.iter().cloned());
+        both
+    }
+
     /// Ob beide Einladungen in dieselbe Gruppe führen.
     pub fn same_group(&self, other: &Self) -> bool {
         self.secret == other.secret

@@ -19,6 +19,7 @@ mod link;
 mod matches;
 mod profile;
 mod protocol;
+mod recipient;
 mod update;
 
 use std::{io, sync::Arc, time::Duration};
