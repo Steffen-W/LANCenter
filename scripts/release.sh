@@ -52,7 +52,9 @@ export CARGO_BUILD_JOBS=$(( ($(nproc) + 1) / 2 ))
 # Feste, alte glibc: läuft dadurch auch auf Linux-Systemen ab etwa 2014.
 cargo zigbuild --release --locked --package lancenter --target x86_64-unknown-linux-gnu.2.17 &
 linux_build=$!
-cargo build --release --locked --package lancenter --target x86_64-pc-windows-gnu \
+# Auch hier mit Zig: Programme aus dem mingw-Linker von Ubuntu stürzen unter Windows ab,
+# siehe check-windows-exe.py.
+cargo zigbuild --release --locked --package lancenter --target x86_64-pc-windows-gnu \
     --target-dir target/windows &
 windows_build=$!
 wait "$linux_build"
@@ -62,6 +64,7 @@ require_clean
 
 linux=target/x86_64-unknown-linux-gnu/release/lancenter
 windows=target/windows/x86_64-pc-windows-gnu/release/lancenter.exe
+python scripts/check-windows-exe.py "$windows"
 
 mkdir -p dist
 target/release/lancenter-release pack dist/lancenter.update \
