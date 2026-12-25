@@ -162,11 +162,19 @@ pub(crate) enum Request {
 }
 
 /// Unzuverlässige Nachrichten der Arena. Die Spielnummer sortiert Nachzügler aus.
+///
+/// Jede reist in einem einzelnen Datagramm und muss deshalb klein bleiben, siehe
+/// [`MAX_PACKET`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum Packet {
     Input { id: MatchId, input: InputPacket },
     Snapshot { id: MatchId, snapshot: Snapshot },
 }
+
+/// So groß darf ein [`Packet`] höchstens werden. QUIC befördert auf jedem Weg Pakete
+/// von 1200 Bytes; davon gehen der eigene Kopf und die Verschlüsselung ab.
+#[cfg(test)]
+const MAX_PACKET: usize = 1000;
 
 /// Größte zuverlässige Nachricht. Selbst die längste Kontaktliste passt hinein, sonst
 /// könnte ein Mitglied mit absichtlich langen Adressen die Listen der anderen verhindern.
@@ -218,7 +226,13 @@ pub(crate) async fn read_frame<T: DeserializeOwned>(stream: &mut RecvStream) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use iroh::{EndpointAddr, SecretKey};
+    use lancenter_arena::{
+        Bomb, Extra, ExtraKind, Input, MAX_BOMBS, MAX_EXTRAS, MAX_INPUTS_PER_PACKET, MAX_PLAYERS,
+        Phase, PlayerId, PlayerState, Position, State, Tile,
+    };
 
     use super::*;
     use crate::{
@@ -263,5 +277,50 @@ mod tests {
         let bytes = postcard::to_stdvec(&"böse\n\u{202e}Name").unwrap();
         let name: PlayerName = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(name.as_str(), "böseName");
+    }
+
+    #[test]
+    fn even_the_fullest_arena_fits_into_a_datagram() {
+        // Jeder Wert so, dass er die meisten Bytes braucht.
+        let player = |id| PlayerState {
+            id: PlayerId(id),
+            position: Position { x: f32::MAX, y: f32::MAX },
+            alive: true,
+            bombs: u8::MAX,
+            range: u8::MAX,
+            speed_extras: u8::MAX,
+            score: u16::MAX,
+        };
+        let bomb = |tile| Bomb { tile, fuse: u8::MAX, range: u8::MAX, owner: PlayerId(u8::MAX) };
+        let state = State {
+            round: u16::MAX,
+            phase: Phase::Over { winner: Some(PlayerId(u8::MAX)), ticks_left: u16::MAX },
+            players: (0..MAX_PLAYERS as u8).map(player).collect(),
+            blocks: Tile::all().collect(),
+            flames: Tile::all().collect(),
+            bombs: Tile::all().take(MAX_PLAYERS * usize::from(MAX_BOMBS)).map(bomb).collect(),
+            extras: Tile::all()
+                .take(MAX_EXTRAS)
+                .map(|tile| Extra { tile, kind: ExtraKind::Speed })
+                .collect(),
+        };
+        let snapshot =
+            Snapshot { tick: u32::MAX, acknowledged_input: u32::MAX, state: Arc::new(state) };
+        let id: MatchId = postcard::from_bytes(&[0xff, 0xff, 0xff, 0xff, 0x0f]).unwrap();
+        let fullest = postcard::to_stdvec(&Packet::Snapshot { id, snapshot }).unwrap();
+        assert!(fullest.len() > MAX_PACKET / 3 && fullest.len() <= MAX_PACKET, "{}", fullest.len());
+
+        let inputs = vec![Input::towards(-1.0, -1.0).with_bomb(true); MAX_INPUTS_PER_PACKET];
+        let input = InputPacket { newest: u32::MAX, inputs };
+        let fullest = postcard::to_stdvec(&Packet::Input { id, input }).unwrap();
+        assert!(fullest.len() <= MAX_PACKET / 10, "{}", fullest.len());
+    }
+
+    #[test]
+    fn tiles_outside_the_field_do_not_arrive() {
+        let inside = postcard::to_stdvec(&Tile::all().last()).unwrap();
+        assert!(postcard::from_bytes::<Option<Tile>>(&inside).unwrap().is_some());
+        let outside = [inside[0], inside[1] + 1];
+        assert!(postcard::from_bytes::<Option<Tile>>(&outside).is_err());
     }
 }

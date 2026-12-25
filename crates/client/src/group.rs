@@ -393,9 +393,10 @@ fn describe(kind: GameKind) -> (&'static str, &'static str) {
         GameKind::Board(BoardKind::ConnectFour) => {
             ("Vier gewinnt", "2 Spieler, alle anderen können zusehen")
         }
-        GameKind::Arena => {
-            ("Arena", "Bis zu 8 Spieler in Echtzeit. WASD, Pfeiltasten oder Maustaste halten")
-        }
+        GameKind::Arena => (
+            "Bombenarena",
+            "Bis zu 8 Spieler. WASD, Pfeiltasten oder Maus: laufen, Leertaste: Bombe",
+        ),
     }
 }
 

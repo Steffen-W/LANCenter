@@ -15,6 +15,10 @@ pub(crate) enum Kind {
     Field,
     /// Spielfläche. Pfeiltasten gehören dem Spiel, hinaus geht es mit Tab.
     Canvas,
+    /// Spielfläche eines Echtzeitspiels. Ihm gehört zusätzlich die Leertaste, auch
+    /// wenn der Fokus auf einer Schaltfläche daneben steht: Wer mitten im Spiel eine
+    /// Bombe legt, soll damit nichts anderes auslösen.
+    Arcade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,14 +84,16 @@ impl Focus {
         }
         let Some(focused) = self.current.or(widgets.first().copied()) else { return };
 
-        let keeps_arrows = focused.kind == Kind::Canvas;
+        let keeps_arrows = matches!(focused.kind, Kind::Canvas | Kind::Arcade);
         let step = match keys.step {
             Some(Step::Next | Step::Previous) => keys.step,
             Some(_) if !keeps_arrows => keys.step,
             None if keys.enter && focused.kind == Kind::Field => Some(Step::Next),
             _ => None,
         };
-        let pressed = keys.enter || (keys.space && focused.kind != Kind::Field);
+        let space_is_taken =
+            focused.kind == Kind::Field || widgets.iter().any(|widget| widget.kind == Kind::Arcade);
+        let pressed = keys.enter || (keys.space && !space_is_taken);
         if keys.step.is_none() && !pressed {
             return;
         }
@@ -268,5 +274,20 @@ mod tests {
         press(Keys::default(), &[board, back]);
         assert_eq!(press(Keys::default(), &[board, back]).0, Some("Brett"));
         assert_eq!(press(step(Step::Next), &[board, back]).0, Some("Zurück"));
+    }
+
+    #[test]
+    fn real_time_games_keep_the_space_bar() {
+        let mut focus = Focus::default();
+        let field = ("Arena", Rect::new(0.0, 0.0, 300.0, 100.0), Kind::Arcade);
+        let back = ("Zurück", Rect::new(400.0, 110.0, 100.0, 20.0), Kind::Button);
+        let space = Keys { space: true, ..Keys::default() };
+        let mut press = |keys| frame(&mut focus, keys, "spiel", &[field, back]);
+        press(Keys::default());
+        assert_eq!(press(step(Step::Next)).0, Some("Zurück"));
+        assert_eq!(press(space), (Some("Zurück"), None), "die Leertaste legt nur Bomben");
+        assert_eq!(press(enter()), (Some("Zurück"), Some("Zurück")));
+        assert_eq!(press(step(Step::Up)).0, Some("Arena"));
+        assert_eq!(press(step(Step::Down)).0, Some("Arena"), "Pfeiltasten steuern die Figur");
     }
 }

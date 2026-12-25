@@ -178,6 +178,12 @@ impl Ui {
         self.focus.borrow_mut().add(label, area, Kind::Canvas)
     }
 
+    /// Meldet die Spielfläche eines Echtzeitspiels an. Sie bekommt die Pfeiltasten und
+    /// behält die Leertaste für sich, egal wo der Fokus steht.
+    pub(crate) fn arcade(&self, label: &str, area: Rect) {
+        self.focus.borrow_mut().add(label, area, Kind::Arcade);
+    }
+
     /// Meldet ein Element an. Liefert, ob es hervorgehoben ist und ob es
     /// angeklickt oder mit der Tastatur ausgelöst wurde.
     fn interact(&self, label: &str, area: Rect) -> (bool, bool) {

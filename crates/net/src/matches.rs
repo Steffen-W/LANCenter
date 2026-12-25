@@ -130,7 +130,7 @@ impl Hosted {
     pub(crate) fn new(kind: GameKind, starter: MemberId, name: PlayerName) -> Self {
         let (stage, arena) = match kind {
             GameKind::Board(kind) => (Stage::Board(Board::new(kind, Side::One)), None),
-            GameKind::Arena => (Stage::Arena, Some(Arena::default())),
+            GameKind::Arena => (Stage::Arena, Some(Arena::new())),
         };
         let info = MatchInfo { id: MatchId(rand::random()), players: Vec::new(), stage };
         let mut hosted = Self { info, arena };
@@ -229,7 +229,6 @@ impl Hosted {
 }
 
 /// Verbindliche Simulation der Arena.
-#[derive(Default)]
 struct Arena {
     world: World,
     queues: BTreeMap<PlayerId, InputQueue>,
@@ -237,6 +236,10 @@ struct Arena {
 }
 
 impl Arena {
+    fn new() -> Self {
+        Self { world: World::new(rand::random()), queues: BTreeMap::new(), tick: 0 }
+    }
+
     fn join(&mut self) -> Option<PlayerId> {
         let id = self.world.spawn()?;
         self.queues.insert(id, InputQueue::default());
@@ -261,16 +264,17 @@ impl Arena {
                 self.world.apply(id, input);
             }
         }
+        self.world.advance();
         if !self.tick.is_multiple_of(TICKS_PER_SNAPSHOT) {
             return Vec::new();
         }
-        // Alle bekommen dieselbe Liste, nur die Bestätigung unterscheidet sich.
-        let players: Arc<[_]> = self.world.players().collect();
+        // Alle bekommen denselben Zustand, nur die Bestätigung unterscheidet sich.
+        let state = Arc::new(self.world.state());
         self.queues
             .iter()
             .map(|(&id, queue)| {
                 let acknowledged_input = queue.last_applied();
-                (id, Snapshot { tick: self.tick, acknowledged_input, players: players.clone() })
+                (id, Snapshot { tick: self.tick, acknowledged_input, state: state.clone() })
             })
             .collect()
     }
@@ -279,7 +283,7 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use lancenter_arena::Input;
+    use lancenter_arena::{FUSE_TICKS, Input, Phase};
     use lancenter_games::{Move, Status};
 
     use super::*;
@@ -358,10 +362,11 @@ mod tests {
         assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Changed);
         let position = |hosted: &mut Hosted| {
             let states = std::iter::repeat_with(|| hosted.tick()).find(|s| !s.is_empty()).unwrap();
-            states[0].1.players.iter().find(|p| p.id == PlayerId(1)).map(|p| p.position)
+            states[0].1.state.player(PlayerId(1)).map(|player| player.position)
         };
         let before = position(&mut hosted).unwrap();
-        let packet = InputPacket { newest: 1, inputs: vec![Input::new(false, false, false, true)] };
+        // Platz 1 startet in der Ecke unten rechts.
+        let packet = InputPacket { newest: 1, inputs: vec![Input::new(false, false, true, false)] };
         hosted.input(b, MatchId(hosted.info.id.0.wrapping_add(1)), &packet);
         assert_eq!(position(&mut hosted), Some(before));
         let id = hosted.info.id;
@@ -371,6 +376,34 @@ mod tests {
         assert_eq!(hosted.lost(b), Outcome::Changed);
         assert_eq!(position(&mut hosted), None);
         assert_eq!(hosted.info.players.len(), 1);
+    }
+
+    #[test]
+    fn arena_runs_rounds_and_tells_everyone_the_same() {
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
+        let alone = hosted.tick();
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].1.state.phase, Phase::Free);
+        ask(&mut hosted, b, Request::Join);
+        let bomb = Input::default().with_bomb(true);
+        let id = hosted.info.id;
+        hosted.input(b, id, &InputPacket { newest: 1, inputs: vec![bomb] });
+        let states = hosted.tick();
+        assert_eq!(states.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a, b]);
+        assert!(Arc::ptr_eq(&states[0].1.state, &states[1].1.state));
+        assert_eq!((states[0].1.acknowledged_input, states[1].1.acknowledged_input), (0, 1));
+        let state = &states[0].1.state;
+        assert!(matches!(state.phase, Phase::Playing { .. }));
+        assert_eq!(state.bombs.iter().map(|bomb| bomb.owner).collect::<Vec<_>>(), [PlayerId(1)]);
+        // Wer auf seiner Bombe stehen bleibt, verliert die Runde.
+        let over = std::iter::repeat_with(|| hosted.tick())
+            .take(usize::from(FUSE_TICKS) + 1)
+            .find_map(|states| match states[0].1.state.phase {
+                Phase::Over { winner, .. } => Some(winner),
+                _ => None,
+            });
+        assert_eq!(over, Some(Some(PlayerId(0))));
     }
 
     #[test]

@@ -66,6 +66,8 @@ impl Link {
         }
     }
 
+    /// Schickt ein Datagramm. Dass jedes [`Packet`] hineinpasst, stellt ein Test in
+    /// `protocol.rs` sicher; ein zu großes entfiele hier mit einer Warnung.
     pub(crate) fn send_packet(&mut self, packet: &Packet) {
         let Ok(payload) = postcard::to_stdvec(packet) else { return };
         match self.connection.send_datagram(Bytes::from(payload)) {

@@ -1,23 +1,32 @@
-//! Darstellung und Steuerung der Arena.
+//! Die Bombenarena: Ablauf eines Bildes und Steuerung der eigenen Figur.
+//!
+//! - [`layout`]: Kamera und Umrechnung zwischen Kacheln und Welt
+//! - [`render`]: Feld, Figuren, Bomben, Flammen und Extras als Körper
+//! - [`effects`]: was aus dem Vergleich zweier Zustände folgt, etwa Explosionen
+//! - [`hud`]: Tafeln und Texte darüber
+//! - [`steer`]: der Weg der Figur, wenn die Maus sie führt
 
-use lancenter_arena::{
-    Input, Interpolator, PLAYER_SIZE, PlayerId, Position, Predictor, TICK_SECONDS, WORLD_HEIGHT,
-    WORLD_WIDTH,
-};
-use lancenter_net::{Group, GroupView, MatchId, MatchInfo, MatchKey, Presence};
+mod effects;
+mod hud;
+mod layout;
+mod render;
+mod steer;
+
+use lancenter_arena::{Input, Interpolator, PlayerId, Position, Predictor, TICK_SECONDS};
+use lancenter_net::{Group, GroupView, MatchId, MatchInfo, MatchKey};
 use macroquad::prelude::*;
 
-use crate::{
-    scene::palette::{self, PANEL, TEXT, WARNING},
-    ui::{Align, Ui, presence_text},
+use self::{
+    effects::Effects,
+    hud::Table,
+    render::{Scenery, Shot},
 };
+use crate::{scene::Stage, ui::Ui};
 
 /// Ohne neue Daten über diese Zeit wird die Verbindung als gestört angezeigt.
 const STALLED_AFTER: f64 = 1.5;
 /// Nach einem Ruckler werden höchstens so viele Schritte nachgeholt.
 const MAX_STEPS_PER_FRAME: u32 = 6;
-/// Ab diesem Abstand zum Mauszeiger läuft die Figur mit vollem Tempo.
-const BRAKING_DISTANCE: f32 = 40.0;
 
 pub(crate) struct Arena {
     id: MatchId,
@@ -27,6 +36,13 @@ pub(crate) struct Arena {
     /// Angefangener Anteil des nächsten Schritts, wie zuletzt dargestellt.
     alpha: f32,
     last_snapshot: f64,
+    /// Die Bombe wurde verlangt, steht aber noch in keiner Eingabe. So geht ein
+    /// Tastendruck zwischen zwei Schritten nicht verloren und zählt genau einmal.
+    bomb_wanted: bool,
+    /// Wohin die Maus die Figur schickt, solange ihre linke Taste gehalten wird.
+    goal: Option<Position>,
+    effects: Effects,
+    scenery: Scenery,
 }
 
 impl Arena {
@@ -38,6 +54,10 @@ impl Arena {
             accumulator: 0.0,
             alpha: 0.0,
             last_snapshot: get_time(),
+            bomb_wanted: false,
+            goal: None,
+            effects: Effects::default(),
+            scenery: Scenery::default(),
         }
     }
 
@@ -53,26 +73,65 @@ impl Arena {
         (key, info): (MatchKey, &MatchInfo),
     ) {
         ui.animate();
-        // Pfeiltasten steuern hier die Figur und nicht den Fokus.
-        ui.canvas("Arena", Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT));
         let me = info.seat(view.me).map(|seat| seat.id);
-        self.simulate(ui, group, me);
-        self.draw_world(ui, me, info);
-        draw_players(ui, view, key, info);
-        if get_time() - self.last_snapshot > STALLED_AFTER {
-            ui.text("Verbindung gestört …", 640.0, 700.0, 20.0, WARNING, Align::Center);
+        let mut stage = ui.stage();
+        stage.begin(&layout::VIEW);
+        // Pfeiltasten und Leertaste steuern hier die Figur und nicht den Fokus.
+        ui.arcade("Arena", layout::field_area(&stage));
+        self.read_controls(ui, &stage, me);
+        self.simulate(group, me);
+
+        let world = self.interpolator.state();
+        if let Some(world) = world {
+            let players = self.interpolator.players();
+            let own = self.predictor.position(self.alpha);
+            let seconds = get_frame_time();
+            let near = own.filter(|_| me.is_some()).map(layout::ground);
+            self.effects.observe(&mut stage, world, me, near, seconds);
+            let shot = Shot {
+                state: world,
+                players: &players,
+                me,
+                own,
+                effects: &self.effects,
+                seconds,
+                time: get_time(),
+            };
+            self.scenery.draw(&mut stage, &shot);
         }
+        stage.end();
+
+        let table = Table { view, key, info, state: world, me };
+        hud::labels(ui, &stage, &table, &self.scenery, &self.effects);
+        drop(stage);
+        hud::sidebar(ui, &table);
+        hud::banner(ui, &table);
+        hud::notice(ui, &table, get_time() - self.last_snapshot > STALLED_AFTER);
     }
 
-    fn simulate(&mut self, ui: &Ui, group: &mut Group, me: Option<PlayerId>) {
+    /// Merkt sich, was Tastatur und Maus in diesem Bild verlangen. Zuschauer steuern nichts.
+    fn read_controls(&mut self, ui: &Ui, stage: &Stage, me: Option<PlayerId>) {
+        if me.is_none() {
+            (self.bomb_wanted, self.goal) = (false, None);
+            return;
+        }
+        self.bomb_wanted |=
+            is_key_pressed(KeyCode::Space) || is_mouse_button_pressed(MouseButton::Right);
+        self.goal = is_mouse_button_down(MouseButton::Left)
+            .then(|| stage.pick_ground(ui.pointer()))
+            .flatten()
+            .map(layout::position);
+    }
+
+    fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>) {
         while let Some((id, snapshot)) = group.poll_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
             if id != self.id || !self.interpolator.push(&snapshot) {
                 continue;
             }
             self.last_snapshot = get_time();
-            if let Some(player) = snapshot.players.iter().find(|player| Some(player.id) == me) {
-                self.predictor.reconcile(player.position.clamped(), snapshot.acknowledged_input);
+            if let Some(me) = me {
+                self.predictor.reconcile(me, &snapshot);
             }
         }
 
@@ -81,8 +140,11 @@ impl Arena {
             (self.accumulator + elapsed).min(MAX_STEPS_PER_FRAME as f32 * TICK_SECONDS);
         while self.accumulator >= TICK_SECONDS {
             self.accumulator -= TICK_SECONDS;
-            let packet = self.predictor.advance(self.read_input(ui), self.alpha);
-            group.send_input(self.id, packet);
+            if me.is_some() {
+                // Nur die erste Eingabe nach dem Druck legt die Bombe.
+                let input = self.read_input().with_bomb(std::mem::take(&mut self.bomb_wanted));
+                group.send_input(self.id, self.predictor.advance(input, self.alpha));
+            }
             self.alpha = 0.0;
         }
         self.alpha = self.accumulator / TICK_SECONDS;
@@ -91,7 +153,7 @@ impl Arena {
 
     /// Tasten haben Vorrang. Sonst läuft die Figur zum Mauszeiger, solange die linke
     /// Maustaste gedrückt ist.
-    fn read_input(&self, ui: &Ui) -> Input {
+    fn read_input(&self) -> Input {
         let down = |a, b| is_key_down(a) || is_key_down(b);
         let keys = Input::new(
             down(KeyCode::W, KeyCode::Up),
@@ -99,57 +161,12 @@ impl Arena {
             down(KeyCode::A, KeyCode::Left),
             down(KeyCode::D, KeyCode::Right),
         );
-        if keys != Input::default() || !is_mouse_button_down(MouseButton::Left) {
+        if keys != Input::default() {
             return keys;
         }
-        let Some(position) = self.predictor.position(0.0) else { return keys };
-        let way = ui.pointer() - vec2(position.x, position.y);
-        // Kurz vor dem Ziel wird sie langsamer, statt darüber hinauszuschießen.
-        let input = way / BRAKING_DISTANCE;
-        Input::towards(input.x, input.y)
-    }
-
-    fn draw_world(&self, ui: &Ui, me: Option<PlayerId>, info: &MatchInfo) {
-        ui.panel(Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT), Color::new(0.10, 0.12, 0.16, 1.0));
-        let draw = |id: PlayerId, position: Position| {
-            let half = PLAYER_SIZE / 2.0;
-            let area = Rect::new(position.x - half, position.y - half, PLAYER_SIZE, PLAYER_SIZE);
-            ui.panel(area, color(id));
-            if Some(id) == me {
-                ui.outline(area, WHITE);
-            }
-            if let Some(seat) = info.players.iter().find(|seat| seat.id == id) {
-                ui.text(seat.name.as_str(), position.x, area.y - 8.0, 15.0, TEXT, Align::Center);
-            }
-        };
-        for player in self.interpolator.players().iter().filter(|player| Some(player.id) != me) {
-            draw(player.id, player.position);
-        }
-        if let Some(me) = me
-            && let Some(position) = self.predictor.position(self.alpha)
-        {
-            draw(me, position);
+        match (self.goal, self.predictor.position(0.0), self.interpolator.state()) {
+            (Some(goal), Some(position), Some(state)) => steer::towards(state, position, goal),
+            _ => keys,
         }
     }
-}
-
-fn draw_players(ui: &Ui, view: &GroupView, key: MatchKey, info: &MatchInfo) {
-    let height = 16.0 + info.players.len() as f32 * 26.0;
-    ui.panel(Rect::new(12.0, 12.0, 420.0, height), Color { a: 0.85, ..PANEL });
-    for (row, seat) in info.players.iter().enumerate() {
-        let y = 38.0 + row as f32 * 26.0;
-        ui.panel(Rect::new(24.0, y - 13.0, 14.0, 14.0), color(seat.id));
-        ui.text(seat.name.as_str(), 48.0, y, 16.0, TEXT, Align::Left);
-        // Fürs Spielgefühl zählt nur der Weg zu dem, der das Spiel ausrichtet.
-        let presence = view.member(seat.member).map(|member| member.presence);
-        let relevant = key.starter == view.me || seat.member == key.starter;
-        if let Some(presence) = presence.filter(|&p| relevant || p == Presence::Me) {
-            let (status, color) = presence_text(presence);
-            ui.text(&status, 420.0, y, 15.0, color, Align::Right);
-        }
-    }
-}
-
-fn color(id: PlayerId) -> Color {
-    palette::seat(usize::from(id.0))
 }

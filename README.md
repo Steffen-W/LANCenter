@@ -6,7 +6,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Spiel | Spieler |
 |---|---|
 | Vier gewinnt | 2, alle anderen können zusehen |
-| Arena (Bewegen in Echtzeit, mit Tastatur oder Maus) | bis zu 8 |
+| Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, allein zum Üben |
 
 ## Spielen
 
@@ -38,7 +38,8 @@ dabeihaben will, erstellt eine neue Gruppe.
 | Strg+V im Startmenü | mit kopiertem Code beitreten |
 | Strg+C in der Gruppe | Einladung kopieren |
 | ← → und Eingabe, oder 1 bis 7 | Vier gewinnt: Stein einwerfen |
-| WASD oder Pfeiltasten | Arena: bewegen; oder linke Maustaste halten, dann läuft die Figur zum Zeiger |
+| WASD oder Pfeiltasten | Bombenarena: laufen; oder linke Maustaste halten, dann sucht sich die Figur den Weg zum Zeiger |
+| Leertaste oder rechte Maustaste | Bombenarena: Bombe legen |
 | Esc | zurück zur Gruppe; während eines Spiels zweimal drücken |
 
 Auf dem Mac gilt Cmd statt Strg.
@@ -143,7 +144,7 @@ cargo test --workspace
 | Crate | Aufgabe |
 |---|---|
 | `games` | Regeln der Brettspiele; ohne Netz und Grafik |
-| `arena` | Echtzeitlogik der Arena, Vorhersage und Glättung; ohne Netz und Grafik |
+| `arena` | Regeln und Echtzeitlogik der Bombenarena, Vorhersage und Glättung; ohne Netz und Grafik |
 | `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |

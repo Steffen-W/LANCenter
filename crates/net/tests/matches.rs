@@ -7,7 +7,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Device, code, wait_for, wait_match, wait_online};
-use lancenter_arena::{Input, InputPacket, PlayerId, Position};
+use lancenter_arena::{Input, InputPacket, PLAYER_SPEED, PlayerId, Position, TICK_RATE};
 use lancenter_games::{Board, BoardKind, Move, Side, Status};
 use lancenter_net::{GameKind, Group, MatchInfo, MatchKey, Stage};
 
@@ -163,7 +163,7 @@ fn position(group: &mut Group, key: MatchKey, id: PlayerId) -> (Position, u32) {
         let (_, state) = std::iter::from_fn(|| group.poll_snapshot())
             .filter(|(received, _)| *received == key.id)
             .last()?;
-        let player = state.players.iter().find(|player| player.id == id)?;
+        let player = state.state.player(id)?;
         Some((player.position, state.acknowledged_input))
     })
 }
@@ -181,14 +181,16 @@ fn arena_moves_everyone_and_continues_after_an_interruption() {
     };
     let me = id(&b);
     let (before, _) = position(&mut a, key, me);
-    let right = Input::new(false, false, false, true);
-    for newest in 1..=30 {
-        b.send_input(key.id, InputPacket { newest, inputs: vec![right; newest.min(12) as usize] });
+    // Platz 1 startet in der Ecke unten rechts; eine Kachel daneben ist immer frei.
+    let left = Input::new(false, false, true, false);
+    for newest in 1..=12 {
+        b.send_input(key.id, InputPacket { newest, inputs: vec![left; newest as usize] });
         std::thread::sleep(Duration::from_millis(16));
     }
-    wait_for("Bestätigung", || (position(&mut b, key, me).1 == 30).then_some(()));
+    wait_for("Bestätigung", || (position(&mut b, key, me).1 == 12).then_some(()));
     let (after, _) = position(&mut a, key, me);
-    assert!((after.x - before.x - 160.0).abs() < 1.0, "{before:?} -> {after:?}");
+    let walked = 12.0 * PLAYER_SPEED / TICK_RATE as f32;
+    assert!((before.x - after.x - walked).abs() < 0.01, "{before:?} -> {after:?}");
 
     b.interrupt();
     wait_match(&a, "Platz frei", |info| info.players.len() == 1);

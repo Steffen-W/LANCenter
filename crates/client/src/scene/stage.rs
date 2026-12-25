@@ -130,6 +130,10 @@ pub(crate) struct View {
     /// Abstand von `target` am Boden, ab dem alles in den Hintergrund ausläuft, und
     /// Abstand, ab dem nichts mehr zu sehen ist.
     pub fade: (f32, f32),
+    /// Verschiebt das ganze Bild um so viele Punkte der virtuellen Fläche, ohne den
+    /// Blickwinkel zu ändern. So steht ein Spiel neben statt unter den Tafeln der
+    /// Oberfläche und bleibt trotzdem gerade vor der Kamera.
+    pub shift: Vec2,
 }
 
 /// In welchem Durchgang etwas gezeichnet wird. Die Durchgänge folgen in dieser
@@ -183,11 +187,6 @@ impl Paint {
     /// Durchscheinender Körper mit Licht.
     pub(crate) const fn ghost(color: Color, opacity: f32) -> Self {
         Self { color: palette::with_alpha(color, opacity), glow: 0.0, layer: Layer::Ghost }
-    }
-
-    /// Reines Leuchten der Stärke `strength`, das sich aufaddiert.
-    pub(crate) const fn flame(color: Color, strength: f32) -> Self {
-        Self { color: palette::with_alpha(color, strength), glow: 1.0, layer: Layer::Glow }
     }
 }
 
@@ -503,6 +502,11 @@ impl Stage {
         self.particles.sparse = simple;
     }
 
+    /// Ob „Einfache Grafik“ gilt. Spiele sparen dann an eigenen Effekten.
+    pub(crate) fn is_simple(&self) -> bool {
+        self.particles.sparse
+    }
+
     /// Einmal je Bild, auch wenn kein Spiel läuft: passt die Bühne an die virtuelle
     /// Fläche an, die mit dem Maßstab `scale` mittig im Fenster liegt, und lässt
     /// Teilchen und Erschütterung weiterlaufen.
@@ -539,7 +543,10 @@ impl Stage {
             * (self.trauma * self.trauma * SHAKE_REACH);
         self.eye = view.target + towards_eye * view.distance + shake;
         let (near, far) = (view.distance * 0.2, view.distance * 4.0 + 50.0);
-        self.matrix = Mat4::perspective_rh_gl(view.fov, SURFACE.x / SURFACE.y, near, far)
+        // Nach der Abbildung verschoben: Das rückt das fertige Bild, nicht die Kamera.
+        let shift = view.shift / SURFACE * vec2(2.0, -2.0);
+        self.matrix = Mat4::from_translation(shift.extend(0.0))
+            * Mat4::perspective_rh_gl(view.fov, SURFACE.x / SURFACE.y, near, far)
             * Mat4::look_at_rh(self.eye, view.target + shake, Vec3::Y);
         self.inverse = self.matrix.inverse();
         let (start, end) = view.fade;
@@ -711,15 +718,6 @@ impl Stage {
     pub(crate) fn project(&self, world: Vec3) -> Option<Vec2> {
         let clip = self.matrix * world.extend(1.0);
         (clip.w > 0.0).then(|| (vec2(clip.x, -clip.y) / clip.w * 0.5 + Vec2::splat(0.5)) * SURFACE)
-    }
-
-    /// Wie viele Punkte der virtuellen Fläche eine Einheit der Welt an dieser Stelle
-    /// misst, etwa um Schrift an die Größe einer Figur anzupassen.
-    pub(crate) fn scale_at(&self, world: Vec3) -> f32 {
-        match (self.project(world), self.project(world + self.up)) {
-            (Some(from), Some(to)) => from.distance(to),
-            _ => 0.0,
-        }
     }
 
     /// Wo der Zeiger (in Punkten der virtuellen Fläche, siehe `Ui::pointer`) den Tisch

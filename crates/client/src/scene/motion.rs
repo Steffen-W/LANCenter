@@ -103,15 +103,6 @@ pub(crate) fn squash(amount: f32) -> Vec3 {
     vec3(width, height, width)
 }
 
-/// Abklingendes Nachschwingen nach einem Stoß, für [`squash`]: beginnt bei
-/// `-strength` und pendelt sich in etwa einer halben Sekunde auf 0 ein.
-pub(crate) fn wobble(seconds: f32, strength: f32) -> f32 {
-    if seconds < 0.0 {
-        return 0.0;
-    }
-    -strength * (-9.0 * seconds).exp() * (26.0 * seconds).cos()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

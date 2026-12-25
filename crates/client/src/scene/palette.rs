@@ -37,8 +37,10 @@ pub(crate) const SIDE_TWO: Color = SEATS[3];
 
 /// Tischplatte unter den Spielen.
 pub(crate) const TABLE: Color = Color::new(0.215, 0.235, 0.300, 1.0);
-/// Zweiter Ton für ein Schachbrettmuster auf dem Tisch.
-pub(crate) const TABLE_DARK: Color = Color::new(0.185, 0.203, 0.262, 1.0);
+/// Boden eines Spielfelds, das flach auf dem Tisch liegt, und der zweite Ton für
+/// ein Schachbrettmuster darauf. Dunkel und ruhig, damit Figuren darauf leuchten.
+pub(crate) const FLOOR: Color = Color::new(0.345, 0.385, 0.485, 1.0);
+pub(crate) const FLOOR_DARK: Color = Color::new(0.290, 0.325, 0.415, 1.0);
 /// Spielbretter und feste Aufbauten.
 pub(crate) const BOARD: Color = Color::new(0.20, 0.38, 0.80, 1.0);
 pub(crate) const BOARD_LIGHT: Color = Color::new(0.29, 0.49, 0.93, 1.0);

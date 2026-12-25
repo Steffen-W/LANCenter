@@ -17,22 +17,17 @@
 //! Die Welt ist rechtshändig: x nach rechts, y nach oben, z zum Betrachter. Eine Einheit
 //! ist ungefähr ein Spielfeld. Der Tisch liegt bei y = 0.
 
-// Ein Baukasten für alle Spiele: Nicht jedes braucht jedes Teil.
-#![allow(dead_code, reason = "Baukasten")]
-
 mod motion;
 pub(crate) mod palette;
 mod particles;
 mod shapes;
 mod stage;
 
-#[allow(unused_imports, reason = "Baukasten")]
 pub(crate) use self::{
     motion::{
         Spring, approach, drop_height, drop_time, ease_in_out, ease_out, overshoot, pulse, squash,
-        wobble,
     },
-    particles::{Burst, Kind},
-    shapes::{Point, Ring, Shape},
+    particles::Burst,
+    shapes::{Ring, Shape},
     stage::{Body, DRAW_CALL_INDICES, DRAW_CALL_VERTICES, Layer, Paint, Stage, View, pose},
 };

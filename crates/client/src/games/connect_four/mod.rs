@@ -52,6 +52,7 @@ const VIEW: View = View {
     yaw: 0.0,
     fov: 0.42,
     fade: (5.5, 10.5),
+    shift: Vec2::ZERO,
 };
 /// Dieselbe Kamera ohne Auslaufen in der Ferne, für die Steine auf den Spielerkarten.
 const CARD_VIEW: View = View { fade: (100.0, 101.0), ..VIEW };

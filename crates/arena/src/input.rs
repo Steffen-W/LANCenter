@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 /// überbrückt das nächste Paket den Verlust seiner Vorgänger.
 pub const MAX_INPUTS_PER_PACKET: usize = 12;
 
-/// Gewünschte Bewegung während eines Simulationsschritts.
+/// Gewünschte Bewegung während eines Simulationsschritts, dazu der Wunsch, eine
+/// Bombe zu legen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     x: i8,
     y: i8,
+    bomb: bool,
 }
 
 impl Input {
@@ -28,7 +30,18 @@ impl Input {
     /// Beliebige Richtung. Die Länge bestimmt das Tempo, ab 1 ist es das volle.
     pub fn towards(x: f32, y: f32) -> Self {
         let (x, y) = limited(x, y);
-        Self { x: (x * Self::FULL).round() as i8, y: (y * Self::FULL).round() as i8 }
+        Self { x: (x * Self::FULL).round() as i8, y: (y * Self::FULL).round() as i8, bomb: false }
+    }
+
+    /// Legt in diesem Schritt zusätzlich eine Bombe auf die eigene Kachel, sofern die
+    /// Regeln es erlauben. Jede Eingabe wird genau einmal ausgeführt: Für eine Bombe
+    /// je Tastendruck also nur die erste Eingabe nach dem Druck so kennzeichnen.
+    pub fn with_bomb(self, bomb: bool) -> Self {
+        Self { bomb, ..self }
+    }
+
+    pub fn bomb(self) -> bool {
+        self.bomb
     }
 
     /// Bewegungsrichtung mit einer Länge von höchstens 1. Das gilt auch für
@@ -135,7 +148,7 @@ mod tests {
 
     #[test]
     fn no_input_is_faster_than_full_speed() {
-        let manipulated = Input { x: i8::MIN, y: i8::MIN };
+        let manipulated = Input { x: i8::MIN, y: i8::MIN, bomb: false };
         for input in [manipulated, Input::towards(500.0, -3.0), Input::towards(-0.8, 0.8)] {
             let (x, y) = input.direction();
             assert!(x.hypot(y) <= 1.0 + 1e-6, "{input:?}");
@@ -143,6 +156,13 @@ mod tests {
         let (x, y) = Input::towards(0.5, 0.0).direction();
         assert!((x - 0.5).abs() < 0.01 && y == 0.0, "langsamer geht");
         assert_eq!(Input::towards(f32::NAN, 0.0), Input::default());
+    }
+
+    #[test]
+    fn the_bomb_flag_leaves_the_direction_alone() {
+        let input = right().with_bomb(true);
+        assert!(input.bomb() && !right().bomb());
+        assert_eq!(input.direction(), right().direction());
     }
 
     #[test]

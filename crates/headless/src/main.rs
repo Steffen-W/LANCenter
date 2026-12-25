@@ -2,6 +2,8 @@
 //! Der Testspieler macht bei jedem offenen Spiel mit und gibt regelmäßig den
 //! Zustand der Gruppe aus.
 
+mod arena;
+
 use std::{
     process::ExitCode,
     sync::{
@@ -11,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lancenter_arena::{Input, Predictor, TICK_RATE};
+use lancenter_arena::{PlayerId, Predictor, TICK_RATE};
 use lancenter_games::{Board, BoardKind, COLUMNS, Move, Status};
 use lancenter_net::{
     Entry, GameKind, Group, GroupConfig, GroupStatus, GroupView, Identity, Invite, MatchId,
@@ -121,13 +123,22 @@ struct Bot {
     group: Group,
     start: Option<GameKind>,
     predictor: Predictor,
-    arena: Option<MatchId>,
+    pilot: arena::Pilot,
+    /// Laufende Arena und der eigene Platz darin.
+    arena: Option<(MatchId, Option<PlayerId>)>,
     snapshots: u32,
 }
 
 impl Bot {
     fn new(group: Group, start: Option<GameKind>) -> Self {
-        Self { group, start, predictor: Predictor::default(), arena: None, snapshots: 0 }
+        Self {
+            group,
+            start,
+            predictor: Predictor::default(),
+            pilot: arena::Pilot::default(),
+            arena: None,
+            snapshots: 0,
+        }
     }
 
     fn run(mut self) -> Result<(), String> {
@@ -188,21 +199,26 @@ impl Bot {
         }
     }
 
-    /// Läuft in der Arena im Viereck.
+    /// Spielt in der Arena mit.
     fn walk(&mut self, view: &GroupView, info: &MatchInfo, tick: u32) {
-        if self.arena != Some(info.id) {
-            self.arena = Some(info.id);
-            self.predictor = Predictor::default();
-        }
         let me = info.seat(view.me).map(|seat| seat.id);
-        while let Some((_, snapshot)) = self.group.poll_snapshot() {
-            self.snapshots += 1;
-            if let Some(player) = snapshot.players.iter().find(|p| Some(p.id) == me) {
-                self.predictor.reconcile(player.position, snapshot.acknowledged_input);
-            }
+        if self.arena.is_none_or(|(id, _)| id != info.id) {
+            self.predictor = Predictor::default();
+            self.pilot = arena::Pilot::default();
         }
-        let phase = tick / (TICK_RATE / 2) % 4;
-        let input = Input::new(phase == 0, phase == 2, phase == 3, phase == 1);
+        self.arena = Some((info.id, me));
+        while let Some((id, snapshot)) = self.group.poll_snapshot() {
+            if id != info.id {
+                continue;
+            }
+            self.snapshots += 1;
+            if let Some(me) = me {
+                self.predictor.reconcile(me, &snapshot);
+            }
+            self.pilot.observe(snapshot.state);
+        }
+        let Some(me) = me else { return };
+        let input = self.pilot.steer(me, self.predictor.position(0.0), tick);
         self.group.send_input(info.id, self.predictor.advance(input, 0.0));
     }
 
@@ -225,7 +241,10 @@ impl Bot {
         let game =
             view.playing.and_then(|key| view.match_info(key)).map(|info| match &info.stage {
                 Stage::Board(board) => format!("Zug {}, {:?}", board.turn(), board.status()),
-                Stage::Arena => format!("Arena, {} Zustände/s", self.snapshots),
+                Stage::Arena => {
+                    let me = self.arena.and_then(|(_, me)| me);
+                    format!("Arena, {}, {} Zustände/s", self.pilot.status(me), self.snapshots)
+                }
             });
         self.snapshots = 0;
         println!("{:?} | {} | {}", view.status, members.join(" "), game.unwrap_or_default());

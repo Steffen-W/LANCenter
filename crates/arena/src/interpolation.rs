@@ -1,17 +1,22 @@
-//! Geglättete Darstellung der anderen Mitspieler.
+//! Geglättete Darstellung der Welt.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{collections::VecDeque, sync::Arc};
 
-use crate::{PlayerId, PlayerState, Position, Snapshot, TICK_RATE};
+use crate::{PlayerState, Snapshot, State, TICK_RATE};
 
-/// Zeigt die anderen Spieler leicht verzögert und dafür flüssig an.
+/// Zeigt die Welt leicht verzögert und dafür flüssig an.
+///
+/// [`Self::state`] liefert Feld, Bomben, Flammen, Extras und den Stand der Runde,
+/// [`Self::players`] die Figuren dazu mit geglätteter Position. Die eigene Figur
+/// zeichnet man stattdessen an der Stelle aus [`crate::Predictor::position`], solange
+/// es dort eine gibt.
 ///
 /// Ein Puffer gleicht schwankende Laufzeiten aus, siehe
 /// <https://gafferongames.com/post/snapshot_interpolation/>. Er passt sich der
 /// Verbindung an: Im LAN bleibt er winzig, bei unruhigen Leitungen wächst er.
 #[derive(Debug, Default)]
 pub struct Interpolator {
-    snapshots: VecDeque<(u32, BTreeMap<PlayerId, Position>)>,
+    snapshots: VecDeque<(u32, Arc<State>)>,
     /// Aktuell dargestellter Zeitpunkt in Simulationsschritten des ausrichtenden Rechners.
     playback: f64,
     /// Eigene Uhr in Simulationsschritten.
@@ -49,15 +54,10 @@ impl Interpolator {
             self.offset = offset.max(self.offset - Self::OFFSET_DRIFT);
             self.lateness = (self.lateness * Self::LATENESS_KEPT).max(lateness);
         }
-        let players = snapshot
-            .players
-            .iter()
-            .map(|&PlayerState { id, position }| (id, position.clamped()))
-            .collect();
         if self.snapshots.len() == Self::MAX_SNAPSHOTS {
             self.snapshots.pop_front();
         }
-        self.snapshots.push_back((snapshot.tick, players));
+        self.snapshots.push_back((snapshot.tick, snapshot.state.clone()));
         true
     }
 
@@ -93,19 +93,45 @@ impl Interpolator {
         }
     }
 
-    /// Positionen zum dargestellten Zeitpunkt.
-    pub fn players(&self) -> Vec<PlayerState> {
-        let Some(first) = self.snapshots.front() else {
-            return Vec::new();
-        };
+    /// Die beiden Zustände um den dargestellten Zeitpunkt und der Anteil des Wegs
+    /// vom ersten zum zweiten.
+    fn frame(&self) -> Option<(&State, &State, f32)> {
+        let first = self.snapshots.front()?;
         let (from_tick, from) = first;
         let (to_tick, to) = self.snapshots.get(1).unwrap_or(first);
         let span = f64::from(to_tick.saturating_sub(*from_tick)).max(1.0);
         let t = ((self.playback - f64::from(*from_tick)) / span).clamp(0.0, 1.0) as f32;
-        to.iter()
-            .map(|(&id, &target)| {
-                let position = from.get(&id).map_or(target, |start| start.lerp(target, t));
-                PlayerState { id, position }
+        Some((from, to, t))
+    }
+
+    /// Zustand zum dargestellten Zeitpunkt; `None` vor dem ersten Zustand.
+    ///
+    /// Die Positionen darin sind die ungeglätteten des ausrichtenden Rechners, zum
+    /// Zeichnen der Figuren dient [`Self::players`].
+    pub fn state(&self) -> Option<&State> {
+        let (from, to, t) = self.frame()?;
+        Some(if t < 1.0 { from } else { to })
+    }
+
+    /// Alle Figuren zum dargestellten Zeitpunkt, aufsteigend nach Platznummer.
+    /// Die Positionen sind geglättet, alles andere stammt aus [`Self::state`].
+    pub fn players(&self) -> Vec<PlayerState> {
+        let Some((from, to, t)) = self.frame() else {
+            return Vec::new();
+        };
+        let shown = if t < 1.0 { from } else { to };
+        shown
+            .players
+            .iter()
+            .map(|player| {
+                // Nur wer in derselben Runde lebt, ist gelaufen. Alles andere ist ein
+                // Sprung an den Start, und der soll nicht quer übers Feld gleiten.
+                let target = to
+                    .player(player.id)
+                    .filter(|target| from.round == to.round && player.alive && target.alive);
+                let position = target
+                    .map_or(player.position, |target| player.position.lerp(target.position, t));
+                PlayerState { position: position.clamped(), ..*player }
             })
             .collect()
     }
@@ -114,14 +140,50 @@ impl Interpolator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Bomb, Phase, PlayerId, Position, Tile, TileSet};
+
+    /// So weit läuft die Figur der Tests je Schritt.
+    const PACE: f32 = 0.01;
+
+    fn player(x: f32, alive: bool) -> PlayerState {
+        let position = Position { x, y: 2.5 };
+        PlayerState {
+            id: PlayerId(1),
+            position,
+            alive,
+            bombs: 1,
+            range: 2,
+            speed_extras: 0,
+            score: 0,
+        }
+    }
+
+    fn state(round: u16, player: PlayerState) -> State {
+        State {
+            round,
+            phase: Phase::Free,
+            players: vec![player],
+            blocks: TileSet::EMPTY,
+            flames: TileSet::EMPTY,
+            bombs: Vec::new(),
+            extras: Vec::new(),
+        }
+    }
 
     fn snapshot(tick: u32) -> Snapshot {
-        let position = Position { x: 20.0 + tick as f32, y: 100.0 };
-        Snapshot {
-            tick,
-            acknowledged_input: 0,
-            players: vec![PlayerState { id: PlayerId(1), position }].into(),
+        let state = state(1, player(1.0 + tick as f32 * PACE, true));
+        Snapshot { tick, acknowledged_input: 0, state: Arc::new(state) }
+    }
+
+    /// Zwei Zustände im Abstand von zehn Schritten, dargestellt auf halbem Weg.
+    fn halfway(from: State, to: State) -> Interpolator {
+        let mut interpolator = Interpolator::default();
+        for (tick, state) in [(10, from), (20, to)] {
+            let state = Arc::new(state);
+            assert!(interpolator.push(&Snapshot { tick, acknowledged_input: 0, state }));
         }
+        interpolator.playback = 15.0;
+        interpolator
     }
 
     #[test]
@@ -150,7 +212,7 @@ mod tests {
                 && now > 600
             {
                 let moved: f32 = x - last;
-                worst = worst.max((moved - 1.0).abs());
+                worst = worst.max((moved / PACE - 1.0).abs());
             }
             last = x;
         }
@@ -174,5 +236,44 @@ mod tests {
     fn the_buffer_shrinks_after_a_disturbance() {
         let (_, delay) = play(|tick| Some(if tick < 120 { 2 + tick % 9 } else { 2 }));
         assert!(delay < 3.5, "{delay}");
+    }
+
+    #[test]
+    fn the_world_is_shown_as_it_was_at_that_moment() {
+        assert_eq!(Interpolator::default().state(), None);
+        assert_eq!(Interpolator::default().players(), []);
+
+        let tile = Tile::new(4, 2).unwrap();
+        let later = State {
+            flames: [tile].into_iter().collect(),
+            bombs: vec![Bomb { tile, fuse: 9, range: 2, owner: PlayerId(1) }],
+            ..state(1, player(3.0, true))
+        };
+        let mut interpolator = halfway(state(1, player(2.0, true)), later.clone());
+        // Die Figur ist auf halbem Weg, die Bombe liegt noch nicht.
+        assert_eq!(interpolator.players(), [player(2.5, true)]);
+        assert_eq!(interpolator.state().unwrap().bombs, []);
+        interpolator.playback = 20.0;
+        assert_eq!(interpolator.state(), Some(&later));
+        assert_eq!(interpolator.players(), later.players);
+    }
+
+    #[test]
+    fn a_return_to_the_start_is_a_jump() {
+        let shown = |from, to| halfway(from, to).players();
+        let (here, there) = (player(2.0, true), player(12.0, true));
+        let dead = player(2.0, false);
+        assert_eq!(shown(state(1, here), state(2, there)), [here], "neue Runde");
+        assert_eq!(shown(state(1, dead), state(1, there)), [dead], "zurück am Start");
+        assert_eq!(shown(state(1, here), state(1, dead)), [here], "gerade gestorben");
+        let mut gone = state(1, here);
+        gone.players.clear();
+        assert_eq!(shown(state(1, here), gone.clone()), [here], "gegangen");
+        assert!(shown(gone, state(1, here)).is_empty(), "noch nicht da");
+        let nowhere = player(f32::NAN, true);
+        assert_eq!(
+            shown(state(1, nowhere), state(1, nowhere))[0].position,
+            Position { x: 0.5, y: 2.5 }
+        );
     }
 }
