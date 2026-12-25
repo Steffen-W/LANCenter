@@ -1,0 +1,17 @@
+[package]
+name = "lancenter-headless"
+description = "LANCenter ohne Grafik: Testspieler und Host für die Kommandozeile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+lancenter-core.workspace = true
+lancenter-net.workspace = true
+lancenter-update.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

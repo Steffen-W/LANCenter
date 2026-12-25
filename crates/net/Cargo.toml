@@ -1,0 +1,31 @@
+[package]
+name = "lancenter-net"
+description = "Verschlüsselte Spielverbindungen über LAN und Internet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+lancenter-core.workspace = true
+lancenter-update.workspace = true
+bytes.workspace = true
+data-encoding.workspace = true
+iroh.workspace = true
+iroh-mdns-address-lookup.workspace = true
+iroh-tickets.workspace = true
+n0-future.workspace = true
+postcard.workspace = true
+rand.workspace = true
+serde.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

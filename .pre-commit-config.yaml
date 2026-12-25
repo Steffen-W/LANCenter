@@ -1,0 +1,104 @@
+# Strenge Prüfungen vor jedem Commit und jedem Push.
+# Einmal pro Klon einrichten: scripts/setup.sh
+#
+# `language: system`: Alle Werkzeuge kommen aus der projektlokalen .venv, die
+# activate.sh einbindet. Dadurch prüft auch ein Commit aus einer IDE dasselbe.
+#
+# `pass_filenames: false`: cargo prüft immer das ganze Projekt, denn eine Änderung
+# in einem Crate kann ein anderes beschädigen, das gar nicht im Commit steckt.
+#
+# Formatierer ändern Dateien und halten den Commit dann an. Die Änderungen ansehen,
+# mit `git add` übernehmen und erneut committen.
+#
+# Beim Commit läuft nur, was offline zuverlässig ist. Audit und LAN-Suche brauchen
+# ein Netzwerk, der Windows-Check dauert länger; sie laufen beim Push.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+fail_fast: false
+
+repos:
+  - repo: local
+    hooks:
+      - id: merge-conflict
+        name: keine Konfliktmarker
+        entry: .venv/bin/check-merge-conflict
+        language: system
+        types: [text]
+      - id: private-key
+        name: keine privaten Schlüssel
+        entry: .venv/bin/detect-private-key
+        language: system
+        types: [text]
+      - id: large-files
+        name: keine großen Dateien (über 1 MB)
+        entry: .venv/bin/check-added-large-files --maxkb=1000
+        language: system
+      - id: toml
+        name: TOML gültig
+        entry: .venv/bin/check-toml
+        language: system
+        types: [toml]
+      - id: yaml
+        name: YAML gültig
+        entry: .venv/bin/check-yaml
+        language: system
+        types: [yaml]
+      - id: whitespace
+        name: keine Leerzeichen am Zeilenende
+        entry: .venv/bin/trailing-whitespace-fixer
+        language: system
+        types: [text]
+        exclude: LICENSE
+      - id: end-of-file
+        name: Dateiende mit Zeilenumbruch
+        entry: .venv/bin/end-of-file-fixer
+        language: system
+        types: [text]
+        exclude: LICENSE
+      - id: line-ending
+        name: einheitliche Zeilenenden
+        entry: .venv/bin/mixed-line-ending --fix=lf
+        language: system
+        types: [text]
+
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: bash -c 'source ./activate.sh && cargo fmt --all'
+        language: system
+        pass_filenames: false
+        files: &rust '\.(rs|toml|lock)$|^crates/'
+      - id: cargo-clippy
+        name: cargo clippy (Warnungen sind Fehler)
+        entry: bash -c 'source ./activate.sh && cargo clippy --workspace --all-targets --locked -- -D warnings'
+        language: system
+        pass_filenames: false
+        files: *rust
+      - id: cargo-test
+        name: cargo test
+        entry: bash -c 'source ./activate.sh && cargo test --workspace --locked --quiet'
+        language: system
+        pass_filenames: false
+        files: *rust
+
+      - id: cargo-audit
+        name: keine bekannten Sicherheitslücken
+        entry: bash -c 'source ./activate.sh && cargo audit --deny unsound --deny yanked'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: lan-test
+        name: LAN-Suche im echten Netzwerk
+        entry: bash -c 'source ./activate.sh && cargo test -p lancenter-net --locked --quiet -- --ignored'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: windows-clippy
+        name: cargo clippy für Windows
+        # Eigenes Verzeichnis, damit sich die beiden Builds nicht gegenseitig sperren.
+        entry: bash -c 'source ./activate.sh && cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu --target-dir target/windows -- -D warnings'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

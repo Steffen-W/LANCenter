@@ -1,0 +1,16 @@
+[package]
+name = "lancenter-release"
+description = "Werkzeug des Entwicklers: Schlüssel erzeugen und Update-Pakete signieren"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+data-encoding.workspace = true
+directories.workspace = true
+lancenter-update.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

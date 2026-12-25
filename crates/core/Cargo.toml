@@ -1,0 +1,13 @@
+[package]
+name = "lancenter-core"
+description = "Spiellogik ohne Netzwerk und Grafik"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

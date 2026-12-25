@@ -1,0 +1,73 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[workspace.dependencies]
+lancenter-core = { path = "crates/core" }
+lancenter-net = { path = "crates/net" }
+lancenter-update = { path = "crates/update" }
+
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+bytes = "1.12"
+data-encoding = "2.11"
+directories = "6"
+ed25519-dalek = "3"
+flate2 = "1.1"
+iroh = "1.7"
+iroh-mdns-address-lookup = "0.6"
+iroh-tickets = "1.0"
+macroquad = { version = "0.4.16", default-features = false }
+n0-future = "0.3"
+postcard = { version = "1.1", features = ["use-std"] }
+rand = "0.10"
+self-replace = "1.5"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+subtle = "2.6"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.55", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -2 }
+pedantic = { level = "deny", priority = -1 }
+# Mögliche Abstürze, vor allem durch Daten aus dem Netz. In Tests erlaubt (clippy.toml).
+unwrap_used = "deny"
+indexing_slicing = "deny"
+await_holding_lock = "deny"
+# Vergessene Baustellen.
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Aus `pedantic` bewusst ausgenommen: Umrechnungen zwischen Zahlentypen sind im
+# Spiel unvermeidlich, der Rest wäre hier nur Schreibarbeit.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+
+# Abhängigkeiten auch im Debug-Build optimieren: Krypto und Rendering
+# wären sonst spürbar langsam.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
