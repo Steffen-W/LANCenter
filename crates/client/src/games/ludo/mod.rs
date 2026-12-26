@@ -88,14 +88,13 @@ impl LudoScreen {
         let now = get_time();
         let player = info.seat(view.me);
         let mine = player.zip(game).and_then(|(player, game)| game.seat(player.id.0.into()));
-        // Zuschauer sehen das Brett wie der erste Platz.
-        let bottom = mine.unwrap_or(Seat::One);
+        let bottom = viewpoint(mine);
 
         let mut stage = ui.stage();
         stage.begin(&layout::VIEW);
         let mut turn = Turn::default();
         if let Some(game) = game {
-            self.follow(ui, &mut stage, info, game, bottom);
+            self.follow(ui, &mut stage, info, game, mine);
             let playing = mine.filter(|&seat| game.state(seat) == SeatState::Playing);
             // Auch beim Warten und nach dem Ende angemeldet: Sonst spränge der Fokus auf
             // „Zurück“, und wer eben noch mit Eingabe zog, verließe damit das Spiel.
@@ -105,7 +104,7 @@ impl LudoScreen {
                     turn = self.interact(ui, &stage, game, seat, board);
                 }
             }
-            self.animate(ui, &mut stage, game, bottom);
+            self.animate(ui, &mut stage, game, mine);
         } else {
             self.shown = None;
             self.dice = None;
@@ -166,7 +165,14 @@ impl LudoScreen {
 
     /// Vergleicht den Stand mit dem zuletzt gezeichneten. Ein einzelner neuer Wurf
     /// oder Zug läuft ab; alles andere, etwa eine neue Partie, steht sofort da.
-    fn follow(&mut self, ui: &Ui, stage: &mut Stage, info: &MatchInfo, game: &Ludo, bottom: Seat) {
+    fn follow(
+        &mut self,
+        ui: &Ui,
+        stage: &mut Stage,
+        info: &MatchInfo,
+        game: &Ludo,
+        mine: Option<Seat>,
+    ) {
         let current = (info.id, game.step());
         if self.shown == Some(current) {
             return;
@@ -211,6 +217,7 @@ impl LudoScreen {
         match (game.last_change(), roll, game.last_move()) {
             (Change::Roll, Some(roll), _) => {
                 dice.throw(roll.seat, roll.value, game.step().into(), now);
+                ui.speaker().play(Sound::DiceRolled, 1.0);
                 if game.to_move() != Some(roll.seat) {
                     self.hold = Some((roll, now + HOLD_SECONDS));
                 }
@@ -234,10 +241,13 @@ impl LudoScreen {
                     .and_then(|(seat, before)| Some((seat, before.tokens(seat)?)));
                 if let Some((seat, tokens)) = tokens {
                     for (token, place) in (0..).zip(tokens) {
-                        let at = layout::spot(seat, token, place, bottom) + Vec3::Y * 0.4;
+                        let at = layout::spot(seat, token, place, viewpoint(mine)) + Vec3::Y * 0.4;
                         stage.burst(&Burst { count: 6, ..Burst::dust(at) });
                     }
                 }
+                let winner = game.ranking().first().copied().filter(|_| game.is_over());
+                let sound = winner.map_or(Sound::Down, |winner| Sound::outcome(Some(winner), mine));
+                ui.speaker().play(sound, 1.0);
             }
             _ => {}
         }
@@ -329,7 +339,8 @@ impl LudoScreen {
     }
 
     /// Lässt laufen, was sich bewegt, und löst aus, was dabei geschieht.
-    fn animate(&mut self, ui: &Ui, stage: &mut Stage, game: &Ludo, bottom: Seat) {
+    fn animate(&mut self, ui: &Ui, stage: &mut Stage, game: &Ludo, mine: Option<Seat>) {
+        let bottom = viewpoint(mine);
         let now = get_time();
         if self.pending.is_some_and(|since| now - since > PENDING_SECONDS) {
             self.pending = None;
@@ -342,6 +353,13 @@ impl LudoScreen {
             arrive(stage, game, travel.played, bottom);
             if travel.played.captured.is_none() {
                 ui.speaker().play(Sound::PiecePlaced, 1.0);
+            }
+            let seat = travel.played.seat;
+            if game.state(seat) == SeatState::Finished {
+                // Wer selbst schon im Ziel ist, hat gegen spätere Ankömmlinge nicht verloren.
+                let racing =
+                    mine.filter(|&mine| mine == seat || game.state(mine) == SeatState::Playing);
+                ui.speaker().play(Sound::outcome(Some(seat), racing), 1.0);
             }
         }
         if let Some(flight) = &mut self.flight {
@@ -371,6 +389,11 @@ impl LudoScreen {
             ui.animate();
         }
     }
+}
+
+/// Der Platz, der unten zu sehen ist. Zuschauer sehen das Brett wie der erste.
+fn viewpoint(mine: Option<Seat>) -> Seat {
+    mine.unwrap_or(Seat::One)
 }
 
 /// Eine Figur ist angekommen: In der Zielreihe sprühen Funken, und mehr davon, wenn

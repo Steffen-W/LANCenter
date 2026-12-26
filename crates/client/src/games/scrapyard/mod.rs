@@ -27,7 +27,12 @@ use self::{
     records::{Record, Records},
     render::{Scenery, Shot},
 };
-use crate::{games::realtime::Pace, scene::Stage, sound::Speaker, ui::Ui};
+use crate::{
+    games::realtime::Pace,
+    scene::Stage,
+    sound::{Sound, Speaker},
+    ui::Ui,
+};
 
 /// So viele Schritte lang wird nach einem Druck auf E oder die rechte Maustaste versucht
 /// zu setzen. Kürzer als die Pause der Setz-Waffen, sonst stünde alles doppelt da.
@@ -248,6 +253,7 @@ impl Scrapyard {
             |button| is_mouse_button_pressed(button) && layout::field_area(stage).contains(pointer);
         let (pulled, placed) = (clicked(MouseButton::Left), clicked(MouseButton::Right));
         self.trigger = pulled || (self.trigger && is_mouse_button_down(MouseButton::Left));
+        let selected = self.belt.selected;
         self.belt.check(&mine);
         for (index, (key, weapon)) in DIGITS.into_iter().zip(Weapon::ALL).enumerate() {
             if !is_key_pressed(key) {
@@ -262,6 +268,9 @@ impl Scrapyard {
         let (_, wheel) = mouse_wheel();
         if wheel != 0.0 {
             self.belt.cycle(wheel < 0.0, mine.unlocked);
+        }
+        if self.belt.selected != selected {
+            ui.speaker().play(Sound::WeaponSwitched, 1.0);
         }
         if let Some(angle) = arrows() {
             self.aim = angle;

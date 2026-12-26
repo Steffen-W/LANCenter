@@ -95,6 +95,8 @@ pub(crate) struct ChessScreen {
     /// Farbe des Verlierers und wann sein König umstürzt.
     toppled: Option<(Color, f64)>,
     resign_asked: Option<f64>,
+    /// Klang zum neuen Stand, bis der Zug dorthin gelaufen ist.
+    announcement: Option<Sound>,
 }
 
 impl ChessScreen {
@@ -110,7 +112,7 @@ impl ChessScreen {
         let mine = info.side(view.me).map(|side| game.color(side));
         // Zuschauer sehen das Brett wie Weiß.
         let bottom = mine.unwrap_or(Color::White);
-        self.follow(ui, info.id, game);
+        self.follow(ui, info.id, game, mine);
         let ready = info.is_full();
         let over = game.is_over();
         let my_turn = ready && !over && mine == Some(game.to_move());
@@ -206,7 +208,7 @@ impl ChessScreen {
 
     /// Vergleicht den Stand mit dem zuletzt gezeichneten. Ein einzelner neuer Zug
     /// läuft über das Brett; alles andere, etwa eine neue Partie, steht sofort da.
-    fn follow(&mut self, ui: &Ui, id: MatchId, game: &Chess) {
+    fn follow(&mut self, ui: &Ui, id: MatchId, game: &Chess, mine: Option<Color>) {
         let state = (id, game.turn());
         if self.shown == Some(state) {
             return;
@@ -238,6 +240,12 @@ impl ChessScreen {
             // Wer erst jetzt dazukommt, sieht den König schon liegen.
             Standing::Won { winner, .. } => Some((winner.other(), f64::MIN)),
             Standing::Turn(_) | Standing::Draw(_) => None,
+        };
+        self.announcement = match standing {
+            _ if !next => None,
+            Standing::Won { winner, .. } => Some(Sound::outcome(Some(winner), mine)),
+            Standing::Draw(_) => Some(Sound::Drawn),
+            Standing::Turn(_) => game.check().map(|_| Sound::Check),
         };
         if !next {
             self.fresh = None;
@@ -461,7 +469,12 @@ impl ChessScreen {
         {
             ui.animate();
         }
-        let Some(travel) = &mut self.travel else { return };
+        let Some(travel) = &mut self.travel else {
+            if let Some(sound) = self.announcement.take() {
+                ui.speaker().play(sound, 1.0);
+            }
+            return;
+        };
         ui.animate();
         let played = travel.played;
         if travel.has_hit(now)

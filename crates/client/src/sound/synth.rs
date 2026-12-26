@@ -210,6 +210,77 @@ fn recipe(sound: Sound) -> (f32, Vec<Layer>) {
                 L::sine(740.0, 640.0, 0.04, 0.25).after(0.11),
             ],
         ),
+        Sound::Placed => (
+            0.4,
+            vec![
+                L::sine(180.0, 110.0, 0.1, 1.0),
+                L::sine(420.0, 380.0, 0.05, 0.3),
+                L::noise(900.0, 250.0, 0.07, 0.6),
+            ],
+        ),
+        // Aufsetzen, dann zischt die Zündschnur.
+        Sound::BombPlaced => (
+            0.35,
+            vec![
+                L::sine(230.0, 140.0, 0.09, 1.0),
+                L::noise(1100.0, 300.0, 0.05, 0.5),
+                L::noise(5000.0, 7000.0, 0.4, 0.3).held().after(0.05),
+            ],
+        ),
+        Sound::Wrecked => (
+            0.3,
+            vec![
+                L::noise(3200.0, 400.0, 0.16, 1.0),
+                L::sine(540.0, 210.0, 0.12, 0.5),
+                L::sine(1310.0, 900.0, 0.09, 0.3).after(0.03),
+            ],
+        ),
+        Sound::Spark => {
+            (0.2, vec![L::saw(900.0, 260.0, 0.16, 0.7), L::noise(6000.0, 3000.0, 0.12, 0.8)])
+        }
+        Sound::WeaponSwitched => (
+            0.14,
+            vec![
+                L::noise(4000.0, 2000.0, 0.02, 0.8),
+                L::sine(1500.0, 1300.0, 0.03, 0.6).after(0.04),
+            ],
+        ),
+        Sound::Supply => (
+            0.3,
+            vec![L::sine(660.0, 660.0, 0.2, 0.8), L::sine(990.0, 990.0, 0.35, 1.0).after(0.12)],
+        ),
+        Sound::WaveCleared => (0.35, melody([392.0, 392.0, 523.0, 659.0], 0.11)),
+        Sound::RoundStart => {
+            let ready = L::sine(440.0, 440.0, 0.14, 0.7);
+            (0.3, vec![ready, ready.after(0.2), L::sine(880.0, 880.0, 0.4, 1.0).after(0.4)])
+        }
+        // Der Würfel setzt so oft auf, wie man ihn springen sieht.
+        Sound::DiceRolled => {
+            let knock = |level| L::sine(900.0, 700.0, 0.04, level);
+            let clack = |level| L::noise(3500.0, 900.0, 0.03, level);
+            (
+                0.4,
+                vec![
+                    knock(0.8).after(0.3),
+                    clack(1.0).after(0.3),
+                    knock(0.5).after(0.56),
+                    clack(0.6).after(0.56),
+                    knock(0.3).after(0.68),
+                    clack(0.3).after(0.68),
+                ],
+            )
+        }
+        Sound::Check => (
+            0.35,
+            vec![
+                L::sine(740.0, 740.0, 0.16, 0.8),
+                L::sine(988.0, 988.0, 0.28, 1.0).after(0.13),
+                L::saw(988.0, 988.0, 0.16, 0.2).after(0.13),
+            ],
+        ),
+        Sound::Won => (0.45, melody([392.0, 523.0, 659.0, 784.0], 0.16)),
+        Sound::Lost => (0.4, melody([392.0, 370.0, 349.0, 262.0], 0.19)),
+        Sound::Drawn => (0.35, melody([440.0, 523.0, 440.0, 523.0], 0.16)),
         Sound::Choice => (0.2, vec![L::sine(1050.0, 1180.0, 0.07, 1.0)]),
     }
 }

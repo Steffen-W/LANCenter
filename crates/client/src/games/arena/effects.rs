@@ -5,7 +5,7 @@
 //! Unterschied zum nächsten ab, was passiert ist. Geht ein Zustand verloren, fällt
 //! höchstens ein Effekt etwas später aus.
 
-use lancenter_arena::{Bomb, Extra, ExtraKind, MAX_PLAYERS, PlayerId, State, Tile, TileSet};
+use lancenter_arena::{Bomb, Extra, ExtraKind, MAX_PLAYERS, Phase, PlayerId, State, Tile, TileSet};
 use macroquad::prelude::*;
 
 use super::layout;
@@ -25,7 +25,7 @@ pub(super) const NOTE_SECONDS: f32 = 1.1;
 pub(super) const EMBER_SECONDS: f32 = 1.6;
 /// Trümmer je gesprengtem Block.
 const CHUNKS_PER_BLOCK: usize = 6;
-/// Ab dieser Entfernung in Kacheln wackelt die Kamera bei einer Explosion nur noch leicht.
+/// Ab dieser Entfernung in Kacheln ist etwas nur noch leise und lässt die Kamera kaum wackeln.
 const SHAKE_REACH: f32 = 7.0;
 
 /// Farbe, an der man ein Extra erkennt, auch in den Tafeln.
@@ -56,6 +56,8 @@ pub(super) struct Note {
 pub(super) struct Effects {
     // ----- Zuletzt gezeichneter Zustand -----
     round: Option<u16>,
+    /// Ob die Runde entschieden war.
+    over: bool,
     blocks: TileSet,
     flames: TileSet,
     bombs: Vec<Bomb>,
@@ -83,6 +85,7 @@ impl Default for Effects {
     fn default() -> Self {
         Self {
             round: None,
+            over: false,
             blocks: TileSet::EMPTY,
             flames: TileSet::EMPTY,
             bombs: Vec::new(),
@@ -119,6 +122,9 @@ impl Effects {
             // Neues Feld: Nichts vom alten gilt mehr, auch kein Effekt.
             let first = self.round.is_none();
             *self = Self { clock: self.clock, ..Self::default() };
+            if !first {
+                speaker.play(Sound::RoundStart, 0.8);
+            }
             for player in world.players.iter().filter(|player| player.alive) {
                 // Wer schon im Spiel ist, wenn man dazukommt, taucht nicht erst auf.
                 let since = if first { LONG_AGO } else { self.clock };
@@ -154,7 +160,18 @@ impl Effects {
                 self.explode(stage, bomb.tile, near, speaker);
             }
         }
+        for bomb in &world.bombs {
+            if bombs.iter().all(|other| other.tile != bomb.tile) {
+                let closeness = closeness(near, layout::tile(bomb.tile));
+                speaker.play(Sound::BombPlaced, 0.35 + 0.65 * closeness);
+            }
+        }
         self.bombs = bombs;
+        if let Phase::Over { winner, .. } = world.phase
+            && !self.over
+        {
+            speaker.play(Sound::outcome(winner, me), 0.9);
+        }
         for tile in Tile::all() {
             if self.blocks.contains(tile) && !world.blocks.contains(tile) {
                 let place = layout::tile(tile) + Vec3::Y * 0.15;
@@ -199,6 +216,7 @@ impl Effects {
 
     fn remember(&mut self, state: &State) {
         self.round = Some(state.round);
+        self.over = matches!(state.phase, Phase::Over { .. });
         (self.blocks, self.flames) = (state.blocks, state.flames);
         self.bombs.clear();
         self.bombs.extend_from_slice(&state.bombs);
@@ -219,9 +237,7 @@ impl Effects {
         stage.burst(&Burst { count: 16, speed: 6.5, lift: 3.2, life: 0.8, ..sparks });
         stage.burst(&Burst { count: 5, size: 0.9, ..Burst::flame(place + Vec3::Y * 0.35) });
         self.debris.flash(place + Vec3::Y * 0.5, FLAME_CORE, 2.6);
-        // Zuschauer stehen nirgends: Für sie wackelt es mittelstark.
-        let closeness =
-            near.map_or(0.4, |near| 1.0 - (near.distance(place) / SHAKE_REACH).min(1.0));
+        let closeness = closeness(near, place);
         stage.shake(0.22 + 0.45 * closeness);
         speaker.play(Sound::Explosion, 0.35 + 0.65 * closeness);
     }
@@ -296,6 +312,12 @@ impl Effects {
     fn since(&self, times: &[f32], index: usize) -> f32 {
         self.clock - times.get(index).copied().unwrap_or(LONG_AGO)
     }
+}
+
+/// Wie nah die eigene Figur einer Stelle ist, von 0 bis 1. Zuschauer stehen nirgends: Für
+/// sie ist alles mittelnah.
+fn closeness(near: Option<Vec3>, place: Vec3) -> f32 {
+    near.map_or(0.4, |near| 1.0 - (near.distance(place) / SHAKE_REACH).min(1.0))
 }
 
 /// Platznummern kommen aus dem Netz und können beliebig groß sein: nie ungeprüft

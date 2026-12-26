@@ -136,6 +136,11 @@ impl ConnectFourScreen {
         if settled && !std::mem::replace(&mut self.landed, true) {
             stage.shake(0.3);
             ui.speaker().play(Sound::DiscLanded, 1.0);
+            match status {
+                Status::Won(side) => ui.speaker().play(Sound::outcome(Some(side), mine), 1.0),
+                Status::Draw => ui.speaker().play(Sound::Drawn, 1.0),
+                Status::Turn(_) => {}
+            }
         }
         let playable =
             selected.filter(|&column| my_turn && settled && game.landing_row(column).is_some());

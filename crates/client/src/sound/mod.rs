@@ -44,6 +44,19 @@ pub(crate) enum Sound {
     PiecePlaced,
     PieceCaptured,
     DiscLanded,
+    Placed,
+    BombPlaced,
+    Wrecked,
+    Spark,
+    WeaponSwitched,
+    Supply,
+    WaveCleared,
+    RoundStart,
+    DiceRolled,
+    Check,
+    Won,
+    Lost,
+    Drawn,
     Choice,
 }
 
@@ -71,8 +84,31 @@ impl Sound {
         Self::PiecePlaced,
         Self::PieceCaptured,
         Self::DiscLanded,
+        Self::Placed,
+        Self::BombPlaced,
+        Self::Wrecked,
+        Self::Spark,
+        Self::WeaponSwitched,
+        Self::Supply,
+        Self::WaveCleared,
+        Self::RoundStart,
+        Self::DiceRolled,
+        Self::Check,
+        Self::Won,
+        Self::Lost,
+        Self::Drawn,
         Self::Choice,
     ];
+
+    /// Klang zum Ende einer Partie: `winner` ist `None` bei Unentschieden, `me` bei
+    /// Zuschauern. Sie hören jeden Sieg als Sieg.
+    pub(crate) fn outcome<T: PartialEq>(winner: Option<T>, me: Option<T>) -> Self {
+        match winner {
+            None => Self::Drawn,
+            Some(winner) if me.is_none_or(|me| me == winner) => Self::Won,
+            Some(_) => Self::Lost,
+        }
+    }
 }
 
 /// Ein Klang mit seiner Lautstärke von 0 bis 1.
@@ -173,6 +209,14 @@ mod tests {
     #[test]
     fn all_lists_every_sound_in_order() {
         assert!(Sound::ALL.iter().enumerate().all(|(place, sound)| *sound as usize == place));
+    }
+
+    #[test]
+    fn the_outcome_depends_on_who_listens() {
+        assert_eq!(Sound::outcome(Some(1), Some(1)), Sound::Won);
+        assert_eq!(Sound::outcome(Some(1), Some(2)), Sound::Lost);
+        assert_eq!(Sound::outcome(Some(1), None), Sound::Won);
+        assert_eq!(Sound::outcome(None, Some(1)), Sound::Drawn);
     }
 
     #[test]

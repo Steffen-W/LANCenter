@@ -5,7 +5,7 @@
 
 use lancenter_scrapyard::{
     BonusKind, EnemyKind, Event, EventKind, MAX_PLAYERS, Phase, PlayerId, PlayerState, Prop,
-    PropKind, State, StrikeKind, Tile, Weapon, angle,
+    PropKind, Spark, State, StrikeKind, Tile, Weapon, angle,
 };
 use macroquad::prelude::*;
 
@@ -110,10 +110,15 @@ struct Turret {
 /// Lage, deren Änderung man hören oder lesen soll.
 #[derive(Debug, Default)]
 struct Situation {
+    round: u16,
     mine: Option<PlayerState>,
-    waving: bool,
+    /// `None` vor dem ersten Zustand.
+    phase: Option<Phase>,
     boss: bool,
     threatened: bool,
+    supplied: bool,
+    props: Vec<Prop>,
+    sparks: Vec<Spark>,
 }
 
 /// Leuchtspur eines Schusses.
@@ -247,8 +252,25 @@ impl Effects {
 
     /// Meldet, was sich an der Lage und an der eigenen Figur geändert hat.
     fn compare(&mut self, now: &Situation, viewer: Viewer) {
-        if now.waving && !self.before.waving {
+        if now.waving() && !self.before.waving() {
             viewer.notice(Sound::WaveStart);
+        }
+        if now.over() && !self.before.over() {
+            viewer.notice(Sound::Lost);
+        }
+        if self.before.waving() && !now.waving() && !now.over() {
+            viewer.notice(Sound::WaveCleared);
+        }
+        if now.supplied && !self.before.supplied {
+            viewer.notice(Sound::Supply);
+        }
+        if now.round == self.before.round {
+            self.compare_props(now, viewer);
+        }
+        for spark in &now.sparks {
+            if self.before.sparks.iter().all(|other| other.id != spark.id) {
+                viewer.hear(Sound::Spark, layout::ground(spark.position()));
+            }
         }
         if now.boss && !self.before.boss {
             viewer.notice(Sound::Boss);
@@ -269,6 +291,21 @@ impl Effects {
             let place = viewer.near.unwrap_or(layout::ground(mine.position));
             self.note(format!("Neu: {}", weapon_name(mine.unlocked)), place, WARNING);
             viewer.notice(Sound::Pickup);
+        }
+    }
+
+    /// Hingestelltes kommt und geht. Fässer und Minen melden ihr Ende als Explosion.
+    fn compare_props(&self, now: &Situation, viewer: Viewer) {
+        let missing = |prop: &Prop, props: &[Prop]| {
+            props.iter().all(|other| (other.tile, other.kind) != (prop.tile, prop.kind))
+        };
+        for prop in now.props.iter().filter(|prop| missing(prop, &self.before.props)) {
+            viewer.hear(Sound::Placed, layout::tile(prop.tile));
+        }
+        for prop in self.before.props.iter().filter(|prop| missing(prop, &now.props)) {
+            if matches!(prop.kind, PropKind::Barricade | PropKind::Turret) {
+                viewer.hear(Sound::Wrecked, layout::tile(prop.tile));
+            }
         }
     }
 
@@ -336,6 +373,7 @@ impl Effects {
                 self.debris.scatter(stage, place, STONE, 5);
                 stage.burst(&Burst { count: 7, ..Burst::sparks(place, FLAME) });
                 stage.burst(&Burst { count: 2, ..Burst::dust(place) });
+                viewer.hear(Sound::Wrecked, place);
             }
             EventKind::Refill { by, weapon } => {
                 let Some(place) = places(by) else { return };
@@ -445,12 +483,24 @@ impl Effects {
 }
 
 impl Situation {
+    fn waving(&self) -> bool {
+        matches!(self.phase, Some(Phase::Wave { .. }))
+    }
+
+    fn over(&self) -> bool {
+        matches!(self.phase, Some(Phase::Over { .. }))
+    }
+
     fn of(world: &State, me: Option<PlayerId>) -> Self {
         Self {
+            round: world.round,
             mine: me.and_then(|me| world.player(me)).copied(),
-            waving: matches!(world.phase, Phase::Wave { .. }),
+            phase: Some(world.phase),
             boss: world.enemies.iter().any(|enemy| enemy.kind() == EnemyKind::Shredder),
             threatened: world.strikes.iter().any(|strike| strike.kind.is_hostile()),
+            supplied: world.bonus.is_some(),
+            props: world.props.clone(),
+            sparks: world.sparks.clone(),
         }
     }
 }
