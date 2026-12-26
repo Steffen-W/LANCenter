@@ -150,11 +150,24 @@ impl World {
 
     /// Entfernt einen Spieler. Seine Bomben bleiben liegen.
     pub fn remove(&mut self, id: PlayerId) {
-        self.players.remove(&id);
-        // Der Letzte spielt frei weiter; ein Punkt für eine verlassene Runde wäre geschenkt.
-        if self.players.len() < 2 && matches!(self.phase, Phase::Playing { .. }) {
-            self.phase = Phase::Free;
+        let Some(player) = self.players.remove(&id) else { return };
+        match self.phase {
+            // Ein Punkt für eine verlassene Runde wäre geschenkt. Der Letzte spielt frei
+            // weiter; warten noch andere, beginnt für alle eine neue Runde.
+            Phase::Playing { .. } if self.players.len() < 2 => self.phase = Phase::Free,
+            Phase::Playing { .. } if player.state.alive && self.alive() < 2 => {
+                self.phase = Phase::Over { winner: None, ticks_left: PAUSE_TICKS };
+            }
+            // Sonst stünde dort der Name dessen, der den Platz als Nächster bekommt.
+            Phase::Over { winner: Some(winner), ticks_left } if winner == id => {
+                self.phase = Phase::Over { winner: None, ticks_left };
+            }
+            _ => {}
         }
+    }
+
+    fn alive(&self) -> usize {
+        self.players.values().filter(|player| player.state.alive).count()
     }
 
     /// Führt eine Eingabe aus: bewegen, Extra aufsammeln, Bombe legen. Tote und
@@ -689,6 +702,33 @@ mod tests {
         world.remove(b);
         world.apply(b, drop_bomb());
         assert_eq!(world.bombs, []);
+    }
+
+    #[test]
+    fn leaving_never_gifts_a_point_or_a_wrong_name() {
+        // B geht, C wartet noch auf seine erste Runde: A bekommt dafür keinen Punkt.
+        let mut world = cleared(2);
+        let [a, b] = [0, 1].map(PlayerId);
+        let c = world.spawn().unwrap();
+        assert!(!player(&world, c).alive);
+        world.remove(b);
+        assert_eq!(world.state().phase, Phase::Over { winner: None, ticks_left: PAUSE_TICKS });
+        wait(&mut world, u32::from(PAUSE_TICKS));
+        assert_eq!(world.state().phase, Phase::Playing { ticks_left: ROUND_TICKS });
+        assert_eq!(
+            [a, c].map(|id| (player(&world, id).alive, player(&world, id).score)),
+            [(true, 0); 2]
+        );
+
+        // Geht der Sieger in der Pause, erbt sein Nachfolger am Platz den Sieg nicht.
+        let mut world = cleared(3);
+        world.flames.insert(Tile::containing(player(&world, b).position), 5);
+        world.flames.insert(Tile::containing(player(&world, PlayerId(2)).position), 5);
+        world.advance();
+        assert_eq!(world.state().phase, Phase::Over { winner: Some(a), ticks_left: PAUSE_TICKS });
+        world.remove(a);
+        assert_eq!(world.spawn(), Some(a));
+        assert_eq!(world.state().phase, Phase::Over { winner: None, ticks_left: PAUSE_TICKS });
     }
 
     #[test]

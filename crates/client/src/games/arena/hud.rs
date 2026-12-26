@@ -74,25 +74,25 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
     let large = |text: &str, color| ui.text(text, middle, top + 72.0, 36.0, color, Align::Center);
     let small = |text: &str| ui.text(text, middle, top + 76.0, 13.0, MUTED, Align::Center);
     let medium = |text: &str| ui.text(text, middle, top + 54.0, 22.0, TEXT, Align::Center);
-    match table.state.map(|state| (state.phase, state.round)) {
+    match table.state.map(|state| state.phase) {
         None => {
             title("Bombenarena");
             medium("Einen Moment …");
         }
-        Some((Phase::Free, _)) => {
+        Some(Phase::Free) => {
             title("Bombenarena");
             medium("Freies Spiel");
             small("Ab zwei Spielern geht es um Punkte");
         }
-        Some((phase @ Phase::Playing { .. }, round)) => {
-            title(&format!("Runde {round}"));
+        Some(phase @ Phase::Playing { .. }) => {
+            title("Bombenarena");
             let seconds = phase.seconds_left().unwrap_or_default();
             let whole = seconds.ceil() as u32;
             let color = if seconds <= HURRY_SECONDS { WARNING } else { TEXT };
             large(&format!("{}:{:02}", whole / 60, whole % 60), color);
         }
-        Some((Phase::Over { .. }, round)) => {
-            title(&format!("Runde {round}"));
+        Some(Phase::Over { .. }) => {
+            title("Bombenarena");
             medium("Runde vorbei");
             small("Gleich geht es weiter");
         }

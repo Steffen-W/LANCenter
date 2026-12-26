@@ -9,8 +9,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    FUSE_TICKS, MAX_SPEED_EXTRAS, Obstacles, PLAYER_SPEED, Position, SPEED_PER_EXTRA, TICK_SECONDS,
-    Tile, TileKind, TileSet,
+    FUSE_TICKS, MAX_BOMBS, MAX_EXTRAS, MAX_PLAYERS, MAX_SPEED_EXTRAS, Obstacles, PLAYER_SPEED,
+    Position, SPEED_PER_EXTRA, TICK_SECONDS, Tile, TileKind, TileSet,
 };
 
 /// Platznummer eines Spielers innerhalb eines Spiels.
@@ -116,6 +116,16 @@ pub struct State {
 }
 
 impl State {
+    /// Ob ein Spiel nach den Regeln je so aussehen kann. Ein Zustand aus dem Netz mit
+    /// hunderten Bomben oder doppelten Spielern kostete sonst beim Zeichnen beliebig viel.
+    pub fn is_plausible(&self) -> bool {
+        let ids = || self.players.iter().map(|player| player.id.0);
+        ids().all(|id| usize::from(id) < MAX_PLAYERS)
+            && ids().zip(ids().skip(1)).all(|(id, next)| id < next)
+            && self.bombs.len() <= MAX_PLAYERS * usize::from(MAX_BOMBS)
+            && self.extras.len() <= MAX_EXTRAS
+    }
+
     pub fn player(&self, id: PlayerId) -> Option<&PlayerState> {
         self.players.iter().find(|player| player.id == id)
     }

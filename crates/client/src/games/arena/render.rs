@@ -281,7 +281,12 @@ impl Scenery {
             };
             *seen = true;
             let own = Some(player.id) == shot.me;
-            let position = shot.own.filter(|_| own).unwrap_or(player.position);
+            // Die Vorhersage ist dem gezeigten Zustand voraus. Beim Wechsel der Runde stünde
+            // die eigene Figur sonst schon am Start, während das alte Feld noch zu sehen ist.
+            let near = |ahead: &Position| {
+                (ahead.x - player.position.x).hypot(ahead.y - player.position.y) < LEAP
+            };
+            let position = shot.own.filter(|ahead| own && near(ahead)).unwrap_or(player.position);
             let place = layout::ground(position);
             figure.move_to(place, shot.seconds);
             let color = palette::seat(index);

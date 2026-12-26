@@ -117,10 +117,12 @@ impl Arena {
         }
         self.bomb_wanted |=
             is_key_pressed(KeyCode::Space) || is_mouse_button_pressed(MouseButton::Right);
-        self.goal = is_mouse_button_down(MouseButton::Left)
-            .then(|| stage.pick_ground(ui.pointer()))
-            .flatten()
-            .map(layout::position);
+        // Ein Klick auf die Tafeln daneben soll die Figur nicht losschicken.
+        self.goal = (is_mouse_button_down(MouseButton::Left)
+            && layout::field_area(stage).contains(ui.pointer()))
+        .then(|| stage.pick_ground(ui.pointer()))
+        .flatten()
+        .map(layout::position);
     }
 
     fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>) {

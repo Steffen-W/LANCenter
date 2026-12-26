@@ -40,15 +40,18 @@ impl Interpolator {
     /// Folgt langsam, falls die Uhren verschieden schnell gehen oder der Weg sich ändert.
     const OFFSET_DRIFT: f64 = 0.002;
 
-    /// Nimmt einen Zustand auf. `false`, wenn er veraltet ist.
+    /// Nimmt einen Zustand auf. `false`, wenn er veraltet oder unmöglich ist.
     pub fn push(&mut self, snapshot: &Snapshot) -> bool {
-        if self.snapshots.back().is_some_and(|&(newest, _)| snapshot.tick <= newest) {
+        if self.snapshots.back().is_some_and(|&(newest, _)| snapshot.tick <= newest)
+            || !snapshot.state.is_plausible()
+        {
             return false;
         }
         let offset = f64::from(snapshot.tick) - self.clock;
         let lateness = self.offset - Self::OFFSET_DRIFT - offset;
         if self.snapshots.is_empty() || lateness.abs() > Self::RESYNC_TICKS {
             (self.offset, self.lateness) = (offset, 0.0);
+            self.forget_past();
             self.playback = self.target();
         } else {
             self.offset = offset.max(self.offset - Self::OFFSET_DRIFT);
@@ -59,6 +62,15 @@ impl Interpolator {
         }
         self.snapshots.push_back((snapshot.tick, snapshot.state.clone()));
         true
+    }
+
+    /// Verwirft, was vor dem gerade Gezeigten liegt. Nach einem Sprung der Uhr liefe die
+    /// Darstellung sonst kurz rückwärts: Gesprengtes stünde wieder da und flöge erneut
+    /// in die Luft.
+    fn forget_past(&mut self) {
+        while self.snapshots.get(1).is_some_and(|&(tick, _)| f64::from(tick) <= self.playback) {
+            self.snapshots.pop_front();
+        }
     }
 
     /// Aktuelle Verzögerung in Simulationsschritten.
@@ -80,6 +92,7 @@ impl Interpolator {
         }
         let error = self.target() - (self.playback + elapsed);
         if error.abs() > Self::RESYNC_TICKS {
+            self.forget_past();
             self.playback = self.target();
         } else {
             // Minimal schneller oder langsamer abspielen, das bleibt unsichtbar.
@@ -217,6 +230,44 @@ mod tests {
             last = x;
         }
         (worst, interpolator.delay())
+    }
+
+    #[test]
+    fn impossible_states_are_refused() {
+        let mut crowded = state(1, player(1.0, true));
+        crowded.players.push(player(2.0, true));
+        let mut mined = state(1, player(1.0, true));
+        let bomb = Bomb { tile: Tile::new(0, 0).unwrap(), fuse: 9, range: 2, owner: PlayerId(1) };
+        mined.bombs = vec![bomb; 500];
+        for state in [crowded, mined] {
+            let snapshot = Snapshot { tick: 1, acknowledged_input: 0, state: Arc::new(state) };
+            assert!(!Interpolator::default().push(&snapshot));
+        }
+    }
+
+    #[test]
+    fn the_display_never_runs_backwards_after_a_stall() {
+        // Der ausrichtende Rechner stand still: Seine Uhr hat die Pause nicht mitgezählt.
+        let mut interpolator = Interpolator::default();
+        let mut shown = Vec::new();
+        let mut frame = |interpolator: &mut Interpolator| {
+            interpolator.advance(1.0 / 144.0);
+            shown.extend(interpolator.state().map(|state| state.players[0].position.x));
+        };
+        for tick in 1..=30 {
+            interpolator.push(&snapshot(tick));
+            frame(&mut interpolator);
+            frame(&mut interpolator);
+        }
+        for _ in 0..144 {
+            frame(&mut interpolator);
+        }
+        for tick in 31..=60 {
+            interpolator.push(&snapshot(tick));
+            frame(&mut interpolator);
+            frame(&mut interpolator);
+        }
+        assert!(shown.windows(2).all(|pair| pair[0] <= pair[1]), "{shown:?}");
     }
 
     #[test]
