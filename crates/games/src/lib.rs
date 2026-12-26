@@ -9,6 +9,7 @@
 
 pub mod chess;
 mod connect_four;
+pub mod ludo;
 
 use serde::{Deserialize, Serialize};
 
