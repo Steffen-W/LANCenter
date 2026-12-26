@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use lancenter_arena::{
-    InputPacket, InputQueue, MAX_PLAYERS, PlayerId, Snapshot, TICKS_PER_SNAPSHOT, World,
+    Bot, InputPacket, InputQueue, Level, MAX_PLAYERS, PlayerId, Snapshot, TICKS_PER_SNAPSHOT, World,
 };
 use lancenter_games::{Board, BoardKind, Side};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,11 @@ use crate::{PlayerName, group::MemberId, protocol::Request};
 
 /// So lange bleibt der Platz am Brett nach einem Verbindungsabbruch reserviert.
 pub(crate) const RESERVATION: Duration = Duration::from_secs(45);
+
+/// Namen der Bots, einer je Platz neben dem Starter. Die Vorsilbe verrät sie überall,
+/// wo Namen stehen.
+const BOT_NAMES: [&str; MAX_PLAYERS - 1] =
+    ["Bot Ada", "Bot Ben", "Bot Cleo", "Bot Dirk", "Bot Eva", "Bot Finn", "Bot Gila"];
 
 /// Zufällige Nummer eines Spiels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,12 +45,38 @@ impl GameKind {
     }
 }
 
+/// Wer auf einem Platz sitzt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Occupant {
+    Member(MemberId),
+    /// Computergegner. Er rechnet beim Starter mit und gehört zu keinem Mitglied.
+    Bot(Level),
+}
+
 /// Mitspieler auf seinem Platz.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seat {
     pub id: PlayerId,
-    pub member: MemberId,
+    pub occupant: Occupant,
     pub name: PlayerName,
+}
+
+impl Seat {
+    /// `None` für Bots.
+    pub fn member(&self) -> Option<MemberId> {
+        match self.occupant {
+            Occupant::Member(member) => Some(member),
+            Occupant::Bot(_) => None,
+        }
+    }
+
+    /// Stufe des Bots; `None` für Mitglieder.
+    pub fn bot(&self) -> Option<Level> {
+        match self.occupant {
+            Occupant::Member(_) => None,
+            Occupant::Bot(level) => Some(level),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,12 +111,23 @@ impl MatchInfo {
         }
     }
 
+    /// Ob kein Mitglied mehr dazukommen kann. Bots zählen nicht: Sie machen Platz.
     pub fn is_full(&self) -> bool {
+        self.players.iter().filter(|seat| seat.bot().is_none()).count() >= self.kind().max_players()
+    }
+
+    /// Ob jeder Platz besetzt ist, sei es von einem Bot.
+    pub fn is_crowded(&self) -> bool {
         self.players.len() >= self.kind().max_players()
     }
 
     pub fn seat(&self, member: MemberId) -> Option<&Seat> {
-        self.players.iter().find(|seat| seat.member == member)
+        self.players.iter().find(|seat| seat.member() == Some(member))
+    }
+
+    /// Wer das Spiel ausrichtet: Er sitzt immer auf dem ersten Platz.
+    pub fn starter(&self) -> Option<MemberId> {
+        self.players.first().and_then(Seat::member)
     }
 
     pub fn player(&self, side: Side) -> Option<&Seat> {
@@ -100,13 +142,15 @@ impl MatchInfo {
     pub fn side(&self, member: MemberId) -> Option<Side> {
         [Side::One, Side::Two]
             .into_iter()
-            .find(|&side| self.player(side).is_some_and(|seat| seat.member == member))
+            .find(|&side| self.player(side).is_some_and(|seat| seat.member() == Some(member)))
     }
 
     /// Ob die Angaben von diesem Absender stammen können.
     pub(crate) fn is_plausible(&self, starter: MemberId) -> bool {
+        let bots = self.players.iter().any(|seat| seat.bot().is_some());
         self.players.len() <= self.kind().max_players()
-            && self.players.first().is_some_and(|seat| seat.member == starter)
+            && self.starter() == Some(starter)
+            && (self.kind() == GameKind::Arena || !bots)
     }
 }
 
@@ -158,6 +202,8 @@ impl Hosted {
                     Outcome::Unchanged
                 }
             }
+            Request::AddBot(level) => self.add_bot(from, level),
+            Request::RemoveBot => self.remove_bot(from),
             Request::Rematch => {
                 if self.info.side(from).is_none() {
                     return Outcome::Unchanged;
@@ -181,13 +227,51 @@ impl Hosted {
         if self.info.is_full() {
             return Outcome::Refused;
         }
+        if self.info.is_crowded() {
+            // Ein Mensch geht vor.
+            self.drop_bot();
+        }
         let id = match &mut self.arena {
             Some(arena) => arena.join(),
             None => Some(PlayerId(self.info.players.len() as u8)),
         };
         let Some(id) = id else { return Outcome::Refused };
-        self.info.players.push(Seat { id, member, name });
+        self.info.players.push(Seat { id, occupant: Occupant::Member(member), name });
         Outcome::Changed
+    }
+
+    /// Bots setzt nur der Starter ein, und nur in der Arena.
+    fn add_bot(&mut self, from: MemberId, level: Level) -> Outcome {
+        if self.info.starter() != Some(from) || self.info.is_crowded() {
+            return Outcome::Unchanged;
+        }
+        // Nur unter Bots: Ein Mensch, der sich so nennt, nimmt keinem den Namen weg.
+        let bots = || self.info.players.iter().filter(|seat| seat.bot().is_some());
+        let name = BOT_NAMES.iter().find(|&&name| bots().all(|seat| seat.name.as_str() != name));
+        let id = self.arena.as_mut().and_then(|arena| arena.join_bot(level));
+        let (Some(id), Some(&name)) = (id, name) else { return Outcome::Unchanged };
+        self.info.players.push(Seat { id, occupant: Occupant::Bot(level), name: name.into() });
+        Outcome::Changed
+    }
+
+    fn remove_bot(&mut self, from: MemberId) -> Outcome {
+        if self.info.starter() == Some(from) && self.drop_bot() {
+            Outcome::Changed
+        } else {
+            Outcome::Unchanged
+        }
+    }
+
+    /// Nimmt den zuletzt gekommenen Bot aus dem Spiel.
+    fn drop_bot(&mut self) -> bool {
+        let Some(index) = self.info.players.iter().rposition(|seat| seat.bot().is_some()) else {
+            return false;
+        };
+        let seat = self.info.players.remove(index);
+        if let Some(arena) = &mut self.arena {
+            arena.leave(seat.id);
+        }
+        true
     }
 
     /// Der Mitspieler hat aufgehört oder ist endgültig weg.
@@ -197,7 +281,7 @@ impl Hosted {
         };
         let Some(arena) = &mut self.arena else { return Outcome::Ended };
         arena.leave(id);
-        self.info.players.retain(|seat| seat.member != member);
+        self.info.players.retain(|seat| seat.member() != Some(member));
         Outcome::Changed
     }
 
@@ -224,7 +308,7 @@ impl Hosted {
     pub(crate) fn tick(&mut self) -> Vec<(MemberId, Snapshot)> {
         let Some(arena) = &mut self.arena else { return Vec::new() };
         let snapshots = arena.tick();
-        let members = |id| self.info.players.iter().find(|seat| seat.id == id).map(|s| s.member);
+        let members = |id| self.info.players.iter().find(|seat| seat.id == id)?.member();
         snapshots.into_iter().filter_map(|(id, state)| Some((members(id)?, state))).collect()
     }
 }
@@ -233,12 +317,18 @@ impl Hosted {
 struct Arena {
     world: World,
     queues: BTreeMap<PlayerId, InputQueue>,
+    bots: BTreeMap<PlayerId, Bot>,
     tick: u32,
 }
 
 impl Arena {
     fn new() -> Self {
-        Self { world: World::new(rand::random()), queues: BTreeMap::new(), tick: 0 }
+        Self {
+            world: World::new(rand::random()),
+            queues: BTreeMap::new(),
+            bots: BTreeMap::new(),
+            tick: 0,
+        }
     }
 
     fn join(&mut self) -> Option<PlayerId> {
@@ -247,9 +337,16 @@ impl Arena {
         Some(id)
     }
 
+    fn join_bot(&mut self, level: Level) -> Option<PlayerId> {
+        let id = self.world.spawn()?;
+        self.bots.insert(id, Bot::new(level, rand::random()));
+        Some(id)
+    }
+
     fn leave(&mut self, id: PlayerId) {
         self.world.remove(id);
         self.queues.remove(&id);
+        self.bots.remove(&id);
     }
 
     fn input(&mut self, id: PlayerId, packet: &InputPacket) {
@@ -263,6 +360,15 @@ impl Arena {
         for (&id, queue) in &mut self.queues {
             for input in queue.take_for_tick() {
                 self.world.apply(id, input);
+            }
+        }
+        if !self.bots.is_empty() {
+            // Jeder Bot sieht denselben Stand und gibt wie ein Mensch eine Eingabe je Schritt.
+            let state = self.world.state();
+            for (&id, bot) in &mut self.bots {
+                if let Some(player) = state.player(id) {
+                    self.world.apply(id, bot.step(&state, id, player.position));
+                }
             }
         }
         self.world.advance();
@@ -284,7 +390,7 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use lancenter_arena::{FUSE_TICKS, Input, Phase};
+    use lancenter_arena::{FUSE_TICKS, Input, Level, Phase};
     use lancenter_games::{Move, Status, chess};
 
     use super::*;
@@ -446,6 +552,105 @@ mod tests {
         assert_eq!(over, Some(Some(PlayerId(0))));
     }
 
+    fn bots(hosted: &Hosted) -> Vec<Level> {
+        hosted.info.players.iter().filter_map(Seat::bot).collect()
+    }
+
+    #[test]
+    fn only_the_starter_sets_bots_and_only_in_the_arena() {
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
+        ask(&mut hosted, b, Request::Join);
+        assert_eq!(ask(&mut hosted, b, Request::AddBot(Level::Hard)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, member(), Request::AddBot(Level::Hard)), Outcome::Unchanged);
+        assert_eq!(bots(&hosted), []);
+        for level in Level::ALL {
+            assert_eq!(ask(&mut hosted, a, Request::AddBot(level)), Outcome::Changed);
+        }
+        assert_eq!(bots(&hosted), Level::ALL);
+        let names: Vec<_> = hosted.info.players.iter().map(|seat| seat.name.as_str()).collect();
+        assert_eq!(names, ["A", "X", "Bot Ada", "Bot Ben", "Bot Cleo"]);
+        assert!(hosted.info.is_plausible(a));
+
+        assert_eq!(ask(&mut hosted, b, Request::RemoveBot), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Changed);
+        // Der zuletzt gekommene geht; sein Name ist danach wieder frei.
+        assert_eq!(bots(&hosted), [Level::Easy, Level::Medium]);
+        assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Easy)), Outcome::Changed);
+        assert_eq!(hosted.info.players[4].name.as_str(), "Bot Cleo");
+        for _ in 0..3 {
+            assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Changed);
+        }
+        assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Unchanged);
+        assert_eq!(hosted.info.players.len(), 2);
+
+        let mut board = Hosted::new(CONNECT_FOUR, a, "A".into());
+        assert_eq!(ask(&mut board, a, Request::AddBot(Level::Easy)), Outcome::Unchanged);
+        assert_eq!(board.info.players.len(), 1);
+    }
+
+    #[test]
+    fn a_bot_makes_room_for_a_human() {
+        let a = member();
+        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
+        for _ in 1..MAX_PLAYERS {
+            assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Changed);
+        }
+        assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Unchanged);
+        assert!(hosted.info.is_crowded() && !hosted.info.is_full());
+
+        for left in (0..MAX_PLAYERS - 1).rev() {
+            let human = member();
+            assert_eq!(ask(&mut hosted, human, Request::Join), Outcome::Changed);
+            assert!(hosted.info.seat(human).is_some());
+            assert_eq!((bots(&hosted).len(), hosted.info.players.len()), (left, MAX_PLAYERS));
+            assert!(hosted.info.is_plausible(a));
+        }
+        // Jeder Platz hat eine eigene Figur.
+        let mut ids: Vec<_> = hosted.info.players.iter().map(|seat| seat.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), MAX_PLAYERS);
+        assert!(hosted.info.is_full());
+        assert_eq!(ask(&mut hosted, member(), Request::Join), Outcome::Refused);
+    }
+
+    #[test]
+    fn bots_play_rounds_and_stay_when_humans_come_and_go() {
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
+        ask(&mut hosted, a, Request::AddBot(Level::Hard));
+        ask(&mut hosted, a, Request::AddBot(Level::Easy));
+        ask(&mut hosted, b, Request::Join);
+        let state = |hosted: &mut Hosted| {
+            let states = std::iter::repeat_with(|| hosted.tick()).find(|s| !s.is_empty()).unwrap();
+            // Zustände gehen nur an Menschen.
+            let to: Vec<_> = states.iter().map(|(member, _)| *member).collect();
+            (to, states[0].1.state.clone())
+        };
+        let (to, first) = state(&mut hosted);
+        assert_eq!(to, [a, b]);
+        // Ein Mensch mit Bots spielt Runden wie unter Menschen.
+        assert!(matches!(first.phase, Phase::Playing { .. }));
+        assert_eq!(first.players.len(), 4);
+
+        assert_eq!(hosted.lost(b), Outcome::Changed);
+        assert_eq!(ask(&mut hosted, b, Request::Leave), Outcome::Unchanged);
+        assert_eq!(bots(&hosted), [Level::Hard, Level::Easy]);
+        let (to, _) = state(&mut hosted);
+        assert_eq!(to, [a]);
+
+        // Der Mensch steht still und überlebt deshalb; die Bots laufen und legen Bomben.
+        let bomber = std::iter::repeat_with(|| state(&mut hosted).1)
+            .take(usize::from(FUSE_TICKS))
+            .find_map(|state| state.bombs.first().map(|bomb| bomb.owner));
+        assert!(bomber.is_some_and(|owner| owner != PlayerId(0)));
+        let later = state(&mut hosted).1;
+        let moved =
+            |id| later.player(id).map(|p| p.position) != first.player(id).map(|p| p.position);
+        assert!(!moved(PlayerId(0)) && moved(PlayerId(1)) && moved(PlayerId(2)));
+    }
+
     #[test]
     fn forged_match_information_is_recognised() {
         let (a, b) = (member(), member());
@@ -455,5 +660,31 @@ mod tests {
         let seat = info.players[0].clone();
         info.players.extend([seat.clone(), seat]);
         assert!(!info.is_plausible(a));
+    }
+
+    #[test]
+    fn forged_bot_seats_are_recognised() {
+        let (a, b) = (member(), member());
+        let bot = |id| Seat {
+            id: PlayerId(id),
+            occupant: Occupant::Bot(Level::Hard),
+            name: "Bot Ada".into(),
+        };
+        // Am Brett sitzt nie ein Bot.
+        let mut board = Hosted::new(CONNECT_FOUR, a, "A".into()).info;
+        board.players.push(bot(1));
+        assert!(!board.is_plausible(a));
+
+        let mut arena = Hosted::new(GameKind::Arena, a, "A".into()).info;
+        arena.players.push(bot(1));
+        assert!(arena.is_plausible(a));
+        // Ein Spiel gehört dem, der es ausrichtet, auch wenn darin nur Bots sitzen.
+        assert!(!arena.is_plausible(b));
+        arena.players.remove(0);
+        assert!(!arena.is_plausible(a));
+        // Mehr Plätze als Figuren gibt es auch mit Bots nicht.
+        let mut crowd = Hosted::new(GameKind::Arena, a, "A".into()).info;
+        crowd.players.extend((1..=MAX_PLAYERS as u8).map(bot));
+        assert!(!crowd.is_plausible(a));
     }
 }

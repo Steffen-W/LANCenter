@@ -18,7 +18,7 @@ use macroquad::prelude::*;
 
 use self::{
     effects::Effects,
-    hud::Table,
+    hud::{Table, Wish},
     render::{Scenery, Shot},
 };
 use crate::{scene::Stage, ui::Ui};
@@ -104,7 +104,11 @@ impl Arena {
         let table = Table { view, key, info, state: world, me };
         hud::labels(ui, &stage, &table, &self.scenery, &self.effects);
         drop(stage);
-        hud::sidebar(ui, &table);
+        match hud::sidebar(ui, &table) {
+            Some(Wish::AddBot(level)) => group.add_bot(level),
+            Some(Wish::RemoveBot) => group.remove_bot(),
+            None => {}
+        }
         hud::banner(ui, &table);
         hud::notice(ui, &table, get_time() - self.last_snapshot > STALLED_AFTER);
     }
@@ -117,7 +121,7 @@ impl Arena {
         }
         self.bomb_wanted |=
             is_key_pressed(KeyCode::Space) || is_mouse_button_pressed(MouseButton::Right);
-        // Ein Klick auf die Tafeln daneben soll die Figur nicht losschicken.
+        // Ein Klick auf die Tafeln daneben gilt den Schaltflächen dort.
         self.goal = (is_mouse_button_down(MouseButton::Left)
             && layout::field_area(stage).contains(ui.pointer()))
         .then(|| stage.pick_ground(ui.pointer()))

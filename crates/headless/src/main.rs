@@ -193,7 +193,7 @@ impl Bot {
         };
         let Some(info) = view.match_info(key) else { return };
         match &info.stage {
-            Stage::Arena => self.walk(view, info, tick),
+            Stage::Arena => self.walk(view, info),
             // Vier Züge pro Sekunde, damit man zusehen kann.
             Stage::Board(board) if tick.is_multiple_of(TICK_RATE / 4) => {
                 let mine = info.side(view.me);
@@ -211,7 +211,7 @@ impl Bot {
     }
 
     /// Spielt in der Arena mit.
-    fn walk(&mut self, view: &GroupView, info: &MatchInfo, tick: u32) {
+    fn walk(&mut self, view: &GroupView, info: &MatchInfo) {
         let me = info.seat(view.me).map(|seat| seat.id);
         if self.arena.is_none_or(|(id, _)| id != info.id) {
             self.predictor = Predictor::default();
@@ -229,7 +229,7 @@ impl Bot {
             self.pilot.observe(snapshot.state);
         }
         let Some(me) = me else { return };
-        let input = self.pilot.steer(me, self.predictor.position(0.0), tick);
+        let input = self.pilot.steer(me, self.predictor.position(0.0));
         self.group.send_input(info.id, self.predictor.advance(input, 0.0));
     }
 

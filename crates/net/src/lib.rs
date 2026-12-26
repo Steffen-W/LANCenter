@@ -37,7 +37,7 @@ pub use group::{
 pub use invite::{Invite, InviteError};
 pub use lan::{LanBrowser, LanGroup};
 pub use link::LinkInfo;
-pub use matches::{GameKind, MatchId, MatchInfo, Seat, Stage};
+pub use matches::{GameKind, MatchId, MatchInfo, Occupant, Seat, Stage};
 pub use profile::{Identity, Profile};
 pub use protocol::{MAX_NAME_CHARS, PlayerName};
 pub use update::{Transfer, TransferState, UpdateError};

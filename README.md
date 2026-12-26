@@ -7,7 +7,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 |---|---|
 | Vier gewinnt | 2, alle anderen können zusehen |
 | Schach | 2, alle anderen können zusehen |
-| Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, allein zum Üben |
+| Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 
 ## Spielen
 
@@ -17,6 +17,12 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**.
 
 Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
+
+In der Bombenarena füllt, wer sie gestartet hat, freie Plätze mit Bots: Unter dem
+Spielstand holt ein Klick auf **leicht**, **mittel** oder **schwer** hinter „Bot
+hinzufügen“ einen Bot dieser Stufe, **„Bot entfernen“** schickt den zuletzt gekommenen
+wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt und ein
+Mensch will mitspielen, macht ein Bot Platz.
 
 In der Gruppe sind alle gleichberechtigt. Geht jemand, bleibt sie für die anderen
 bestehen, auch wenn es der Ersteller war. Nur ein laufendes Spiel endet, wenn der geht,
@@ -146,7 +152,7 @@ cargo test --workspace
 | Crate | Aufgabe |
 |---|---|
 | `games` | Regeln der Brettspiele; ohne Netz und Grafik |
-| `arena` | Regeln und Echtzeitlogik der Bombenarena, Vorhersage und Glättung; ohne Netz und Grafik |
+| `arena` | Regeln, Echtzeitlogik und Bots der Bombenarena, Vorhersage und Glättung; ohne Netz und Grafik |
 | `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |

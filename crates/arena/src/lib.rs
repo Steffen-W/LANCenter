@@ -11,13 +11,16 @@
 //! Längen und Positionen zählen in Kacheln: Die Kachel `(x, y)` reicht von `(x, y)` bis
 //! `(x + 1, y + 1)`, `(0, 0)` liegt oben links.
 
+mod bot;
 mod field;
 mod input;
 mod interpolation;
 mod prediction;
+mod rng;
 mod state;
 mod world;
 
+pub use bot::{Bot, Level};
 pub use field::{Obstacles, Position, Tile, TileKind, TileSet, blast, step};
 pub use input::{Input, InputPacket, InputQueue, MAX_INPUTS_PER_PACKET};
 pub use interpolation::Interpolator;
@@ -65,6 +68,9 @@ pub const MAX_EXTRAS: usize = 32;
 
 /// Zeitlimit einer Runde in Schritten (3 min), danach endet sie unentschieden.
 pub const ROUND_TICKS: u16 = 180 * TICK_RATE as u16;
+/// Wer in den ersten Schritten einer Runde dazukommt, spielt sofort mit (5 s). In der Zeit
+/// kommt niemand auch nur in die Nähe eines fremden Startplatzes.
+pub const JOIN_TICKS: u16 = 5 * TICK_RATE as u16;
 /// Pause nach einer Runde, in der das Ergebnis zu sehen ist (3 s).
 pub const PAUSE_TICKS: u16 = 3 * TICK_RATE as u16;
 /// Wer allein spielt, steht so viele Schritte nach seinem Tod wieder am Start (2 s).

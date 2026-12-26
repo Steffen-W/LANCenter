@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Bomb, Extra, ExtraKind, FLAME_TICKS, FUSE_TICKS, GRID_HEIGHT, GRID_WIDTH, Input, MAX_BOMBS,
-    MAX_EXTRAS, MAX_PLAYERS, MAX_RANGE, MAX_SPEED_EXTRAS, Obstacles, PAUSE_TICKS, Phase, PlayerId,
-    PlayerState, Position, RESPAWN_TICKS, ROUND_TICKS, START_BOMBS, START_RANGE, State, Tile,
-    TileSet, blast, step,
+    Bomb, Extra, ExtraKind, FLAME_TICKS, FUSE_TICKS, GRID_HEIGHT, GRID_WIDTH, Input, JOIN_TICKS,
+    MAX_BOMBS, MAX_EXTRAS, MAX_PLAYERS, MAX_RANGE, MAX_SPEED_EXTRAS, Obstacles, PAUSE_TICKS, Phase,
+    PlayerId, PlayerState, Position, RESPAWN_TICKS, ROUND_TICKS, START_BOMBS, START_RANGE, State,
+    Tile, TileSet, blast, rng::Rng, step,
 };
 
 /// Startplätze nach Platznummer: erst die Ecken, gegenüberliegende zuerst, dann die
@@ -36,25 +36,6 @@ fn spawn_position(id: PlayerId) -> Position {
 /// und eine Ecke, hinter der er vor ihr sicher ist.
 fn near_spawn(tile: Tile) -> bool {
     SPAWNS.iter().any(|&(x, y)| tile.x().abs_diff(x) <= 1 && tile.y().abs_diff(y) <= 1)
-}
-
-/// Kleiner Zufallsgenerator (`SplitMix64`). Für ein Spielfeld genügt er, und `core`
-/// bleibt ohne Abhängigkeiten.
-#[derive(Debug)]
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u32 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((mixed ^ (mixed >> 31)) >> 32) as u32
-    }
-
-    fn chance(&mut self, percent: u32) -> bool {
-        self.next() % 100 < percent
-    }
 }
 
 #[derive(Debug)]
@@ -136,11 +117,16 @@ impl World {
     /// voll ist.
     ///
     /// Der zweite Spieler beginnt die erste Runde. Wer in eine Runde hineinplatzt, sieht
-    /// zu und spielt ab der nächsten mit.
+    /// zu und spielt ab der nächsten mit; nur ganz am Anfang ([`JOIN_TICKS`]) ist er
+    /// sofort dabei.
     pub fn spawn(&mut self) -> Option<PlayerId> {
         let id = (0..MAX_PLAYERS as u8).map(PlayerId).find(|id| !self.players.contains_key(id))?;
         let mut player = Player::new(id);
-        player.state.alive = self.phase == Phase::Free;
+        player.state.alive = match self.phase {
+            Phase::Free => true,
+            Phase::Playing { ticks_left } => ticks_left > ROUND_TICKS - JOIN_TICKS,
+            Phase::Over { .. } => false,
+        };
         self.players.insert(id, player);
         if self.phase == Phase::Free && self.players.len() > 1 {
             self.start_round();
@@ -665,6 +651,11 @@ mod tests {
     #[test]
     fn late_joiners_wait_for_the_next_round() {
         let mut world = cleared(2);
+        wait(&mut world, u32::from(JOIN_TICKS) - 1);
+        let prompt = world.spawn().unwrap();
+        assert!(player(&world, prompt).alive, "die Runde hat eben erst begonnen");
+        world.remove(prompt);
+        world.advance();
         let late = world.spawn().unwrap();
         let waiting = player(&world, late);
         assert!(!waiting.alive);
@@ -709,6 +700,7 @@ mod tests {
         // B geht, C wartet noch auf seine erste Runde: A bekommt dafür keinen Punkt.
         let mut world = cleared(2);
         let [a, b] = [0, 1].map(PlayerId);
+        wait(&mut world, u32::from(JOIN_TICKS) + 1);
         let c = world.spawn().unwrap();
         assert!(!player(&world, c).alive);
         world.remove(b);

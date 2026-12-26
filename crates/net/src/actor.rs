@@ -756,6 +756,8 @@ impl Actor {
                 }
             }
             Command::Rematch => self.request(Request::Rematch),
+            Command::AddBot(level) => self.request(Request::AddBot(level)),
+            Command::RemoveBot => self.request(Request::RemoveBot),
             Command::Forget(member) => {
                 if self.peers.get(&member).is_some_and(|peer| peer.link.is_none())
                     && let Some(peer) = self.peers.remove(&member)

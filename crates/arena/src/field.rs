@@ -56,6 +56,11 @@ impl Tile {
         self.0 / GRID_WIDTH
     }
 
+    /// Laufende Nummer, zeilenweise von oben links; kleiner als [`Self::COUNT`].
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
     /// Mittelpunkt der Kachel.
     pub fn center(self) -> Position {
         Position { x: f32::from(self.x()) + 0.5, y: f32::from(self.y()) + 0.5 }
@@ -112,6 +117,11 @@ impl TileSet {
 
     pub fn len(&self) -> usize {
         self.iter().count()
+    }
+
+    /// Ob beide Mengen eine Kachel gemeinsam haben.
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.0.iter().zip(other.0).any(|(own, other)| own & other != 0)
     }
 
     /// Enthaltene Kacheln, zeilenweise von oben links. Überzählige Bits aus dem Netz

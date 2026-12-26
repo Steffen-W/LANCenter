@@ -3,7 +3,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use lancenter_games::{COLUMNS, ConnectFour, Move, ROWS, Side, Status};
-use lancenter_net::{Group, GroupView, MatchInfo, Presence};
+use lancenter_net::{Group, GroupView, MatchInfo, Presence, Seat};
 use macroquad::prelude::*;
 
 use crate::{
@@ -331,7 +331,7 @@ fn headline(ui: &Ui, view: &GroupView, info: &MatchInfo, status: Status) {
     let mine = info.side(view.me);
     let name = |side| info.player(side).map_or("?", |seat| seat.name.as_str());
     let away = |side| {
-        let member = info.player(side).and_then(|seat| view.member(seat.member));
+        let member = info.player(side).and_then(Seat::member).and_then(|id| view.member(id));
         member.is_some_and(|member| !matches!(member.presence, Presence::Me | Presence::Online(_)))
     };
     let absent = [Side::One, Side::Two].into_iter().find(|&side| away(side));
@@ -370,7 +370,7 @@ fn player(ui: &Ui, view: &GroupView, info: &MatchInfo, side: Side, active: bool)
     let seat = info.player(side);
     let name = seat.map_or("noch frei", |seat| seat.name.as_str());
     ui.text(name, middle, 386.0, 18.0, if seat.is_some() { TEXT } else { MUTED }, Align::Center);
-    if seat.is_some_and(|seat| seat.member == view.me) {
+    if seat.and_then(Seat::member) == Some(view.me) {
         ui.text("du", middle, 407.0, 14.0, MUTED, Align::Center);
     }
 }

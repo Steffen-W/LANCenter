@@ -7,9 +7,9 @@ mod common;
 use std::time::Duration;
 
 use common::{Device, code, wait_for, wait_match, wait_online};
-use lancenter_arena::{Input, InputPacket, PLAYER_SPEED, PlayerId, Position, TICK_RATE};
+use lancenter_arena::{Input, InputPacket, Level, PLAYER_SPEED, PlayerId, Position, TICK_RATE};
 use lancenter_games::{Board, BoardKind, Move, Side, Status, chess};
-use lancenter_net::{GameKind, Group, MatchInfo, MatchKey, Stage};
+use lancenter_net::{GameKind, Group, MatchInfo, MatchKey, Seat, Stage};
 
 const CONNECT_FOUR: GameKind = GameKind::Board(BoardKind::ConnectFour);
 
@@ -246,4 +246,33 @@ fn arena_moves_everyone_and_continues_after_an_interruption() {
     let me = id(&a);
     position(&mut b, key, me);
     assert_eq!(b.view().playing, Some(key));
+}
+
+#[test]
+fn bots_join_the_arena_at_the_starters_word_only() {
+    let devices = ["A", "B"].map(Device::new);
+    let [mut a, mut b] = connect(&devices);
+    a.start_match(GameKind::Arena);
+    let (key, _) = wait_match(&b, "Arena", |info| info.kind() == GameKind::Arena);
+    b.join_match(key);
+    wait_match(&a, "beide da", |info| info.players.len() == 2);
+    b.add_bot(Level::Hard);
+    a.add_bot(Level::Easy);
+    let bot = [&a, &b].map(|group| {
+        let (_, info) = wait_match(group, "Bot da", |info| info.players.len() == 3);
+        assert_eq!(info.players[2].bot(), Some(Level::Easy));
+        info.players[2].id
+    })[0];
+    // Für alle ist er eine Figur wie jede andere.
+    position(&mut a, key, bot);
+    position(&mut b, key, bot);
+
+    // Anfragen eines Mitglieds kommen der Reihe nach an: Sind seine Wünsche wirkungslos
+    // geblieben, bis es weg ist, dann bleiben sie es.
+    b.remove_bot();
+    b.leave_match();
+    let (_, info) = wait_match(&a, "Mitspieler weg", |info| info.seat(devices[1].id()).is_none());
+    assert_eq!(info.players.iter().filter_map(Seat::bot).collect::<Vec<_>>(), [Level::Easy]);
+    a.remove_bot();
+    wait_match(&b, "Bot weg", |info| info.players.len() == 1);
 }

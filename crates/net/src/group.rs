@@ -13,7 +13,7 @@ use std::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use lancenter_arena::{InputPacket, Snapshot};
+use lancenter_arena::{InputPacket, Level, Snapshot};
 use lancenter_games::Move;
 use lancenter_update::Version;
 use tokio::sync::{mpsc, watch};
@@ -163,6 +163,8 @@ pub(crate) enum Command {
     LeaveMatch,
     Play(Move),
     Rematch,
+    AddBot(Level),
+    RemoveBot,
     Forget(MemberId),
     FetchUpdate(MemberId, TransferDriver),
     #[cfg(feature = "test-util")]
@@ -211,6 +213,16 @@ impl Group {
 
     pub fn rematch(&self) {
         self.command(Command::Rematch);
+    }
+
+    /// Setzt einen Bot in die selbst gestartete Arena. Von anderen bleibt das ohne Wirkung.
+    pub fn add_bot(&self, level: Level) {
+        self.command(Command::AddBot(level));
+    }
+
+    /// Nimmt den zuletzt gekommenen Bot wieder heraus.
+    pub fn remove_bot(&self) {
+        self.command(Command::RemoveBot);
     }
 
     /// Schickt Eingaben für die Arena. Bei Überlast entfallen sie; das nächste

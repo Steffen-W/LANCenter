@@ -1,6 +1,8 @@
 //! Tafeln und Texte über dem Spielfeld: Spielstand, Zeit, Ergebnis einer Runde.
 
-use lancenter_arena::{ExtraKind, PAUSE_TICKS, Phase, PlayerId, PlayerState, State, TICK_SECONDS};
+use lancenter_arena::{
+    ExtraKind, Level, PAUSE_TICKS, Phase, PlayerId, PlayerState, State, TICK_SECONDS,
+};
 use lancenter_net::{GroupView, MatchInfo, MatchKey, Presence};
 use macroquad::prelude::*;
 
@@ -17,8 +19,10 @@ use crate::{
     ui::{Align, Ui, presence_text},
 };
 
-/// Höhe einer Zeile des Spielstands.
-const ROW: f32 = 40.0;
+/// Höhe einer Zeile des Spielstands. Acht Mitspieler passen so samt allem anderen in die Spalte.
+const ROW: f32 = 38.0;
+/// Höhe einer Zeile, mit der der Starter Bots holt oder wegschickt.
+const CONTROL: f32 = 26.0;
 /// Abstand zwischen den Tafeln und vom Rand einer Tafel zu ihrem Inhalt.
 const GAP: f32 = 12.0;
 const PADDING: f32 = 14.0;
@@ -46,23 +50,40 @@ impl Table<'_> {
     }
 }
 
+/// Was der Starter mit einem Klick an den Bots ändern will.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Wish {
+    AddBot(Level),
+    RemoveBot,
+}
+
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Easy => "leicht",
+        Level::Medium => "mittel",
+        Level::Hard => "schwer",
+    }
+}
+
 /// Die Spalte rechts neben dem Feld: Zeit, Spielstand, eigene Ausstattung.
-pub(super) fn sidebar(ui: &Ui, table: &Table) {
+pub(super) fn sidebar(ui: &Ui, table: &Table) -> Option<Wish> {
     let mut top = SIDEBAR.y;
     top = clock(ui, table, top) + GAP;
-    top = scores(ui, table, top) + GAP;
+    let (bottom, wish) = scores(ui, table, top);
+    top = bottom + GAP;
     let Some(mine) = table.mine() else {
         // Vor dem ersten Zustand ist noch offen, ob man mitspielt.
         if table.me.is_none() && table.state.is_some() {
             let middle = SIDEBAR.x + SIDEBAR.w / 2.0;
             ui.text("Du siehst zu", middle, top + 22.0, 15.0, MUTED, Align::Center);
         }
-        return;
+        return wish;
     };
     equipment(ui, mine, top);
     let hint = |text, y| ui.text(text, SIDEBAR.x + PADDING, y, 13.0, MUTED, Align::Left);
     hint("WASD, Pfeile oder Maus halten: laufen", SIDEBAR.bottom() - 26.0);
     hint("Leertaste oder Rechtsklick: Bombe", SIDEBAR.bottom() - 6.0);
+    wish
 }
 
 /// Restzeit der Runde. Liefert wie alle Tafeln die Höhe ihrer Unterkante.
@@ -100,9 +121,14 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
     area.bottom()
 }
 
-fn scores(ui: &Ui, table: &Table, top: f32) -> f32 {
+/// Spielstand und darunter, nur beim Starter, die Zeilen für Bots.
+fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     let rows = table.info.players.len() as f32;
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0);
+    let hosting = table.key.starter == table.view.me;
+    let add = hosting && !table.info.is_crowded();
+    let remove = hosting && table.info.players.iter().any(|seat| seat.bot().is_some());
+    let controls = f32::from(u8::from(add) + u8::from(remove)) * CONTROL;
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + controls);
     ui.card(area);
     ui.text("Spieler", area.x + PADDING, top + 27.0, 14.0, MUTED, Align::Left);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
@@ -129,9 +155,12 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> f32 {
         let tone = if out { MUTED } else { TEXT };
         ui.text(place.name.as_str(), left, y + 18.0, 15.0, tone, Align::Left);
         // Fürs Spielgefühl zählt nur der Weg zu dem, der das Spiel ausrichtet.
-        let presence = table.view.member(place.member).map(|member| member.presence);
-        let relevant = table.key.starter == table.view.me || place.member == table.key.starter;
-        let status = if out {
+        let member = place.member();
+        let presence = member.and_then(|id| table.view.member(id)).map(|member| member.presence);
+        let relevant = hosting || member == Some(table.key.starter);
+        let status = if let Some(level) = place.bot() {
+            Some((format!("Computer, {}", level_name(level)), MUTED))
+        } else if out {
             Some(("wartet auf die nächste Runde".into(), MUTED))
         } else {
             presence.filter(|&p| relevant || p == Presence::Me).map(presence_text)
@@ -149,7 +178,23 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> f32 {
             ui.text(&score, area.right() - PADDING - 4.0, y + 25.0, 20.0, tone, Align::Right);
         }
     }
-    area.bottom()
+
+    let mut wish = None;
+    let mut line = top + 40.0 + rows * ROW + 20.0;
+    if add {
+        ui.text("Bot hinzufügen:", area.x + PADDING, line, 12.0, MUTED, Align::Left);
+        // Ein Klick auf die Stufe holt ihn; so braucht die Wahl keinen eigenen Schalter.
+        for (level, x) in Level::ALL.into_iter().zip([113.0, 158.0, 206.0]) {
+            if ui.link(area.x + x, line, level_name(level)) {
+                wish = Some(Wish::AddBot(level));
+            }
+        }
+        line += CONTROL;
+    }
+    if remove && ui.link(area.x + PADDING, line, "Bot entfernen") {
+        wish = Some(Wish::RemoveBot);
+    }
+    (area.bottom(), wish)
 }
 
 /// Was die eigene Figur gesammelt hat, in den Farben der Extras auf dem Feld.

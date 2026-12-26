@@ -8,7 +8,7 @@ use std::{fmt, io, time::Duration};
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
-use lancenter_arena::{InputPacket, Snapshot};
+use lancenter_arena::{InputPacket, Level, Snapshot};
 use lancenter_games::Move;
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -159,6 +159,10 @@ pub(crate) enum Request {
         action: Move,
     },
     Rematch,
+    /// Nur vom Starter: ein Bot dieser Stufe kommt in die Arena.
+    AddBot(Level),
+    /// Nur vom Starter: der zuletzt gekommene Bot geht.
+    RemoveBot,
 }
 
 /// Unzuverlässige Nachrichten der Arena. Die Spielnummer sortiert Nachzügler aus.

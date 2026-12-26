@@ -48,7 +48,8 @@ impl Table<'_> {
 
     /// Ob die Verbindung zu diesem Spieler gerade fehlt.
     fn is_away(&self, color: Color) -> bool {
-        let member = self.seat(color).and_then(|seat| self.view.member(seat.member));
+        let member =
+            self.seat(color).and_then(Seat::member).and_then(|member| self.view.member(member));
         member.is_some_and(|member| !matches!(member.presence, Presence::Me | Presence::Online(_)))
     }
 }
@@ -127,7 +128,7 @@ pub(super) fn players(ui: &Ui, table: &Table) -> [Portrait; 2] {
             Color::White => "Weiß",
             Color::Black => "Schwarz",
         };
-        let own = seat.is_some_and(|seat| seat.member == table.view.me);
+        let own = seat.is_some_and(|seat| seat.member() == Some(table.view.me));
         let role = if own { format!("{role} · du") } else { role.to_owned() };
         ui.text(&role, middle, area.y + 125.0, 14.0, MUTED, Align::Center);
         // Ein helleres Feld hinter dem König, damit auch der dunkle sich abhebt.
