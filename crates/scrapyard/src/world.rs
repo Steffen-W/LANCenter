@@ -2,12 +2,16 @@
 //!
 //! - [`flow`]: der Weg aller Maschinen zum nächsten Spieler
 //! - [`machines`]: Werte und Verhalten der Maschinen, Funkenkugeln
+//! - [`strikes`]: angekündigte Einschläge
+//! - [`supplies`]: Munitionskisten und Superkisten
 //! - [`weapons`]: Schüsse, Hingestelltes, Explosionen
 //!
-//! Hier stehen Spieler, Kisten und der Ablauf von Wellen und Runden.
+//! Hier stehen Spieler, Rettung und der Ablauf von Wellen und Runden.
 
 mod flow;
 mod machines;
+mod strikes;
+mod supplies;
 mod weapons;
 
 #[cfg(test)]
@@ -20,12 +24,14 @@ use lancenter_realtime::Rng;
 use self::{
     flow::Flow,
     machines::{Ball, Machine},
+    strikes::Pending,
     weapons::Item,
 };
 use crate::{
-    BREAK_TICKS, Event, EventKind, Input, Layout, MAX_CRATES, MAX_ENEMIES, MAX_EVENTS, MAX_PLAYERS,
-    OVER_TICKS, Obstacles, PLAYER_HEALTH, PLAYER_SPEED, Phase, PlayerId, PlayerState, Position,
-    PropKind, STREAK_TICKS, State, TICK_RATE, TICKS_PER_SNAPSHOT, Tile, Weapon, step,
+    Action, BREAK_TICKS, Bonus, CHOICE_TICKS, EnemyKind, Event, EventKind, GRENADES, Input, Layout,
+    MAX_ENEMIES, MAX_EVENTS, MAX_PLAYERS, OVER_TICKS, Obstacles, PLAYER_HEALTH, Phase, PlayerId,
+    PlayerState, Position, PropKind, RESCUE_TICKS, STREAK_TICKS, State, TICK_RATE,
+    TICKS_PER_SNAPSHOT, Tile, Upgrades, Weapon, step,
 };
 
 /// Nach so vielen Schritten ohne Treffer (4 s) kommt je Abstand ein Leben zurück (5 je s).
@@ -33,8 +39,11 @@ const CALM_TICKS: u16 = 4 * TICK_RATE as u16;
 const HEAL_INTERVAL: u16 = TICK_RATE as u16 / 5;
 /// Eine abgelaufene Serie verliert in diesem Abstand je eine Stufe (0,3 s).
 const DECAY_TICKS: u8 = 18;
-/// Eine geleerte Kiste ist nach 15 s ersetzt.
-const CRATE_TICKS: u16 = 15 * TICK_RATE as u16;
+/// Haben alle eine Karte genommen, dauert die Pause höchstens noch so lange (1,5 s).
+const READY_TICKS: u16 = 90;
+/// So dicht muss ein Retter stehen, und mit so viel Leben steht der Gerettete auf.
+const RESCUE_REACH: f32 = 1.3;
+const RESCUED_HEALTH: u8 = 40;
 /// So viele Schritte bleibt ein Ereignis in den Zuständen stehen.
 const EVENT_TICKS: u8 = 8;
 
@@ -68,18 +77,39 @@ impl Player {
             streak: 0,
             streak_ticks: 0,
             score: 0,
+            wrecks: 0,
+            rescues: 0,
+            rescue: 0,
+            grenades: 0,
+            turret: false,
+            upgrades: Upgrades::default(),
+            chosen: true,
         };
         let ammo = [0; Weapon::ALL.len()];
         Self { state, ammo, cooldown: 0, place_cooldown: 0, calm: CALM_TICKS, decay: DECAY_TICKS }
     }
 
-    /// Schickt einen Ausgefallenen zurück aufs Feld. Wer noch steht, bleibt, wo er ist.
-    fn revive(&mut self, layout: Layout) {
+    /// Bereitet auf die nächste Welle vor. Ausgefallene kehren an ihren Start zurück, wer
+    /// noch steht, bleibt, wo er ist.
+    fn prepare(&mut self, layout: Layout, wave: u16) {
         if !self.state.alive() {
             self.state.position = start(self.state.id, layout);
-            self.state.health = PLAYER_HEALTH;
-            self.calm = CALM_TICKS;
+            self.stand_up(PLAYER_HEALTH);
         }
+        self.state.grenades = GRENADES;
+        self.state.chosen = wave == 1;
+    }
+
+    fn stand_up(&mut self, health: u8) {
+        (self.state.health, self.state.rescue) = (health, 0);
+    }
+
+    /// `false`, wenn es diese Karte nicht gibt.
+    fn choose(&mut self, card: usize, round: u16, wave: u16) -> bool {
+        let Some(&upgrade) = self.state.offer(round, wave).get(card) else { return false };
+        self.state.upgrades.raise(upgrade);
+        self.state.chosen = true;
+        true
     }
 
     fn ammo_mut(&mut self, weapon: Weapon) -> Option<&mut u8> {
@@ -91,7 +121,7 @@ impl Player {
     }
 
     fn hurt(&mut self, damage: u8) {
-        self.state.health = self.state.health.saturating_sub(damage);
+        self.state.health = self.state.health.saturating_sub(self.state.upgrades.absorb(damage));
         self.calm = 0;
         if !self.state.alive() {
             (self.state.streak, self.state.streak_ticks) = (0, 0);
@@ -100,10 +130,10 @@ impl Player {
 
     /// Ein Abschuss verlängert die Serie, zählt mit ihr als Faktor und schaltet Waffen frei.
     fn reward(&mut self, base: u32) {
+        self.state.streak = self.state.streak.saturating_add(1);
+        self.state.streak_ticks = STREAK_TICKS;
+        self.score(base);
         let state = &mut self.state;
-        state.streak = state.streak.saturating_add(1);
-        state.streak_ticks = STREAK_TICKS;
-        state.score = state.score.saturating_add(base * u32::from(state.streak));
         let before = state.unlocked;
         for (weapon, ammo) in Weapon::ALL.into_iter().zip(&mut self.ammo) {
             if weapon > before && weapon.unlocked_at() <= state.streak {
@@ -113,6 +143,12 @@ impl Player {
         }
     }
 
+    fn score(&mut self, base: u32) {
+        let state = &mut self.state;
+        state.wrecks = state.wrecks.saturating_add(1);
+        state.score = state.score.saturating_add(base * u32::from(state.streak.max(1)));
+    }
+
     fn rest(&mut self) {
         self.cooldown = self.cooldown.saturating_sub(1);
         self.place_cooldown = self.place_cooldown.saturating_sub(1);
@@ -120,8 +156,9 @@ impl Player {
             return;
         }
         self.calm = self.calm.saturating_add(1);
-        if self.calm >= CALM_TICKS + HEAL_INTERVAL {
-            self.calm = CALM_TICKS;
+        let calm = self.state.upgrades.repair_ticks(CALM_TICKS);
+        if self.calm >= calm + self.state.upgrades.repair_ticks(HEAL_INTERVAL) {
+            self.calm = calm;
             self.state.health = self.state.health.saturating_add(1).min(PLAYER_HEALTH);
         }
         if self.state.streak_ticks > 0 {
@@ -144,10 +181,20 @@ fn start(id: PlayerId, layout: Layout) -> Position {
     Position { x: f32::from(x) + 0.5, y: f32::from(y) + 0.5 }
 }
 
-/// Zahl der Maschinen einer Welle.
+/// Jede fünfte Welle führt ein Schredder an.
+fn is_boss_wave(wave: u16) -> bool {
+    wave.is_multiple_of(5)
+}
+
+/// Faktor auf das Leben des Schredders: 1 für einen Einzelnen in der fünften Welle.
+fn boss_toughness(wave: u16, players: usize) -> f32 {
+    (players as f32 + 1.0) * f32::from(wave) / 10.0
+}
+
+/// Zahl der Maschinen einer Welle. Mit einem Schredder kommen nur halb so viele.
 fn wave_size(wave: u16, players: usize) -> u16 {
-    let base = 6 + 3 * u32::from(wave);
-    let size = base * (players.max(1) as u32 + 1) / 2;
+    let base = 7 + 2 * u32::from(wave);
+    let size = base * (players.max(1) as u32 + 1) / if is_boss_wave(wave) { 4 } else { 2 };
     u16::try_from(size).unwrap_or(u16::MAX)
 }
 
@@ -178,9 +225,13 @@ pub struct World {
     balls: Vec<Ball>,
     next_ball: u8,
     items: Vec<Item>,
+    strikes: Vec<Pending>,
     crates: Vec<Tile>,
     /// Schritte, bis geleerte Kisten ersetzt werden.
     restock: Vec<u16>,
+    bonus: Option<Bonus>,
+    /// Schritte, bis die Superkiste dieser Welle erscheint. `None`, wenn keine mehr kommt.
+    bonus_due: Option<u16>,
     /// Ereignisse und wie viele Schritte sie noch gemeldet werden.
     events: Vec<(Event, u8)>,
     next_event: u8,
@@ -210,8 +261,11 @@ impl lancenter_realtime::World for World {
             balls: Vec::new(),
             next_ball: 0,
             items: Vec::new(),
+            strikes: Vec::new(),
             crates: Vec::new(),
             restock: Vec::new(),
+            bonus: None,
+            bonus_due: None,
             events: Vec::new(),
             next_event: 0,
             obstacles: Obstacles::default(),
@@ -228,7 +282,7 @@ impl lancenter_realtime::World for World {
         let id = (0..MAX_PLAYERS as u8).map(PlayerId).find(|id| !self.players.contains_key(id))?;
         let mut player = Player::new(id, self.layout);
         if matches!(self.phase, Phase::Break { .. }) {
-            player.revive(self.layout);
+            player.prepare(self.layout, self.wave);
         }
         self.players.insert(id, player);
         Some(id)
@@ -241,29 +295,34 @@ impl lancenter_realtime::World for World {
             return;
         }
         // Den Platz kann gleich jemand anders bekommen.
-        for item in self.items.iter_mut().filter(|item| item.owner == Some(id)) {
-            item.owner = None;
+        let owners = self.items.iter_mut().map(|item| &mut item.owner);
+        for owner in owners.chain(self.strikes.iter_mut().map(|pending| &mut pending.by)) {
+            owner.take_if(|owner| *owner == id);
         }
         if self.players.is_empty() {
             self.start_round();
         }
     }
 
-    /// Führt eine Eingabe aus: laufen, zielen, Kiste leeren, feuern. Ausgefallene und
+    /// Führt eine Eingabe aus: laufen, zielen, Kisten leeren, handeln. Ausgefallene und
     /// Unbekannte bleiben ohne Wirkung.
     fn apply(&mut self, id: PlayerId, input: Input) {
         let Some(player) = self.players.get_mut(&id).filter(|player| player.state.alive()) else {
             return;
         };
         let state = &mut player.state;
-        state.position = step(state.position, input, PLAYER_SPEED, &self.obstacles);
+        state.position = step(state.position, input, state.upgrades.speed(), &self.obstacles);
         state.aim = input.aim;
         if input.weapon <= state.unlocked {
             state.weapon = input.weapon;
         }
         self.collect(id);
-        if input.fire {
-            self.fire(id);
+        match input.action {
+            Action::Idle => {}
+            Action::Fire => self.fire(id),
+            Action::Place => self.place(id),
+            Action::Throw => self.throw_grenade(id),
+            Action::Choose(card) => self.choose(id, usize::from(card)),
         }
     }
 
@@ -282,6 +341,9 @@ impl lancenter_realtime::World for World {
         self.move_machines();
         self.move_balls();
         self.trip_mines();
+        self.run_turrets();
+        self.land_strikes();
+        self.rescue();
         self.referee();
     }
 
@@ -301,6 +363,8 @@ impl lancenter_realtime::World for World {
             sparks: self.balls.iter().map(Ball::state).collect(),
             props: self.items.iter().map(|item| item.state()).collect(),
             crates: self.crates.clone(),
+            bonus: self.bonus,
+            strikes: self.strikes.iter().map(|pending| pending.strike).collect(),
             events: self.events.iter().map(|&(event, _)| event).collect(),
         }
     }
@@ -325,65 +389,51 @@ impl World {
         self.events.push((Event { number: self.next_event, kind }, EVENT_TICKS));
     }
 
-    fn is_gate(&self, tile: Tile) -> bool {
-        self.layout.gates().contains(&(tile.x(), tile.y()))
-    }
-
     /// Nach jeder Änderung an `items` oder `layout`.
     fn rebuild_obstacles(&mut self) {
         let solid = self.items.iter().filter(|item| item.kind != PropKind::Mine);
         self.obstacles = Obstacles::new(self.layout, solid.map(|item| item.tile));
     }
 
-    // ----- Kisten -----
-
-    /// Eine Kiste füllt eine zufällige freigeschaltete Waffe auf. Wer nichts davon hätte,
-    /// lässt sie stehen.
-    fn collect(&mut self, id: PlayerId) {
-        let Some(player) = self.players.get_mut(&id) else { return };
-        let tile = Tile::containing(player.state.position);
-        let Some(index) = self.crates.iter().position(|&place| place == tile) else { return };
-        let wanting: Vec<_> = Weapon::ALL
-            .into_iter()
-            .zip(player.ammo)
-            .filter(|&(weapon, ammo)| {
-                weapon <= player.state.unlocked && weapon.capacity().is_some_and(|full| ammo < full)
-            })
-            .map(|(weapon, _)| weapon)
-            .collect();
-        let Some(weapon) = self.rng.pick(&wanting) else { return };
-        if let (Some(ammo), Some(full)) = (player.ammo_mut(weapon), weapon.capacity()) {
-            *ammo = full;
-        }
-        self.crates.swap_remove(index);
-        self.restock.push(CRATE_TICKS);
-        self.report(EventKind::Refill { by: id, weapon });
-    }
-
-    /// Hält eine Kiste je zwei Spieler bereit.
-    fn supply(&mut self) {
-        let wanted = self.players.len().div_ceil(2).clamp(1, MAX_CRATES);
-        self.restock.retain_mut(|ticks| {
-            *ticks = ticks.saturating_sub(1);
-            *ticks > 0
-        });
-        if self.crates.len() + self.restock.len() >= wanted {
+    /// Wer lange genug neben einem Ausgefallenen steht, holt ihn zurück. Geht er zu früh,
+    /// schwindet der Fortschritt wieder.
+    fn rescue(&mut self) {
+        if !matches!(self.phase, Phase::Wave { .. }) {
             return;
         }
-        // Trifft der Zufall nichts Freies, folgt der nächste Versuch im nächsten Schritt.
-        let index = self.rng.draw() % Tile::COUNT as u32;
-        let Ok(tile) = Tile::try_from(index as u16) else { return };
-        let free = !self.layout.is_wall(tile)
-            && !self.is_gate(tile)
-            && !self.crates.contains(&tile)
-            && self.items.iter().all(|item| item.tile != tile)
-            && self.alive().all(|player| Tile::containing(player.position) != tile);
-        if free {
-            self.crates.push(tile);
+        let helpers: Vec<_> = self.alive().map(|player| (player.id, player.position)).collect();
+        let mut rescuers = Vec::new();
+        for player in self.players.values_mut().filter(|player| !player.state.alive()) {
+            let place = player.state.position;
+            let helper = helpers.iter().find(|(_, at)| at.distance(place) < RESCUE_REACH);
+            let Some(&(helper, _)) = helper else {
+                player.state.rescue = player.state.rescue.saturating_sub(1);
+                continue;
+            };
+            player.state.rescue += 1;
+            if player.state.rescue >= RESCUE_TICKS {
+                player.stand_up(RESCUED_HEALTH);
+                rescuers.push(helper);
+            }
+        }
+        for id in rescuers {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.state.rescues = player.state.rescues.saturating_add(1);
+            }
         }
     }
 
     // ----- Ablauf -----
+
+    /// Nimmt eine Karte. Haben alle gewählt, geht es bald weiter.
+    fn choose(&mut self, id: PlayerId, card: usize) {
+        let Phase::Break { ticks_left } = self.phase else { return };
+        let Some(player) = self.players.get_mut(&id) else { return };
+        let done = |player: &Player| player.state.offer(self.round, self.wave).is_empty();
+        if player.choose(card, self.round, self.wave) && self.players.values().all(done) {
+            self.phase = Phase::Break { ticks_left: ticks_left.min(READY_TICKS) };
+        }
+    }
 
     /// Lässt die wartenden Maschinen nach und nach durch die Tore.
     fn arrive(&mut self) {
@@ -401,7 +451,11 @@ impl World {
         while self.machines.iter().any(|machine| machine.id == self.next_machine) {
             self.next_machine = self.next_machine.wrapping_add(1);
         }
-        self.machines.push(Machine::new(self.next_machine, kind, gate.center()));
+        let toughness = match kind {
+            EnemyKind::Shredder => boss_toughness(self.wave, self.players.len()),
+            _ => 1.0,
+        };
+        self.machines.push(Machine::new(self.next_machine, kind, gate.center(), toughness));
         self.next_machine = self.next_machine.wrapping_add(1);
         self.pending -= 1;
         self.vanguard = false;
@@ -416,6 +470,10 @@ impl World {
                 self.phase = Phase::Over { ticks_left: OVER_TICKS };
             }
             Phase::Break { ticks_left } if ticks_left <= 1 => {
+                for player in self.players.values_mut() {
+                    player.choose(0, self.round, self.wave);
+                }
+                self.schedule_bonus();
                 self.pending = wave_size(self.wave, self.players.len());
                 (self.vanguard, self.arrival) = (true, 0);
                 self.phase = Phase::Wave { remaining: self.pending };
@@ -430,10 +488,13 @@ impl World {
     }
 
     fn start_break(&mut self) {
-        self.phase = Phase::Break { ticks_left: BREAK_TICKS };
+        let ticks_left = if self.wave == 1 { BREAK_TICKS } else { CHOICE_TICKS };
+        self.phase = Phase::Break { ticks_left };
         self.balls.clear();
+        self.strikes.clear();
+        self.bonus = None;
         for player in self.players.values_mut() {
-            player.revive(self.layout);
+            player.prepare(self.layout, self.wave);
         }
     }
 

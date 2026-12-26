@@ -3,7 +3,10 @@ use std::{collections::BTreeSet, time::Instant};
 use lancenter_realtime::World as _;
 
 use super::*;
-use crate::{EnemyKind, GRID_HEIGHT, GRID_WIDTH, MAX_PROPS, MAX_SPARKS, PLAYER_SIZE, TICK_SECONDS};
+use crate::{
+    BonusKind, GRID_HEIGHT, GRID_WIDTH, MAX_CRATES, MAX_PROPS, MAX_SPARKS, MAX_STRIKES,
+    PLAYER_SIZE, TICK_SECONDS, Upgrade,
+};
 
 const ME: PlayerId = PlayerId(0);
 const RIGHT: f32 = 0.0;
@@ -36,7 +39,7 @@ fn at(x: f32, y: f32) -> Position {
 fn put(world: &mut World, kind: EnemyKind, position: Position) -> u8 {
     let id = world.next_machine;
     world.next_machine += 1;
-    world.machines.push(Machine::new(id, kind, position));
+    world.machines.push(Machine::new(id, kind, position, 1.0));
     id
 }
 
@@ -72,7 +75,7 @@ fn arm(world: &mut World, position: Position) {
 }
 
 fn shoot(world: &mut World, weapon: Weapon, angle: f32) {
-    world.apply(ME, Input::default().aiming(angle).holding(weapon).firing(true));
+    world.apply(ME, Input::default().aiming(angle).holding(weapon).acting(Action::Fire));
 }
 
 #[test]
@@ -100,7 +103,8 @@ fn an_empty_world_rests_and_starts_afresh() {
 #[test]
 fn waves_grow_with_number_and_players() {
     assert_eq!(wave_size(1, 1), 9);
-    assert_eq!(wave_size(2, 1), 12);
+    assert_eq!(wave_size(5, 1), 8, "halb so viele wie ohne Schredder");
+    assert_eq!(wave_size(2, 1), 11);
     assert_eq!(wave_size(1, 2), 13);
     assert_eq!(wave_size(1, 3), 18);
     assert_eq!(wave_size(u16::MAX, 8), u16::MAX);
@@ -120,13 +124,13 @@ fn a_wave_arrives_completely_and_ends_when_all_are_wrecked() {
         }
     }
     assert_eq!(wrecked.len(), 9);
-    assert_eq!(world.state().phase, Phase::Break { ticks_left: BREAK_TICKS });
+    assert_eq!(world.state().phase, Phase::Break { ticks_left: CHOICE_TICKS });
 }
 
 #[test]
 fn no_more_machines_than_allowed_the_rest_follows() {
     let mut world = world(8);
-    world.wave = 50;
+    world.wave = 51;
     wait(&mut world, u32::from(BREAK_TICKS));
     for _ in 0..3000 {
         world.players.values_mut().for_each(|player| player.state.health = 100);
@@ -151,10 +155,11 @@ fn stronger_kinds_appear_with_later_waves() {
             .filter(|&kind| all.clone().any(|other| other == kind))
             .collect()
     };
-    assert_eq!((kinds(3).len(), kinds(4).len(), kinds(6).len(), kinds(10).len()), (1, 2, 3, 4));
-    assert_eq!(machines::kind_for(4, true, 99), EnemyKind::Runner);
-    assert_eq!(machines::kind_for(6, true, 99), EnemyKind::Welder);
-    assert_eq!(machines::kind_for(10, true, 99), EnemyKind::Press);
+    assert_eq!([1, 2, 4, 6].map(|wave| kinds(wave).len()), [1, 2, 3, 4]);
+    assert_eq!(machines::kind_for(2, true, 99), EnemyKind::Runner);
+    assert_eq!(machines::kind_for(4, true, 99), EnemyKind::Welder);
+    assert_eq!(machines::kind_for(6, true, 99), EnemyKind::Press);
+    assert_eq!(machines::kind_for(10, true, 99), EnemyKind::Shredder);
 }
 
 #[test]
@@ -413,7 +418,7 @@ fn crates_refill_one_unlocked_weapon_and_come_back() {
     assert!(full(Weapon::RapidRiveter) != full(Weapon::Scatter), "genau eine");
     assert_eq!(player.ammo(Weapon::Barrel), 0, "noch nicht frei");
     world.phase = Phase::Break { ticks_left: u16::MAX };
-    wait(&mut world, u32::from(CRATE_TICKS) - 1);
+    wait(&mut world, u32::from(supplies::CRATE_TICKS) - 1);
     assert_eq!(world.crates.len(), 0);
     wait(&mut world, 60);
     assert_eq!(world.crates.len(), 1);
@@ -558,6 +563,7 @@ fn assert_valid(world: &World) {
     let state = world.state();
     assert!(state.enemies.len() <= MAX_ENEMIES && state.props.len() <= MAX_PROPS);
     assert!(state.sparks.len() <= MAX_SPARKS && state.crates.len() <= MAX_CRATES);
+    assert!(state.strikes.len() <= MAX_STRIKES && state.is_plausible());
     assert!(state.events.len() <= MAX_EVENTS && state.players.len() <= MAX_PLAYERS);
     let inside = |position: Position| {
         let half = PLAYER_SIZE / 2.0 - 1e-3;
@@ -598,7 +604,12 @@ fn play(seed: u64, players: usize) -> u16 {
             let input = Input::towards(dx * away + wobble, dy * away - wobble)
                 .aiming(dy.atan2(dx))
                 .holding(weapon)
-                .firing(near.is_some());
+                .acting(match rng.draw() % 60 {
+                    _ if near.is_none() => Action::Choose(0),
+                    0 => Action::Throw,
+                    1 => Action::Place,
+                    _ => Action::Fire,
+                });
             world.apply(state.id, input);
         }
         world.advance();
@@ -626,7 +637,7 @@ fn long_games_stay_valid_and_make_progress() {
 #[test]
 fn a_full_step_is_cheap() {
     let mut world = world(MAX_PLAYERS);
-    world.wave = 60;
+    world.wave = 61;
     let steps = 60;
     let batch = |world: &mut World| {
         let begin = Instant::now();
@@ -634,7 +645,10 @@ fn a_full_step_is_cheap() {
             for id in (0..MAX_PLAYERS as u8).map(PlayerId) {
                 world.players.get_mut(&id).unwrap().state.health = PLAYER_HEALTH;
                 let turn = (tick / 40 + u32::from(id.0)) as f32;
-                world.apply(id, Input::towards(turn.cos(), turn.sin()).aiming(turn).firing(true));
+                world.apply(
+                    id,
+                    Input::towards(turn.cos(), turn.sin()).aiming(turn).acting(Action::Fire),
+                );
             }
             world.advance();
             world.state();
@@ -670,6 +684,7 @@ fn prediction_follows_the_real_world() {
 
     let mut world = quiet(1);
     arm(&mut world, at(13.5, 9.5));
+    world.players.get_mut(&ME).unwrap().state.upgrades.raise(Upgrade::Speed);
     let (mut predictor, mut queue) = (Predictor::default(), InputQueue::default());
     let mut in_flight = std::collections::VecDeque::new();
     let (mut placed, mut farthest) = (0, 0.0f32);
@@ -680,7 +695,7 @@ fn prediction_follows_the_real_world() {
             Input::towards(turn.cos(), turn.sin())
                 .aiming(turn)
                 .holding(Weapon::Barricade)
-                .firing(tick % 90 == 0)
+                .acting(if tick % 90 == 0 { Action::Fire } else { Action::Idle })
         } else {
             Input::default()
         };
@@ -722,7 +737,7 @@ fn a_new_player_does_not_inherit_what_the_previous_one_placed() {
     world.items.push(Item::new(Tile::new(8, 9).unwrap(), PropKind::Mine, Some(leaves)));
     world.remove(leaves);
     assert_eq!(world.spawn(), Some(leaves));
-    world.players.get_mut(&leaves).unwrap().revive(Layout::Yard);
+    world.players.get_mut(&leaves).unwrap().prepare(Layout::Yard, 1);
     put(&mut world, EnemyKind::Collector, at(8.5, 9.5));
     world.advance();
     assert!(world.machines.is_empty(), "die Mine wirkt weiter");
@@ -750,4 +765,244 @@ fn explosions_are_reported_even_among_many_wrecks() {
     let events = world.state().events;
     assert_eq!(events.len(), MAX_EVENTS);
     assert!(events.iter().any(|event| matches!(event.kind, EventKind::Explosion { .. })));
+}
+
+fn player(world: &mut World, id: PlayerId) -> &mut Player {
+    world.players.get_mut(&id).unwrap()
+}
+
+fn act(world: &mut World, action: Action) {
+    world.apply(ME, Input::default().acting(action));
+}
+
+fn grant(world: &mut World, kind: BonusKind) {
+    let tile = Tile::containing(me(world).position);
+    world.bonus = Some(Bonus { tile, kind });
+    world.apply(ME, Input::default());
+}
+
+#[test]
+fn a_teammate_next_to_a_fallen_player_brings_them_back() {
+    let mut world = quiet(2);
+    let other = PlayerId(1);
+    arm(&mut world, at(5.5, 9.5));
+    player(&mut world, other).state.position = at(6.5, 9.5);
+    player(&mut world, other).hurt(200);
+    wait(&mut world, 60);
+    player(&mut world, ME).state.position = at(9.5, 9.5);
+    wait(&mut world, 20);
+    assert_eq!(world.state().player(other).unwrap().rescue, 40, "schwindet wieder");
+    player(&mut world, ME).state.position = at(5.5, 9.5);
+    wait(&mut world, u32::from(RESCUE_TICKS) - 41);
+    assert!(!world.state().player(other).unwrap().alive());
+    world.advance();
+    let state = world.state();
+    let saved = state.player(other).unwrap();
+    assert_eq!((saved.health, saved.rescue, saved.position), (RESCUED_HEALTH, 0, at(6.5, 9.5)));
+    assert_eq!(me(&world).rescues, 1);
+}
+
+#[test]
+fn everyone_takes_one_card_and_the_break_then_ends_early() {
+    let mut world = quiet(2);
+    world.pending = 0;
+    world.advance();
+    assert_eq!(world.phase, Phase::Break { ticks_left: CHOICE_TICKS });
+    let cards = world.state().offer(ME);
+    assert_eq!(cards.len(), 3);
+    act(&mut world, Action::Choose(9));
+    assert!(!me(&world).chosen, "diese Karte gibt es nicht");
+    act(&mut world, Action::Choose(1));
+    act(&mut world, Action::Choose(0));
+    let levels = Upgrade::ALL.map(|upgrade| me(&world).upgrades.level(upgrade));
+    assert_eq!(levels.iter().sum::<u8>(), 1);
+    assert_eq!(me(&world).upgrades.level(cards[1]), 1);
+    assert_eq!(world.phase, Phase::Break { ticks_left: CHOICE_TICKS });
+    let other = PlayerId(1);
+    let first = world.state().offer(other)[0];
+    world.apply(other, Input::default().acting(Action::Choose(2)));
+    assert_eq!(world.phase, Phase::Break { ticks_left: READY_TICKS });
+    assert_eq!(world.state().offer(other), []);
+
+    player(&mut world, other).state.chosen = false;
+    player(&mut world, other).state.upgrades = Upgrades::default();
+    wait(&mut world, u32::from(READY_TICKS));
+    assert!(matches!(world.phase, Phase::Wave { .. }));
+    let state = world.state();
+    assert_eq!(state.player(other).unwrap().upgrades.level(first), 1, "ohne Wahl die erste");
+}
+
+#[test]
+fn nobody_waits_for_a_player_without_cards() {
+    let mut world = quiet(2);
+    world.pending = 0;
+    for upgrade in Upgrade::ALL {
+        for _ in 0..Upgrade::MAX_LEVEL {
+            player(&mut world, PlayerId(1)).state.upgrades.raise(upgrade);
+        }
+    }
+    world.advance();
+    act(&mut world, Action::Choose(0));
+    assert_eq!(world.phase, Phase::Break { ticks_left: READY_TICKS });
+}
+
+#[test]
+fn upgrades_change_damage_speed_and_armor() {
+    let mut world = quiet(1);
+    arm(&mut world, at(5.5, 9.5));
+    for upgrade in [Upgrade::Damage, Upgrade::Armor, Upgrade::Speed] {
+        (0..2).for_each(|_| player(&mut world, ME).state.upgrades.raise(upgrade));
+    }
+    put(&mut world, EnemyKind::Press, at(8.5, 9.5));
+    shoot(&mut world, Weapon::Riveter, RIGHT);
+    assert!((world.machines[0].health - (400.0 - 15.0 * 1.3)).abs() < 1e-3);
+    player(&mut world, ME).hurt(50);
+    assert_eq!(me(&world).health, 60);
+    let before = me(&world).position;
+    world.apply(ME, Input::towards(-1.0, 0.0));
+    let moved = before.distance(me(&world).position);
+    assert!((moved - crate::PLAYER_SPEED * 1.12 * TICK_SECONDS).abs() < 1e-4, "{moved}");
+}
+
+#[test]
+fn the_shredder_warns_before_it_hits() {
+    let hit = |x: f32, leaves: bool| {
+        let mut world = quiet(1);
+        arm(&mut world, at(5.5, 9.5));
+        put(&mut world, EnemyKind::Shredder, at(x, 9.5));
+        while world.strikes.is_empty() {
+            world.advance();
+        }
+        let boss = world.machines[0].position;
+        wait(&mut world, u32::from(strikes::NOTICE_TICKS) - 2);
+        assert_eq!(me(&world).health, PLAYER_HEALTH, "erst nach der Ankündigung");
+        assert!(world.machines[0].position.distance(boss) < 0.1, "bis dahin steht er");
+        if leaves {
+            player(&mut world, ME).state.position = at(5.5, 15.5);
+        }
+        wait(&mut world, 2);
+        assert!(world.strikes.is_empty());
+        me(&world).health < PLAYER_HEALTH
+    };
+    for x in [8.5, 14.5] {
+        assert!(hit(x, false) && !hit(x, true), "Abstand {x}");
+    }
+}
+
+#[test]
+fn the_shredder_grows_with_wave_and_players() {
+    assert_eq!(boss_toughness(5, 1), 1.0);
+    assert_eq!(boss_toughness(10, 3), 4.0);
+}
+
+#[test]
+fn a_carried_turret_comes_first_and_runs_out() {
+    let mut world = quiet(1);
+    arm(&mut world, at(5.5, 9.5));
+    grant(&mut world, BonusKind::Turret);
+    assert!(me(&world).turret && world.bonus.is_none());
+    grant(&mut world, BonusKind::Turret);
+    assert!(world.bonus.is_some(), "mehr als eines trägt niemand");
+    world.bonus = None;
+    let place = Input::default().holding(Weapon::Barrel).acting(Action::Place);
+    for _ in 0..6 {
+        world.apply(ME, place);
+        world.advance();
+    }
+    let kinds: Vec<_> = world.items.iter().map(|item| item.kind).collect();
+    assert_eq!(kinds, [PropKind::Turret]);
+    put(&mut world, EnemyKind::Collector, at(12.5, 9.5));
+    wait(&mut world, 60);
+    assert!(world.machines.is_empty());
+    assert_eq!((me(&world).wrecks, me(&world).turret), (1, false));
+    wait(&mut world, 14 * TICK_RATE);
+    assert!(world.items.is_empty());
+    assert_eq!(world.obstacles, world.state().obstacles());
+    world.players.get_mut(&ME).unwrap().place_cooldown = 0;
+    world.apply(ME, place);
+    assert_eq!(world.items[0].kind, PropKind::Barrel);
+}
+
+#[test]
+fn blows_shorten_the_life_of_a_turret() {
+    let mut world = quiet(1);
+    put_item(&mut world, PropKind::Turret, (15, 9));
+    let before = world.items[0].health;
+    world.demolish(Tile::new(15, 9).unwrap(), 200);
+    assert_eq!(world.items[0].health, before - 200);
+}
+
+#[test]
+fn bombs_rain_on_machines_and_spare_players() {
+    let mut world = quiet(1);
+    arm(&mut world, at(12.5, 9.5));
+    grant(&mut world, BonusKind::Rain);
+    assert!(world.bonus.is_some() && world.strikes.is_empty(), "noch keine Ziele");
+    put(&mut world, EnemyKind::Press, at(13.5, 9.5));
+    world.machines[0].health = 10_000.0;
+    world.apply(ME, Input::default());
+    assert_eq!(world.strikes.len(), 12);
+    // Beide bleiben am Ort und außer Reichweite der Schläge.
+    for _ in 0..150 {
+        world.machines[0].position = at(13.5, 9.5);
+        player(&mut world, ME).state.position = at(11.0, 9.5);
+        world.advance();
+    }
+    assert!(world.strikes.is_empty() && world.machines[0].health < 9_500.0);
+    assert_eq!(me(&world).health, PLAYER_HEALTH);
+}
+
+#[test]
+fn the_nuke_clears_the_field_without_extending_the_streak() {
+    let mut world = quiet(1);
+    arm(&mut world, at(5.5, 9.5));
+    world.players.get_mut(&ME).unwrap().state.streak = 3;
+    for x in 12..27 {
+        put(&mut world, EnemyKind::Collector, at(f32::from(x as u8) + 0.5, 9.5));
+    }
+    grant(&mut world, BonusKind::Nuke);
+    assert!(world.machines.is_empty());
+    let state = me(&world);
+    assert_eq!((state.streak, state.wrecks, state.score), (3, 15, 15 * 10 * 3));
+    let last = world.state().events.last().map(|event| event.kind);
+    assert_eq!(last, Some(EventKind::Bonus { by: ME, kind: BonusKind::Nuke }));
+}
+
+#[test]
+fn bonuses_come_once_per_wave_from_the_second_on_and_never_nuke_a_boss() {
+    let kinds = |wave: u16| -> Vec<_> {
+        let mut kinds = Vec::new();
+        for _ in 0..200 {
+            let mut world = quiet(1);
+            world.wave = wave;
+            world.rng = Rng::new(kinds.len() as u64 * 7 + 1);
+            world.schedule_bonus();
+            (0..11 * TICK_RATE).for_each(|_| world.supply());
+            assert_eq!(world.bonus_due, None);
+            kinds.push(world.bonus.map(|bonus| bonus.kind));
+            world.start_break();
+            assert_eq!(world.bonus, None);
+        }
+        kinds
+    };
+    assert!(kinds(1).iter().all(Option::is_none));
+    let nuke = Some(BonusKind::Nuke);
+    assert!(kinds(2).iter().all(Option::is_some) && kinds(2).contains(&nuke));
+    assert!(!kinds(5).contains(&nuke));
+}
+
+#[test]
+fn grenades_fly_up_to_a_wall_and_are_limited() {
+    let mut world = quiet(1);
+    // Mauer im Hof bei (10, 4).
+    arm(&mut world, at(8.5, 4.5));
+    player(&mut world, ME).state.grenades = 1;
+    act(&mut world, Action::Throw);
+    act(&mut world, Action::Throw);
+    assert_eq!(world.strikes.len(), 1);
+    assert_eq!(world.strikes[0].strike.tile, Tile::new(9, 4).unwrap());
+    put(&mut world, EnemyKind::Collector, at(9.5, 3.5));
+    wait(&mut world, 40);
+    assert!(world.machines.is_empty() && world.strikes.is_empty());
+    assert_eq!((me(&world).grenades, me(&world).wrecks), (0, 1));
 }

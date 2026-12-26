@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Richtet die projektlokale Werkzeugumgebung (.venv) und die Git-Hooks ein.
-# Kann gefahrlos erneut ausgeführt werden. Benötigt python3, rustup und für den
-# Windows-Check das Paket gcc-mingw-w64-x86-64.
+# Kann gefahrlos erneut ausgeführt werden. Benötigt python3, rustup und die
+# Pakete libasound2-dev (Ton) und gcc-mingw-w64-x86-64 (Windows-Check).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

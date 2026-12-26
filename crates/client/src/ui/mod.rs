@@ -14,11 +14,16 @@ use macroquad::prelude::*;
 
 pub(crate) use self::focus::State;
 use self::focus::{Focus, Keys, Kind, Step};
-use crate::scene::{
-    Stage,
-    palette::{
-        self, ACCENT, ACCENT_HOVER, BACKGROUND, FIELD, GOOD, MUTED, PANEL, SHADOW, TEXT, WARNING,
+use crate::{
+    scene::{
+        Stage,
+        palette::{
+            self, ACCENT, ACCENT_HOVER, BACKGROUND, FIELD, GOOD, MUTED, PANEL, SHADOW, TEXT,
+            WARNING,
+        },
     },
+    settings::Settings,
+    sound::{MAX_VOLUME, Speaker},
 };
 
 /// Größe der virtuellen Fläche. Sie wird so in das Fenster eingepasst, dass sie ganz
@@ -51,6 +56,7 @@ pub(crate) struct Ui {
     active_until: Cell<f64>,
     focus: RefCell<Focus>,
     stage: RefCell<Stage>,
+    speaker: Speaker,
     /// Dreiecke der Fläche, die gerade gezeichnet wird; behält ihren Speicher.
     mesh: RefCell<Mesh>,
     mouse: Vec2,
@@ -69,8 +75,7 @@ pub(crate) enum Align {
 }
 
 impl Ui {
-    /// `simple` ist die Einstellung „Einfache Grafik“.
-    pub(crate) fn new(simple: bool) -> Self {
+    pub(crate) fn new(settings: &Settings) -> Self {
         let font = load_ttf_font_from_bytes(FONT).expect("mitgelieferte Schrift ist gültig");
         Self {
             font,
@@ -78,7 +83,8 @@ impl Ui {
             offset: Vec2::ZERO,
             active_until: Cell::new(0.0),
             focus: RefCell::default(),
-            stage: RefCell::new(Stage::new(simple)),
+            stage: RefCell::new(Stage::new(settings.simple_graphics)),
+            speaker: Speaker::new(settings.volume),
             mesh: RefCell::new(Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None }),
             mouse: mouse_position().into(),
             typed: String::new(),
@@ -162,6 +168,10 @@ impl Ui {
     /// Zeichenfläche für die Körper der Spiele. Nicht über das Bild hinaus festhalten.
     pub(crate) fn stage(&self) -> RefMut<'_, Stage> {
         self.stage.borrow_mut()
+    }
+
+    pub(crate) fn speaker(&self) -> &Speaker {
+        &self.speaker
     }
 
     /// Nennt die aktuelle Ansicht, damit der Fokus in jeder von vorn beginnt.
@@ -329,6 +339,36 @@ impl Ui {
         let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0 + 6.0);
         self.text(label, x, y, 18.0, color, Align::Center);
         pressed
+    }
+
+    /// Regler für die Lautstärke von 0 bis [`MAX_VOLUME`]; `y` ist die Grundlinie.
+    pub(crate) fn volume(&self, x: f32, y: f32, value: &mut u8) {
+        const HEIGHT: f32 = 20.0;
+        const STEP: f32 = 12.0;
+        let top = y - 15.0;
+        self.text("Ton", x, y, 14.0, MUTED, Align::Left);
+        if self.small_button(Rect::new(x + 32.0, top, HEIGHT, HEIGHT), "−") {
+            *value = value.saturating_sub(1);
+        }
+        let mut left = x + 58.0;
+        for level in 1..=MAX_VOLUME {
+            // Nur ein Klick zählt: In Spielen gleitet auch eine gehaltene Maustaste hierher.
+            if self.clicked(Rect::new(left, top, STEP, HEIGHT)) {
+                *value = level;
+            }
+            let height = 4.0 + f32::from(level);
+            let mark = Rect::new(left + 2.0, y - height, STEP - 4.0, height);
+            self.panel(mark, if level <= *value { ACCENT } else { FIELD });
+            left += STEP;
+        }
+        if self.small_button(Rect::new(left + 6.0, top, HEIGHT, HEIGHT), "+") {
+            *value = (*value + 1).min(MAX_VOLUME);
+        }
+        let label = match *value {
+            0 => "aus".into(),
+            level => format!("{} %", u16::from(level) * 100 / u16::from(MAX_VOLUME)),
+        };
+        self.text(&label, left + 34.0, y, 14.0, MUTED, Align::Left);
     }
 
     pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {

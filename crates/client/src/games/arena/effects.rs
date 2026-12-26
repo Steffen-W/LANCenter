@@ -15,6 +15,7 @@ use crate::{
         Burst, Debris, Stage,
         palette::{self, ACCENT_HOVER, FLAME, FLAME_CORE, GOOD, WOOD},
     },
+    sound::{Sound, Speaker},
 };
 
 /// So lange dauern die einzelnen Effekte in Sekunden.
@@ -108,11 +109,12 @@ impl Effects {
         world: &State,
         me: Option<PlayerId>,
         near: Option<Vec3>,
+        speaker: &Speaker,
         seconds: f32,
     ) {
         self.advance(seconds);
         if self.round == Some(world.round) {
-            self.compare(stage, world, me, near);
+            self.compare(stage, world, me, near, speaker);
         } else {
             // Neues Feld: Nichts vom alten gilt mehr, auch kein Effekt.
             let first = self.round.is_none();
@@ -143,12 +145,13 @@ impl Effects {
         world: &State,
         me: Option<PlayerId>,
         near: Option<Vec3>,
+        speaker: &Speaker,
     ) {
         // Die Listen wandern kurz heraus, damit sie sich neben `self` lesen lassen.
         let bombs = std::mem::take(&mut self.bombs);
         for bomb in &bombs {
             if world.bombs.iter().all(|other| other.tile != bomb.tile) {
-                self.explode(stage, bomb.tile, near);
+                self.explode(stage, bomb.tile, near, speaker);
             }
         }
         self.bombs = bombs;
@@ -168,8 +171,9 @@ impl Effects {
         }
         let extras = std::mem::take(&mut self.extras);
         for extra in &extras {
-            if world.extras.iter().all(|other| other.tile != extra.tile) {
-                self.collect(stage, world, *extra, me);
+            let gone = world.extras.iter().all(|other| other.tile != extra.tile);
+            if gone && self.collect(stage, world, *extra, me) {
+                speaker.play(Sound::Pickup, 0.8);
             }
         }
         self.extras = extras;
@@ -182,6 +186,7 @@ impl Effects {
             let Some(was_alive) = self.alive.get(seat(player.id)).copied() else { continue };
             if was_alive && !player.alive {
                 self.deaths.push(Death { id: player.id, age: 0.0 });
+                speaker.play(Sound::Down, 0.8);
                 let place = layout::ground(player.position) + Vec3::Y * 0.45;
                 let color = palette::mix(palette::seat(seat(player.id)), WHITE, 0.35);
                 stage.burst(&Burst { count: 18, speed: 5.0, ..Burst::sparks(place, color) });
@@ -208,7 +213,7 @@ impl Effects {
     }
 
     /// Eine Bombe ist verschwunden, also explodiert.
-    fn explode(&mut self, stage: &mut Stage, tile: Tile, near: Option<Vec3>) {
+    fn explode(&mut self, stage: &mut Stage, tile: Tile, near: Option<Vec3>, speaker: &Speaker) {
         let place = layout::tile(tile);
         let sparks = Burst::sparks(place + Vec3::Y * 0.4, FLAME_CORE);
         stage.burst(&Burst { count: 16, speed: 6.5, lift: 3.2, life: 0.8, ..sparks });
@@ -218,22 +223,31 @@ impl Effects {
         let closeness =
             near.map_or(0.4, |near| 1.0 - (near.distance(place) / SHAKE_REACH).min(1.0));
         stage.shake(0.22 + 0.45 * closeness);
+        speaker.play(Sound::Explosion, 0.35 + 0.65 * closeness);
     }
 
     /// Ein Extra ist verschwunden. Steht jemand darauf, hat er es aufgesammelt; sonst
-    /// ist es verbrannt, und die Flammen dort sagen schon alles.
-    fn collect(&mut self, stage: &mut Stage, world: &State, extra: Extra, me: Option<PlayerId>) {
+    /// ist es verbrannt, und die Flammen dort sagen schon alles. Liefert, ob man es selbst
+    /// war.
+    fn collect(
+        &mut self,
+        stage: &mut Stage,
+        world: &State,
+        extra: Extra,
+        me: Option<PlayerId>,
+    ) -> bool {
         let taker = world
             .players
             .iter()
             .find(|player| player.alive && Tile::containing(player.position) == extra.tile);
-        let Some(taker) = taker else { return };
+        let Some(taker) = taker else { return false };
         let (place, color) = (layout::tile(extra.tile), extra_color(extra.kind));
         let bright = palette::mix(color, WHITE, 0.4);
         let sparks = Burst::sparks(place + Vec3::Y * 0.5, bright);
         stage.burst(&Burst { count: 10, speed: 3.0, lift: 2.6, size: 0.13, ..sparks });
         self.debris.flash(place + Vec3::Y * 0.5, color, 1.3);
-        if Some(taker.id) == me {
+        let mine = Some(taker.id) == me;
+        if mine {
             let text = match extra.kind {
                 ExtraKind::Bomb => "+1 Bombe",
                 ExtraKind::Range => "+1 Reichweite",
@@ -246,6 +260,7 @@ impl Effects {
                 age: 0.0,
             });
         }
+        mine
     }
 
     // ----- Für die Darstellung -----

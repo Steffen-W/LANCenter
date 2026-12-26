@@ -1,6 +1,6 @@
 //! Werte und Verhalten der Maschinen.
 
-use super::{World, weapons::Blast};
+use super::{World, is_boss_wave, strikes::NOTICE_TICKS, weapons::Blast};
 use crate::{
     Enemy, EnemyKind, GRID_HEIGHT, GRID_WIDTH, MAX_SPARKS, PLAYER_SIZE, PlayerId, Position,
     PropKind, Spark, TICK_RATE, TICK_SECONDS, Tile,
@@ -13,6 +13,11 @@ const STRIKE_TICKS: u8 = 45;
 const STRIKE_REACH: f32 = 0.15;
 /// Näher als das geht es bei freier Sicht geradewegs auf den Spieler zu.
 const CHARGE_DISTANCE: f32 = 2.5;
+
+/// Schredder: Pause zwischen zwei Angriffen (4 s) und Abstand, unter dem er stampft statt
+/// zu schleudern.
+const ATTACK_TICKS: u8 = 240;
+const STOMP_RANGE: f32 = 3.0;
 
 /// Schweißer: Reichweite, Pause zwischen zwei Würfen (2,5 s), Tempo und Lebensdauer (4 s)
 /// ihrer Funkenkugeln.
@@ -41,6 +46,7 @@ fn stats(kind: EnemyKind) -> Stats {
         EnemyKind::Runner => (20.0, 3.4, 8, 10, 0.3, 15),
         EnemyKind::Welder => (150.0, 1.5, 10, 30, 0.4, 40),
         EnemyKind::Press => (400.0, 1.1, 30, 200, 0.5, 100),
+        EnemyKind::Shredder => (1000.0, 1.2, 30, 400, 0.8, 500),
     };
     Stats { health, speed, damage, demolition, radius, worth }
 }
@@ -48,11 +54,14 @@ fn stats(kind: EnemyKind) -> Stats {
 /// Arten nach Stärke, die stärkste zuerst: ab welcher Welle sie erscheinen und welcher
 /// Anteil der Maschinen in Prozent dann zu ihnen gehört. Den Rest stellen die Sammler.
 const SPECIALS: [(EnemyKind, u16, u32); 3] =
-    [(EnemyKind::Press, 10, 6), (EnemyKind::Welder, 6, 12), (EnemyKind::Runner, 4, 27)];
+    [(EnemyKind::Press, 6, 6), (EnemyKind::Welder, 4, 12), (EnemyKind::Runner, 2, 18)];
 
 /// Art der nächsten Maschine; `roll` ist eine Zufallszahl unter 100. Die Vorhut ist von
-/// der stärksten Art, damit jede sicher auftritt.
+/// der stärksten Art, damit jede sicher auftritt, in jeder fünften Welle ein Schredder.
 pub(super) fn kind_for(wave: u16, vanguard: bool, roll: u32) -> EnemyKind {
+    if vanguard && is_boss_wave(wave) {
+        return EnemyKind::Shredder;
+    }
     let mut rest = roll;
     for (kind, _, share) in SPECIALS.into_iter().filter(|&(_, first, _)| wave >= first) {
         if vanguard || rest < share {
@@ -68,18 +77,23 @@ pub(super) struct Machine {
     pub id: u8,
     pub kind: EnemyKind,
     pub health: f32,
+    full_health: f32,
     pub position: Position,
     strike: u8,
-    throw: u8,
+    /// Schritte bis zum nächsten Angriff aus der Ferne.
+    attack: u8,
 }
 
 impl Machine {
-    pub(super) fn new(id: u8, kind: EnemyKind, position: Position) -> Self {
-        Self { id, kind, health: stats(kind).health, position, strike: 0, throw: THROW_TICKS / 2 }
+    /// `toughness` ist ein Faktor auf das Leben ihrer Art.
+    pub(super) fn new(id: u8, kind: EnemyKind, position: Position, toughness: f32) -> Self {
+        let health = stats(kind).health * toughness;
+        let attack = THROW_TICKS / 2;
+        Self { id, kind, health, full_health: health, position, strike: 0, attack }
     }
 
     pub(super) fn state(&self) -> Enemy {
-        Enemy::new(self.id, self.kind, self.health / stats(self.kind).health, self.position)
+        Enemy::new(self.id, self.kind, self.health / self.full_health, self.position)
     }
 
     pub(super) fn radius(&self) -> f32 {
@@ -112,6 +126,8 @@ enum Deed {
     Hit(PlayerId, u8),
     Demolish(Tile, u16),
     Throw(Position, Position),
+    HurlScrap,
+    Stomp(Position),
 }
 
 impl World {
@@ -138,6 +154,8 @@ impl World {
                 }
                 Deed::Demolish(tile, damage) => self.demolish(tile, damage),
                 Deed::Throw(from, to) => self.throw(from, to),
+                Deed::HurlScrap => self.hurl_scrap(),
+                Deed::Stomp(at) => self.stomp(at),
             }
         }
         self.sweep();
@@ -152,7 +170,7 @@ impl World {
     ) {
         let stats = stats(machine.kind);
         machine.strike = machine.strike.saturating_sub(1);
-        machine.throw = machine.throw.saturating_sub(1);
+        machine.attack = machine.attack.saturating_sub(1);
         let here = machine.position;
         let nearest = targets
             .iter()
@@ -164,10 +182,23 @@ impl World {
             distance < range && ray(here, angle, distance, &self.obstacles) >= distance
         };
 
-        if machine.kind == EnemyKind::Welder && machine.throw == 0 && sees(THROW_RANGE) {
-            machine.throw = THROW_TICKS;
-            deeds.push(Deed::Throw(here, target));
+        if machine.attack == 0 {
+            match machine.kind {
+                EnemyKind::Welder if sees(THROW_RANGE) => {
+                    machine.attack = THROW_TICKS;
+                    deeds.push(Deed::Throw(here, target));
+                }
+                EnemyKind::Shredder => {
+                    machine.attack = ATTACK_TICKS;
+                    let near = distance < STOMP_RANGE;
+                    deeds.push(if near { Deed::Stomp(here) } else { Deed::HurlScrap });
+                }
+                _ => {}
+            }
         }
+        // Bis zum Einschlag steht er still, sonst läge die Markierung nicht mehr um ihn.
+        let bracing =
+            machine.kind == EnemyKind::Shredder && machine.attack > ATTACK_TICKS - NOTICE_TICKS;
         let touch = PLAYER_SIZE / 2.0 + stats.radius + STRIKE_REACH;
         let touching = distance < touch;
         if touching && machine.strike == 0 {
@@ -187,7 +218,7 @@ impl World {
         let charging = sees(CHARGE_DISTANCE) && charge.distance(target) < distance - stride / 4.0;
         machine.position = match next {
             // Wer dicht dran ist, bleibt stehen statt in den Spieler hineinzulaufen.
-            _ if touching => towards(here),
+            _ if touching || bracing => towards(here),
             Some(next) if !charging => towards(next.center()),
             _ => charge,
         };

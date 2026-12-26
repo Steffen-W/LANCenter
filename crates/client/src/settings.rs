@@ -7,6 +7,8 @@ use std::{
 
 use lancenter_net::{NetworkMode, PlayerName};
 
+use crate::sound::MAX_VOLUME;
+
 const MAIN_FILE: &str = "settings.txt";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +18,8 @@ pub(crate) struct Settings {
     pub direct_only: bool,
     /// Für alte Rechner: keine Kantenglättung und weniger Teilchen.
     pub simple_graphics: bool,
+    /// Von 0 bis [`MAX_VOLUME`].
+    pub volume: u8,
 }
 
 impl Default for Settings {
@@ -25,6 +29,7 @@ impl Default for Settings {
             visible_in_lan: true,
             direct_only: false,
             simple_graphics: false,
+            volume: MAX_VOLUME,
         }
     }
 }
@@ -59,11 +64,12 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "name={}\nvisible_in_lan={}\ndirect_only={}\nsimple_graphics={}\n",
+            "name={}\nvisible_in_lan={}\ndirect_only={}\nsimple_graphics={}\nvolume={}\n",
             self.player_name(),
             self.visible_in_lan,
             self.direct_only,
-            self.simple_graphics
+            self.simple_graphics,
+            self.volume
         )
     }
 
@@ -82,6 +88,9 @@ impl Settings {
                 }
                 "simple_graphics" => {
                     settings.simple_graphics = value.parse().unwrap_or(settings.simple_graphics);
+                }
+                "volume" => {
+                    settings.volume = value.parse().unwrap_or(settings.volume).min(MAX_VOLUME);
                 }
                 _ => {}
             }
@@ -107,6 +116,7 @@ mod tests {
             visible_in_lan: false,
             direct_only: true,
             simple_graphics: true,
+            volume: 3,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
     }
@@ -118,7 +128,7 @@ mod tests {
             name: "Anna".into(),
             visible_in_lan: false,
             direct_only: true,
-            simple_graphics: false,
+            ..Settings::default()
         };
         assert_eq!(settings, expected);
     }
@@ -137,7 +147,7 @@ mod tests {
     #[test]
     fn damaged_files_fall_back_to_defaults() {
         assert_eq!(
-            Settings::parse("quatsch\nvisible_in_lan=vielleicht\nname="),
+            Settings::parse("quatsch\nvisible_in_lan=vielleicht\nvolume=200\nname="),
             Settings::default()
         );
     }

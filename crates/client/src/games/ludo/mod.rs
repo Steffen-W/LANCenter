@@ -25,6 +25,7 @@ use self::{
 };
 use crate::{
     scene::{Burst, Stage, palette},
+    sound::Sound,
     ui::{State, Ui},
 };
 
@@ -339,6 +340,9 @@ impl LudoScreen {
         if let Some(travel) = self.travel.filter(|travel| travel.is_over(now)) {
             self.travel = None;
             arrive(stage, game, travel.played, bottom);
+            if travel.played.captured.is_none() {
+                ui.speaker().play(Sound::PiecePlaced, 1.0);
+            }
         }
         if let Some(flight) = &mut self.flight {
             if now >= flight.start && !std::mem::replace(&mut flight.struck, true) {
@@ -350,6 +354,7 @@ impl LudoScreen {
                 let sparks = Burst::sparks(at, tone(flight.seat));
                 stage.burst(&Burst { count: 12, speed: 3.2, size: 0.15, ..sparks });
                 stage.shake(0.14);
+                ui.speaker().play(Sound::PieceCaptured, 1.0);
             }
             if flight.is_over(now) {
                 self.flight = None;

@@ -77,7 +77,7 @@ impl Arena {
             let own = self.predictor.position(self.pace.alpha());
             let seconds = get_frame_time();
             let near = own.filter(|_| me.is_some()).map(layout::ground);
-            self.effects.observe(&mut stage, world, me, near, seconds);
+            self.effects.observe(&mut stage, world, me, near, ui.speaker(), seconds);
             let shot = Shot {
                 state: world,
                 players: &players,

@@ -192,6 +192,14 @@ impl Obstacles {
         obstacles
     }
 
+    /// Dieselben Hindernisse ohne das, was auf der Kachel hingestellt ist.
+    pub(crate) fn without(mut self, tile: Tile) -> Self {
+        if let Some(word) = self.props.get_mut(tile.index() / 64) {
+            *word &= !(1 << (tile.index() % 64));
+        }
+        self
+    }
+
     pub(crate) fn contains(&self, tile: Tile) -> bool {
         self.is_wall(tile) || self.has_prop(tile)
     }

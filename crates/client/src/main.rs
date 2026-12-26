@@ -10,10 +10,12 @@ mod dialog;
 mod games;
 mod graphics;
 mod group;
+mod guide;
 mod log;
 mod restart;
 mod scene;
 mod settings;
+mod sound;
 mod terminal;
 mod ui;
 
@@ -101,7 +103,7 @@ async fn run(start: Start) {
     let release = Release::running().expect("Pfad des Programms ist unbekannt");
     cleanup(&release);
     let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
-    let mut ui = Ui::new(start.settings.simple_graphics);
+    let mut ui = Ui::new(&start.settings);
     let mut app = App::new(&net, release, start);
 
     // Beim Schließen des Fensters erst ordentlich bei den anderen abmelden.

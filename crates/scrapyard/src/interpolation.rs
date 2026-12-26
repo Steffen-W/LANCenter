@@ -100,7 +100,7 @@ fn glide(frame: &Frame<State>, from: Position, to: Option<Position>) -> Position
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EnemyKind, Layout, Phase, PlayerId, Weapon};
+    use crate::{EnemyKind, Layout, Phase, PlayerId, Upgrades, Weapon};
 
     fn player(x: f32, alive: bool) -> PlayerState {
         PlayerState {
@@ -114,6 +114,13 @@ mod tests {
             streak: 0,
             streak_ticks: 0,
             score: 0,
+            wrecks: 0,
+            rescues: 0,
+            rescue: 0,
+            grenades: 0,
+            turret: false,
+            upgrades: Upgrades::default(),
+            chosen: true,
         }
     }
 
@@ -128,6 +135,8 @@ mod tests {
             sparks: Vec::new(),
             props: Vec::new(),
             crates: Vec::new(),
+            bonus: None,
+            strikes: Vec::new(),
             events: Vec::new(),
         }
     }

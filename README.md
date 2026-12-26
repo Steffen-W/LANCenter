@@ -16,7 +16,8 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 1. **Gruppe erstellen**, „Einladung kopieren“ und zum Beispiel über Discord schicken.
 2. Die anderen kopieren die Nachricht und klicken auf **„Mit kopiertem Code beitreten“**.
    Text rund um den Code stört nicht. Im LAN erscheinen Gruppen von selbst in der Liste.
-3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**.
+3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**. **„Anleitung“**
+   neben jedem Spiel erklärt Ziel und Steuerung.
 
 Das Würfelrennen wartet auf seine Mitspieler: Wer es gestartet hat, beginnt die Partie
 mit **„Los geht's“**, sobald mindestens zwei da sind. Wer später kommt, sieht zu. Geht
@@ -50,17 +51,6 @@ dabeihaben will, erstellt eine neue Gruppe.
 | Eingabe, Leertaste | auslösen |
 | Strg+V im Startmenü | mit kopiertem Code beitreten |
 | Strg+C in der Gruppe | Einladung kopieren |
-| ← → und Eingabe, oder 1 bis 7 | Vier gewinnt: Stein einwerfen |
-| Pfeiltasten und Eingabe | Schach: Figur wählen, dann ihr Zielfeld; mit der Maus klicken oder ziehen |
-| Leertaste oder Eingabe | Würfelrennen: würfeln; oder den Würfel anklicken |
-| ← → und Eingabe | Würfelrennen: Figur wählen und ziehen; oder die Figur anklicken |
-| WASD oder Pfeiltasten | Bombenarena: laufen; oder linke Maustaste halten, dann sucht sich die Figur den Weg zum Zeiger |
-| Leertaste oder rechte Maustaste | Bombenarena: Bombe legen |
-| WASD | Schrottwache: fahren |
-| Pfeiltasten | Schrottwache: in acht Richtungen zielen und feuern; oder mit der Maus zielen |
-| Linke Maustaste oder Leertaste | Schrottwache: feuern |
-| Mausrad oder 1 bis 7 | Schrottwache: freigeschaltete Waffe wählen |
-| E oder rechte Maustaste | Schrottwache: Fass, Barrikade oder Mine setzen |
 | Esc | zurück zur Gruppe; während eines Spiels zweimal drücken |
 
 Auf dem Mac gilt Cmd statt Strg.
@@ -145,6 +135,10 @@ und dann „Trotzdem ausführen“ startet es. Updates aus der Gruppe sind davon
 mit einfacher Grafik neu starten soll. Hilft auch das nicht, steht im Protokoll unter
 „Grafik“, welche Karte und welcher Treiber im Spiel sind.
 
+**Es ist kein Ton zu hören:** Der Regler „Ton“ steht im Startmenü, in der Gruppe und in
+jedem Spiel ganz unten. Findet das Programm beim Start keine Tonausgabe, steht der Grund im
+Protokoll, und das Spiel läuft stumm weiter.
+
 **Es ruckelt:** „Einfache Grafik“ im Startmenü verzichtet auf geglättete Kanten und
 einen Teil der Effekte. Vollständig wirkt das nach dem nächsten Start.
 
@@ -159,6 +153,7 @@ Schlüssel. Ältere Einträge liegen in `lancenter.alt.log`; ein zweites gleichz
 gestartetes Programm schreibt `lancenter-2.log`.
 
 Eine Ebene höher liegen `identity.key` und `group.txt`. **Diese beiden nie weitergeben.**
+Daneben steht in `schrottwache.txt` die Bestenliste der Schrottwache.
 
 ## Entwickeln
 
@@ -196,6 +191,20 @@ Würfelrennen, sobald jemand mitspielt und einige Sekunden lang niemand mehr daz
 
 `RUST_LOG=info` oder `RUST_LOG=iroh=debug` zeigt, was im Netzwerk passiert.
 
+### Wie Schrottwache aufgebaut ist
+
+- **Einschläge:** Granaten, Bombenregen und die Angriffe des Schredders sind dasselbe: eine
+  markierte Kachel, eine Frist und eine Art, die Umkreis, Schaden und Ziel bestimmt
+  (`scrapyard/src/world/strikes.rs`). Ein neuer Angriff ist meist nur eine neue Art.
+- **Geschütz:** Es zählt zum Hingestellten. Seine Haltbarkeit schwindet von selbst und ist
+  damit seine Restzeit.
+- **Verbesserungen:** Welche Karten jemand sieht, folgt aus Runde, Welle, Platz und Stufen.
+  Übertragen werden nur die Stufen.
+- **Töne:** Sie entstehen beim Start im Code (`client/src/sound`), Dateien gibt es nicht.
+
+Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.rs`, Kisten in
+`world/supplies.rs`.
+
 ### Ein Brettspiel hinzufügen
 
 1. Regeln als Modul in `crates/games`, nach dem Vorbild von `connect_four.rs`. Darf
@@ -203,7 +212,8 @@ Würfelrennen, sobald jemand mitspielt und einige Sekunden lang niemand mehr daz
    wer an der Reihe ist.
 2. Einträge in `BoardKind`, `Board` und `Move` (`games/src/lib.rs`) sowie in
    `GameKind::ALL` (`net/src/matches.rs`).
-3. Darstellung als eigener Ordner in `client/src/games`, nach dem Vorbild von
+3. Anleitung in `client/src/guide.rs`.
+4. Darstellung als eigener Ordner in `client/src/games`, nach dem Vorbild von
    `connect_four`. Körper, Licht, Schatten und Farben für alle Spiele liegen in
    `client/src/scene`, Bedienelemente in `client/src/ui`.
 
@@ -230,7 +240,8 @@ verzögert.
 Ein weiteres Spiel ist eine eigene Crate auf der Grundlage von `realtime`, nach dem
 Vorbild von `scrapyard`. Dazu kommen Einträge in `GameKind`, `Stage` und `Realtime`
 (`net/src/matches.rs`), zwei Pakete in `net/src/protocol.rs`, ein Kanal in
-`net/src/group.rs` und die Darstellung in `client/src/games`.
+`net/src/group.rs`, die Anleitung in `client/src/guide.rs` und die Darstellung in
+`client/src/games`.
 
 ### Was stabil bleiben muss
 
@@ -256,5 +267,5 @@ Tests mit dem Namen `…never_change…` halten sie fest. Alles andere darf sich
 ## Voraussetzungen
 
 Windows 10 oder neuer, oder Linux (x86-64, glibc 2.17 oder neuer, X11 oder XWayland)
-mit OpenGL. macOS wird vom Code unterstützt, muss aber auf einem Mac gebaut werden und
-ist bisher ungetestet.
+mit OpenGL und der ALSA-Bibliothek `libasound.so.2`, die auf Desktops üblich ist. macOS
+wird vom Code unterstützt, muss aber auf einem Mac gebaut werden und ist bisher ungetestet.

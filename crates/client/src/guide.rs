@@ -1,0 +1,145 @@
+//! Name, Kurzbeschreibung und Anleitung jedes Spiels.
+
+use lancenter_games::BoardKind;
+use lancenter_net::GameKind;
+use macroquad::prelude::*;
+
+use crate::{
+    scene::palette::{ACCENT_HOVER, FIELD, MUTED, TEXT},
+    ui::{Align, Ui},
+};
+
+pub(crate) struct Guide {
+    pub name: &'static str,
+    /// Eine Zeile für die Liste der Spiele.
+    pub summary: &'static str,
+    goal: &'static [&'static str],
+    /// Je Bedienung die Taste und ihre Wirkung.
+    controls: &'static [(&'static str, &'static str)],
+    tips: &'static [&'static str],
+}
+
+pub(crate) fn guide(kind: GameKind) -> &'static Guide {
+    match kind {
+        GameKind::Board(BoardKind::ConnectFour) => &CONNECT_FOUR,
+        GameKind::Board(BoardKind::Chess) => &CHESS,
+        GameKind::Board(BoardKind::Ludo) => &LUDO,
+        GameKind::Arena => &ARENA,
+        GameKind::Scrapyard => &SCRAPYARD,
+    }
+}
+
+const CONNECT_FOUR: Guide = Guide {
+    name: "Vier gewinnt",
+    summary: "2 Spieler, alle anderen können zusehen",
+    goal: &[
+        "Werft abwechselnd Steine ein. Wer zuerst vier eigene in einer Reihe hat, gewinnt:",
+        "waagerecht, senkrecht oder schräg.",
+    ],
+    controls: &[
+        ("Mausklick", "Stein in diese Spalte werfen"),
+        ("← → und Eingabe", "Spalte wählen und einwerfen"),
+        ("1 bis 7", "direkt in diese Spalte werfen"),
+    ],
+    tips: &[],
+};
+
+const CHESS: Guide = Guide {
+    name: "Schach",
+    summary: "2 Spieler, alle anderen können zusehen",
+    goal: &["Setzt den gegnerischen König matt. Es gelten die üblichen Schachregeln."],
+    controls: &[
+        ("Maus", "Figur anklicken, dann ihr Zielfeld; oder die Figur ziehen"),
+        ("Pfeiltasten und Eingabe", "Figur wählen, dann ihr Zielfeld"),
+    ],
+    tips: &["Das Brett zeigt, welche Figuren ziehen können und wohin."],
+};
+
+const LUDO: Guide = Guide {
+    name: "Würfelrennen",
+    summary: "2 bis 4 Spieler, alle anderen können zusehen",
+    goal: &[
+        "Bringt eure vier Figuren einmal um das Brett ins Ziel. Mit einer Sechs kommt eine",
+        "Figur aus dem Hof, und wer auf einer fremden Figur landet, schickt sie zurück.",
+    ],
+    controls: &[
+        ("Mausklick", "Würfel anklicken zum Würfeln, Figur anklicken zum Ziehen"),
+        ("Leertaste oder Eingabe", "würfeln"),
+        ("← → und Eingabe", "Figur wählen und ziehen"),
+    ],
+    tips: &[
+        "Wer das Spiel gestartet hat, beginnt die Partie, sobald mindestens zwei da sind.",
+        "Wer aufgibt oder geht, scheidet aus; die anderen spielen weiter.",
+    ],
+};
+
+const ARENA: Guide = Guide {
+    name: "Bombenarena",
+    summary: "Bis zu 8 Spieler gegeneinander, auch mit Bots",
+    goal: &[
+        "Sprengt Kisten, sammelt Extras und bleibt als Letzter übrig.",
+        "Wer in eine Flamme gerät, scheidet für diese Runde aus, auch durch eigene Bomben.",
+    ],
+    controls: &[
+        ("WASD oder Pfeiltasten", "laufen"),
+        ("Linke Maustaste halten", "zum Zeiger laufen, die Figur sucht den Weg selbst"),
+        ("Leertaste oder Rechtsklick", "Bombe legen"),
+    ],
+    tips: &[
+        "Extras aus Kisten geben mehr Bomben, größere Reichweite oder höheres Tempo.",
+        "Bots holt rechts unter dem Spielstand, wer das Spiel gestartet hat.",
+    ],
+};
+
+const SCRAPYARD: Guide = Guide {
+    name: "Schrottwache",
+    summary: "1 bis 8 Spieler gemeinsam gegen Wellen von Maschinen",
+    goal: &[
+        "Haltet den Hof, solange es geht. Abschüsse in schneller Folge ergeben eine Serie:",
+        "Sie vervielfacht die Punkte und schaltet neue Waffen frei.",
+    ],
+    controls: &[
+        ("WASD", "fahren"),
+        ("Maus oder Pfeiltasten", "zielen; Linksklick, Leertaste oder die Pfeile feuern"),
+        ("1 bis 7 oder Mausrad", "Waffe wählen; in der Pause 1 bis 3 für eine Karte"),
+        ("E oder Rechtsklick", "Geschütz, Fass, Barrikade oder Mine aufstellen"),
+        ("Q", "Granate werfen"),
+    ],
+    tips: &[
+        "Mitspieler ausgefallen? Stell dich drei Sekunden daneben, dann steht er wieder auf.",
+        "Grüne Kisten füllen Munition auf. Leuchtende Superkisten bringen ein Geschütz, einen",
+        "Bombenregen oder die Atombombe, die alle Maschinen auf dem Hof zerstört.",
+        "Jede fünfte Welle führt ein Schredder an. Raus aus den roten Markierungen!",
+    ],
+};
+
+impl Guide {
+    /// Zeigt die Anleitung bildfüllend; `true`, sobald man sie schließt.
+    pub(crate) fn show(&self, ui: &Ui) -> bool {
+        const LEFT: f32 = 240.0;
+        const LINE: f32 = 25.0;
+        ui.scene("Anleitung");
+        ui.card(Rect::new(200.0, 60.0, 880.0, 600.0));
+        ui.text(self.name, LEFT, 118.0, 34.0, TEXT, Align::Left);
+        ui.text(self.summary, LEFT, 146.0, 16.0, MUTED, Align::Left);
+        let mut y = 190.0;
+        for line in self.goal {
+            ui.text(line, LEFT, y, 17.0, TEXT, Align::Left);
+            y += LINE;
+        }
+        y += 14.0;
+        for (keys, effect) in self.controls {
+            ui.panel(Rect::new(LEFT, y, 800.0, 32.0), FIELD);
+            ui.text(keys, LEFT + 14.0, y + 21.0, 16.0, ACCENT_HOVER, Align::Left);
+            ui.text(effect, LEFT + 270.0, y + 21.0, 16.0, TEXT, Align::Left);
+            y += 38.0;
+        }
+        y += 24.0;
+        for line in self.tips {
+            ui.text(line, LEFT, y, 16.0, MUTED, Align::Left);
+            y += LINE;
+        }
+        ui.button(Rect::new(540.0, 598.0, 200.0, 44.0), "Schließen", true)
+            || is_key_pressed(KeyCode::Escape)
+    }
+}

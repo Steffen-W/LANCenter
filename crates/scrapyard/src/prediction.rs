@@ -2,22 +2,28 @@
 
 use lancenter_realtime::Motion;
 
-use crate::{
-    GRID_HEIGHT, GRID_WIDTH, Input, Obstacles, PLAYER_SPEED, PlayerId, Position, State, step,
-};
+use crate::{GRID_HEIGHT, GRID_WIDTH, Input, Obstacles, PlayerId, Position, State, step};
 
-pub type Predictor = lancenter_realtime::Predictor<Obstacles, GRID_WIDTH, GRID_HEIGHT>;
+/// Hindernisse und Tempo der eigenen Figur.
+#[derive(Debug, Default)]
+pub struct Course {
+    obstacles: Obstacles,
+    speed: f32,
+}
 
-impl Motion<GRID_WIDTH, GRID_HEIGHT> for Obstacles {
+pub type Predictor = lancenter_realtime::Predictor<Course, GRID_WIDTH, GRID_HEIGHT>;
+
+impl Motion<GRID_WIDTH, GRID_HEIGHT> for Course {
     type State = State;
     type Input = Input;
 
     fn of(state: &State, me: PlayerId) -> Option<(Position, Self)> {
         let player = state.player(me).filter(|player| player.alive())?;
-        Some((player.position, state.obstacles()))
+        let course = Self { obstacles: state.obstacles(), speed: player.upgrades.speed() };
+        Some((player.position, course))
     }
 
     fn step(&self, position: Position, input: Input) -> Position {
-        step(position, input, PLAYER_SPEED, self)
+        step(position, input, self.speed, &self.obstacles)
     }
 }

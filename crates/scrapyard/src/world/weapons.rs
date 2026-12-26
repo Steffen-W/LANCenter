@@ -2,12 +2,20 @@
 
 use super::{World, machines::Machine};
 use crate::{
-    EventKind, MAX_PROPS, PLAYER_SIZE, PlayerId, Position, Prop, PropKind, Tile, Weapon,
-    field::ray, state::angle,
+    EventKind, MAX_PROPS, PLAYER_SIZE, PlayerId, Position, Prop, PropKind, StrikeKind, TICK_RATE,
+    Tile, Weapon,
+    field::ray,
+    state::{angle, steps},
 };
 
 /// Dem Verursacher schadet seine eigene Explosion nur zu diesem Anteil.
 const OWN_BLAST: f32 = 0.3;
+
+/// Geschütz: Lebensdauer (15 s), Abstand zwischen zwei Schüssen, Reichweite und Schaden.
+const TURRET_TICKS: u16 = 15 * TICK_RATE as u16;
+const TURRET_PAUSE: u16 = 8;
+const TURRET_RANGE: f32 = 9.0;
+const TURRET_DAMAGE: f32 = 9.0;
 
 struct Shot {
     /// Schaden je Geschoss oder in der Mitte der Explosion.
@@ -36,24 +44,30 @@ pub(super) struct Blast {
     center: Position,
     radius: f32,
     damage: f32,
+    /// Ob sie auch dem Verursacher schadet.
+    backfires: bool,
 }
 
 impl Blast {
     pub(super) fn mine(center: Position) -> Self {
-        Self { center, radius: 2.0, damage: 150.0 }
+        Self { center, radius: 2.0, damage: 150.0, backfires: true }
     }
 
-    /// Womit etwas Hingestelltes hochgeht; Barrikaden zerfallen nur.
+    pub(super) fn of_strike(kind: StrikeKind, center: Position, damage: f32) -> Self {
+        Self { center, radius: kind.radius(), damage, backfires: kind == StrikeKind::Grenade }
+    }
+
+    /// Womit etwas Hingestelltes hochgeht; der Rest zerfällt nur.
     fn of(kind: PropKind, center: Position) -> Option<Self> {
         match kind {
-            PropKind::Barrel => Some(Self { center, radius: 2.5, damage: 120.0 }),
+            PropKind::Barrel => Some(Self { center, radius: 2.5, damage: 120.0, backfires: true }),
             PropKind::Mine => Some(Self::mine(center)),
-            PropKind::Barricade => None,
+            PropKind::Barricade | PropKind::Turret => None,
         }
     }
 
     /// Schaden im angegebenen Abstand: in der Mitte voll, am Rand noch halb.
-    fn at(&self, distance: f32) -> f32 {
+    pub(super) fn at(&self, distance: f32) -> f32 {
         if distance > self.radius {
             0.0
         } else {
@@ -78,6 +92,7 @@ impl Item {
             PropKind::Barrel => 40,
             PropKind::Barricade => 200,
             PropKind::Mine => 1,
+            PropKind::Turret => TURRET_TICKS,
         }
     }
 
@@ -90,6 +105,11 @@ impl Item {
             (u32::from(self.health) * 255).div_ceil(u32::from(Self::full_health(self.kind)));
         Prop { tile: self.tile, kind: self.kind, health: health.min(255) as u8 }
     }
+}
+
+/// Strecke in Vierteln einer Kachel, wie sie in Ereignissen steht.
+fn quarters(distance: f32) -> u8 {
+    (distance * 4.0).round().clamp(0.0, 255.0) as u8
 }
 
 impl World {
@@ -113,7 +133,7 @@ impl World {
             if weapon.places_prop() {
                 player.place_cooldown = weapon.pause_ticks();
             } else {
-                player.cooldown = weapon.pause_ticks();
+                player.cooldown = player.state.upgrades.pause_ticks(weapon.pause_ticks());
             }
             if weapon.capacity().is_some()
                 && let Some(ammo) = player.ammo_mut(weapon)
@@ -122,6 +142,66 @@ impl World {
             }
         }
         self.sweep();
+    }
+
+    /// Stellt das getragene Geschütz auf, sonst etwas aus der gewählten Waffe.
+    pub(super) fn place(&mut self, id: PlayerId) {
+        let Some(player) = self.players.get(&id) else { return };
+        let state = player.state;
+        if !state.turret {
+            if state.weapon.places_prop() {
+                self.fire(id);
+            }
+            return;
+        }
+        let Some(tile) = self.place_for(state.position, state.facing()) else { return };
+        self.items.push(Item::new(tile, PropKind::Turret, Some(id)));
+        self.rebuild_obstacles();
+        if let Some(player) = self.players.get_mut(&id) {
+            player.state.turret = false;
+            // Derselbe Tastendruck soll nicht gleich noch etwas dahinterstellen.
+            player.place_cooldown = Weapon::Barrel.pause_ticks();
+        }
+    }
+
+    /// Geschütze altern und feuern auf die nächste Maschine, die sie sehen.
+    pub(super) fn run_turrets(&mut self) {
+        let turrets: Vec<_> =
+            self.items.iter().filter(|item| item.kind == PropKind::Turret).copied().collect();
+        for turret in turrets {
+            // Ihre Restzeit gibt auch den Takt der Schüsse vor.
+            if turret.health.is_multiple_of(TURRET_PAUSE) {
+                self.fire_turret(turret);
+            }
+            self.demolish(turret.tile, 1);
+        }
+        self.sweep();
+    }
+
+    fn fire_turret(&mut self, turret: Item) {
+        let from = turret.tile.center();
+        let obstacles = self.obstacles.without(turret.tile);
+        let aim = |machine: &Machine| {
+            let (dx, dy) = (machine.position.x - from.x, machine.position.y - from.y);
+            (dy.atan2(dx), dx.hypot(dy))
+        };
+        let target = self
+            .machines
+            .iter()
+            .enumerate()
+            .filter(|(_, machine)| machine.health > 0.0)
+            .map(|(index, machine)| (index, aim(machine)))
+            .filter(|&(_, (facing, distance))| {
+                distance < TURRET_RANGE && ray(from, facing, distance, &obstacles) >= distance
+            })
+            .min_by(|(_, (_, a)), (_, (_, b))| a.total_cmp(b));
+        let Some((index, (facing, distance))) = target else { return };
+        self.damage(index, TURRET_DAMAGE, turret.owner);
+        self.report(EventKind::TurretShot {
+            tile: turret.tile,
+            aim: steps(facing),
+            reach: quarters(distance),
+        });
     }
 
     /// Kachel vor der Figur, sofern dort nichts ist.
@@ -134,10 +214,7 @@ impl World {
             (position.x - center.x).abs() < 0.5 + half && (position.y - center.y).abs() < 0.5 + half
         };
         let free = self.items.len() < MAX_PROPS
-            && !self.layout.is_wall(tile)
-            && !self.is_gate(tile)
-            && !self.crates.contains(&tile)
-            && self.items.iter().all(|item| item.tile != tile)
+            && self.is_vacant(tile)
             && self.alive().all(|player| !covers(player.position, PLAYER_SIZE / 2.0))
             && self.machines.iter().all(|machine| !covers(machine.position, machine.radius()));
         free.then_some(tile)
@@ -145,6 +222,10 @@ impl World {
 
     fn shoot(&mut self, id: PlayerId, weapon: Weapon, aim: u8, from: Position) {
         let Some(Shot { damage, range, blast }) = shot(weapon) else { return };
+        let Some(upgrades) = self.players.get(&id).map(|player| player.state.upgrades) else {
+            return;
+        };
+        let damage = damage * upgrades.damage();
         let mut farthest = 0.0f32;
         for offset in weapon.fan() {
             let facing = angle(aim) + offset;
@@ -156,15 +237,14 @@ impl World {
             if blast > 0.0 {
                 // Kurz vor dem Hindernis, damit die Explosion nicht in der Mauer sitzt.
                 let center = along((reach - 0.1).max(0.0));
-                self.explode(Blast { center, radius: blast, damage }, Some(id));
+                self.explode(Blast { center, radius: blast, damage, backfires: true }, Some(id));
             } else if let Some(index) = hit {
                 self.damage(index, damage, Some(id));
             } else if reach < range {
                 self.hit_barrel(Tile::containing(along(reach)), damage as u16, id);
             }
         }
-        let reach = (farthest * 4.0).round().clamp(0.0, 255.0) as u8;
-        self.report(EventKind::Shot { by: id, aim, reach, weapon });
+        self.report(EventKind::Shot { by: id, aim, reach: quarters(farthest), weapon });
     }
 
     /// Verfolgt einen Schuss: die getroffene Maschine, falls eine vor dem ersten
@@ -235,6 +315,7 @@ impl World {
             }
             if let Some(player) = cause.and_then(|id| self.players.get_mut(&id))
                 && player.state.alive()
+                && blast.backfires
             {
                 let damage = blast.at(player.state.position.distance(blast.center)) * OWN_BLAST;
                 if damage > 0.0 {

@@ -27,6 +27,7 @@ use crate::{
         Burst, Spring, Stage,
         palette::{self, EBONY_TRIM, IVORY, WARNING},
     },
+    sound::Sound,
     ui::{State, Ui},
 };
 
@@ -476,8 +477,12 @@ impl ChessScreen {
             let sparks = Burst::sparks(place, spark_tone(piece.color));
             stage.burst(&Burst { count: 12, speed: 3.2, size: 0.15, ..sparks });
             stage.shake(0.16);
+            ui.speaker().play(Sound::PieceCaptured, 1.0);
         }
         if travel.is_over(now) {
+            if !played.is_capture() {
+                ui.speaker().play(Sound::PiecePlaced, 1.0);
+            }
             if played.is_promotion() {
                 let top = layout::center(played.to, bottom) + Vec3::Y * 1.1;
                 let sparks = Burst::sparks(top, palette::mix(WARNING, WHITE, 0.3));

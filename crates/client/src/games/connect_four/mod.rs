@@ -14,6 +14,7 @@ use crate::{
         },
         pose, pulse,
     },
+    sound::Sound,
     ui::{Align, Ui},
 };
 
@@ -116,7 +117,8 @@ impl ConnectFourScreen {
         if game.last() != self.last {
             self.last = game.last();
             self.since = now;
-            self.landed = false;
+            // Auf einem leeren Brett fällt nichts.
+            self.landed = self.last.is_none();
             ui.animate();
         }
         let mine = info.side(view.me);
@@ -133,6 +135,7 @@ impl ConnectFourScreen {
         let settled = now - self.since > f64::from(fall);
         if settled && !std::mem::replace(&mut self.landed, true) {
             stage.shake(0.3);
+            ui.speaker().play(Sound::DiscLanded, 1.0);
         }
         let playable =
             selected.filter(|&column| my_turn && settled && game.landing_row(column).is_some());

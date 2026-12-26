@@ -3,10 +3,26 @@
 use lancenter_realtime::Direction;
 use serde::{Deserialize, Serialize};
 
-use crate::Weapon;
+use crate::{Weapon, state::steps};
 
 pub type InputPacket = lancenter_realtime::InputPacket<Input>;
 pub type InputQueue = lancenter_realtime::InputQueue<Input>;
+
+/// Was ein Spieler außer fahren und zielen tut.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    #[default]
+    Idle,
+    /// Feuert oder stellt hin, je nach gewählter Waffe.
+    Fire,
+    /// Stellt das getragene Geschütz auf; ohne eines wirkt es wie [`Self::Fire`] mit einer
+    /// Waffe zum Hinstellen.
+    Place,
+    /// Wirft eine Granate.
+    Throw,
+    /// Nimmt in der Pause die Karte mit dieser Nummer, gezählt ab 0.
+    Choose(u8),
+}
 
 /// Was ein Spieler während eines Simulationsschritts will.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,13 +30,18 @@ pub struct Input {
     direction: Direction,
     /// Wie [`crate::PlayerState::aim`].
     pub aim: u8,
-    pub fire: bool,
+    pub action: Action,
     pub weapon: Weapon,
 }
 
 impl Default for Input {
     fn default() -> Self {
-        Self { direction: Direction::default(), aim: 0, fire: false, weapon: Weapon::Riveter }
+        Self {
+            direction: Direction::default(),
+            aim: 0,
+            action: Action::Idle,
+            weapon: Weapon::Riveter,
+        }
     }
 }
 
@@ -32,12 +53,11 @@ impl Input {
 
     /// Blickrichtung im Bogenmaß, siehe [`crate::PlayerState::facing`].
     pub fn aiming(self, angle: f32) -> Self {
-        let steps = (angle / std::f32::consts::TAU * 256.0).round().rem_euclid(256.0);
-        Self { aim: steps as u8, ..self }
+        Self { aim: steps(angle), ..self }
     }
 
-    pub fn firing(self, fire: bool) -> Self {
-        Self { fire, ..self }
+    pub fn acting(self, action: Action) -> Self {
+        Self { action, ..self }
     }
 
     pub fn holding(self, weapon: Weapon) -> Self {
@@ -57,10 +77,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aim_fire_and_weapon_leave_the_direction_alone() {
+    fn aim_action_and_weapon_leave_the_direction_alone() {
         let right = Input::towards(1.0, 0.0);
-        let input = right.aiming(PI).firing(true).holding(Weapon::Mine);
-        assert_eq!((input.aim, input.fire, input.weapon), (128, true, Weapon::Mine));
+        let input = right.aiming(PI).acting(Action::Throw).holding(Weapon::Mine);
+        assert_eq!((input.aim, input.action, input.weapon), (128, Action::Throw, Weapon::Mine));
         assert_eq!(input.direction(), right.direction());
     }
 

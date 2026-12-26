@@ -54,6 +54,11 @@ pub(super) fn direction(angle: f32) -> Vec3 {
     vec3(angle.cos(), 0.0, angle.sin())
 }
 
+/// Richtung von der Mitte des Felds zur Kamera.
+pub(super) fn to_camera() -> Vec3 {
+    vec3(0.0, VIEW.pitch.sin(), VIEW.pitch.cos())
+}
+
 /// Rechteck der virtuellen Fläche, das das Feld samt Zaun einnimmt.
 pub(super) fn field_area(stage: &Stage) -> Rect {
     stage.field_area(HALF + Vec2::splat(BORDER))

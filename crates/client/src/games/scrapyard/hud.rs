@@ -2,12 +2,14 @@
 
 use lancenter_net::{GroupView, MatchInfo, MatchKey};
 use lancenter_scrapyard::{
-    PLAYER_HEALTH, Phase, PlayerId, PlayerState, STREAK_TICKS, State, TICK_SECONDS, Weapon,
+    EnemyKind, GRENADES, PLAYER_HEALTH, Phase, PlayerId, PlayerState, STREAK_TICKS, State,
+    TICK_SECONDS, Upgrade, Weapon,
 };
 use macroquad::prelude::*;
 
 use super::{
     effects::{Effects, NOTE_SECONDS, seat, weapon_name},
+    records::Records,
     render::Scenery,
 };
 use crate::{
@@ -57,7 +59,7 @@ pub(super) fn sidebar(ui: &Ui, table: &Table) {
     equipment(ui, mine, table.selected, top);
     let hint = |text, y| ui.text(text, SIDEBAR.x + PADDING, y, 12.0, MUTED, Align::Left);
     hint("WASD: fahren, Maus oder Pfeile: feuern", SIDEBAR.bottom() - 20.0);
-    hint("1 bis 7: Waffe, E oder Rechtsklick: setzen", SIDEBAR.bottom() - 4.0);
+    hint("1 bis 7: Waffe, E: aufstellen, Q: Granate", SIDEBAR.bottom() - 4.0);
 }
 
 /// Welle und verbleibende Maschinen. Liefert wie alle Tafeln ihre Unterkante.
@@ -126,7 +128,7 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> f32 {
 
 /// Leben, Waffe, Munition und Serie der eigenen Figur.
 fn equipment(ui: &Ui, mine: &PlayerState, selected: Weapon, top: f32) {
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 156.0);
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 180.0);
     ui.card(area);
     let (left, right, width) = (area.x + PADDING, area.right() - PADDING, area.w - 2.0 * PADDING);
     let health = f32::from(mine.health) / f32::from(PLAYER_HEALTH);
@@ -163,6 +165,13 @@ fn equipment(ui: &Ui, mine: &PlayerState, selected: Weapon, top: f32) {
     }
     let rest = f32::from(mine.streak_ticks) / f32::from(STREAK_TICKS);
     bar(ui, Rect::new(left, top + 132.0, width, 8.0), rest, WARNING);
+
+    let grenades = format!("Granaten {} / {GRENADES}", mine.grenades);
+    let tone = if mine.grenades > 0 { TEXT } else { MUTED };
+    ui.text(&grenades, left, top + 164.0, 13.0, tone, Align::Left);
+    if mine.turret {
+        ui.text("Geschütz bereit: E", right, top + 164.0, 13.0, WARNING, Align::Right);
+    }
 }
 
 fn bar(ui: &Ui, area: Rect, share: f32, color: Color) {
@@ -206,25 +215,106 @@ pub(super) fn labels(ui: &Ui, stage: &Stage, table: &Table, scenery: &Scenery, e
     }
 }
 
-/// Hinweise über dem Feld: Pause, Ausfall, Ende der Runde, gestörte Verbindung.
-pub(super) fn notice(ui: &Ui, table: &Table, stalled: bool) {
-    if let Some(state) = table.state
-        && let Phase::Over { ticks_left } = state.phase
-    {
-        let area = Rect::new(FIELD_MIDDLE - 270.0, 262.0, 540.0, 124.0);
+/// Punkte aller Mitspieler zusammen.
+pub(super) fn total_score(state: &State) -> u64 {
+    state.players.iter().map(|player| u64::from(player.score)).sum()
+}
+
+fn upgrade_text(upgrade: Upgrade) -> (&'static str, &'static str) {
+    match upgrade {
+        Upgrade::Damage => ("Schaden", "Schüsse treffen härter"),
+        Upgrade::FireRate => ("Feuerrate", "Schüsse folgen schneller"),
+        Upgrade::Armor => ("Panzerung", "Treffer schaden weniger"),
+        Upgrade::Speed => ("Tempo", "Du fährst schneller"),
+        Upgrade::Repair => ("Reparatur", "Leben kommt früher zurück"),
+    }
+}
+
+/// Verbesserungen zur Auswahl in der Pause. Liefert die Nummer einer angeklickten Karte.
+pub(super) fn cards(ui: &Ui, table: &Table) -> Option<u8> {
+    const CARD: Vec2 = Vec2::new(212.0, 122.0);
+    let mine = table.mine()?;
+    let offer = table.state?.offer(mine.id);
+    let left = FIELD_MIDDLE - (offer.len() as f32 * (CARD.x + GAP) - GAP) / 2.0;
+    let mut chosen = None;
+    for (index, upgrade) in offer.into_iter().enumerate() {
+        let area = Rect::new(left + index as f32 * (CARD.x + GAP), 64.0, CARD.x, CARD.y);
+        let middle = area.x + area.w / 2.0;
+        let (name, effect) = upgrade_text(upgrade);
         ui.card(area);
-        let title = format!("Der Hof ist in Welle {} gefallen", state.wave);
-        ui.text(&title, FIELD_MIDDLE, area.y + 54.0, 26.0, WARNING, Align::Center);
-        let total: u64 = state.players.iter().map(|player| u64::from(player.score)).sum();
-        let next = format!("Zusammen {total} Punkte. Neue Runde in {} …", seconds(ticks_left));
-        ui.text(&next, FIELD_MIDDLE, area.y + 92.0, 16.0, MUTED, Align::Center);
+        ui.text(name, middle, area.y + 28.0, 19.0, TEXT, Align::Center);
+        ui.text(effect, middle, area.y + 48.0, 13.0, MUTED, Align::Center);
+        let level = mine.upgrades.level(upgrade) + 1;
+        let label = format!("{}: Stufe {level}", index + 1);
+        let button = Rect::new(area.x + 16.0, area.y + 66.0, area.w - 32.0, 42.0);
+        if ui.button(button, &label, true) {
+            chosen = Some(index as u8);
+        }
+    }
+    chosen
+}
+
+/// Bilanz einer verlorenen Runde, daneben die Bestenliste dieses Rechners.
+fn summary(ui: &Ui, table: &Table, state: &State, records: &Records, ticks_left: u16) {
+    const LINE: f32 = 26.0;
+    let height = 176.0 + table.info.players.len().max(records.best.len()) as f32 * LINE;
+    let area = Rect::new(FIELD_MIDDLE - 400.0, 330.0 - height / 2.0, 800.0, height);
+    ui.card(area);
+    let title = format!("Der Hof ist in Welle {} gefallen", state.wave);
+    ui.text(&title, FIELD_MIDDLE, area.y + 46.0, 26.0, WARNING, Align::Center);
+    let next =
+        format!("Zusammen {} Punkte. Neue Runde in {} …", total_score(state), seconds(ticks_left));
+    ui.text(&next, FIELD_MIDDLE, area.y + 74.0, 16.0, MUTED, Align::Center);
+
+    let head = area.y + 116.0;
+    let row = |index: usize| head + (index + 1) as f32 * LINE;
+    let left = area.x + 28.0;
+    let columns = [left + 260.0, left + 350.0, left + 440.0];
+    ui.text("Wachroboter", left, head, 13.0, MUTED, Align::Left);
+    for (title, x) in ["Punkte", "Abschüsse", "Rettungen"].into_iter().zip(columns) {
+        ui.text(title, x, head, 13.0, MUTED, Align::Right);
+    }
+    for (index, place) in table.info.players.iter().enumerate() {
+        let name = ui.shortened(place.name.as_str(), 180.0, 15.0);
+        let color = palette::mix(palette::seat(seat(place.id)), TEXT, 0.4);
+        ui.text(&name, left, row(index), 15.0, color, Align::Left);
+        let Some(player) = state.player(place.id) else { continue };
+        let values = [player.score, player.wrecks.into(), player.rescues.into()];
+        for (value, x) in values.into_iter().zip(columns) {
+            ui.text(&value.to_string(), x, row(index), 15.0, TEXT, Align::Right);
+        }
+    }
+
+    let (left, right) = (left + 474.0, area.right() - 28.0);
+    ui.text("Beste Runden", left, head, 13.0, MUTED, Align::Left);
+    for (index, record) in records.best.iter().enumerate() {
+        let color = if records.latest == Some(index) { WARNING } else { TEXT };
+        let result = format!("Welle {}, {} P.", record.wave, record.score);
+        ui.text(&result, left, row(index), 14.0, color, Align::Left);
+        let crew = ui.shortened(&record.crew, 118.0, 12.0);
+        ui.text(&crew, right, row(index), 12.0, MUTED, Align::Right);
+    }
+}
+
+/// Hinweise über dem Feld: Pause, Endgegner, Ausfall, Ende der Runde, gestörte Verbindung.
+pub(super) fn notice(ui: &Ui, table: &Table, records: &Records, stalled: bool) {
+    if let Some(state) = table.state {
+        if let Phase::Over { ticks_left } = state.phase {
+            summary(ui, table, state, records, ticks_left);
+        }
+        if let Some(boss) = state.enemies.iter().find(|enemy| enemy.kind() == EnemyKind::Shredder) {
+            let area = Rect::new(FIELD_MIDDLE - 190.0, 58.0, 380.0, 12.0);
+            ui.outlined_text("Schredder", vec2(FIELD_MIDDLE, 88.0), 15.0, EMBER);
+            bar(ui, area, boss.health(), EMBER);
+        }
     }
     let out = table.mine().is_some_and(|mine| !mine.alive());
     let (text, color, width) = match table.state.map(|state| state.phase) {
         _ if stalled => ("Verbindung gestört …".into(), WARNING, 250.0),
         None => ("Warte auf das Spiel …".into(), MUTED, 250.0),
         Some(Phase::Wave { .. }) if out => {
-            ("Ausgefallen. Zur nächsten Welle bist du wieder dabei.".into(), TEXT, 470.0)
+            let text = "Ausgefallen. Dich rettet ein Mitspieler oder die nächste Welle.";
+            (text.into(), TEXT, 530.0)
         }
         Some(Phase::Break { ticks_left }) => {
             (format!("Nächste Welle in {} …", seconds(ticks_left)), TEXT, 270.0)

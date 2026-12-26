@@ -1,7 +1,7 @@
 //! Gruppenansicht: Mitglieder, Spielauswahl und das laufende Spiel.
 
 use arboard::Clipboard;
-use lancenter_games::{Board, BoardKind};
+use lancenter_games::Board;
 use lancenter_net::{
     EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MatchInfo, MatchKey, Member,
     Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
@@ -14,6 +14,7 @@ use crate::{
         arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen, ludo::LudoScreen,
         scrapyard::Scrapyard,
     },
+    guide::guide,
     scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
     ui::{Align, Ui, presence_text, shortcut},
     version_label,
@@ -49,6 +50,8 @@ pub(crate) struct GroupScreen {
     chess: ChessScreen,
     ludo: LudoScreen,
     watching: Option<MatchKey>,
+    /// Spiel, dessen Anleitung offen ist.
+    explained: Option<GameKind>,
     transfer: Option<Transfer>,
     /// Wann das letzte Update begonnen hat.
     fetched_at: f64,
@@ -75,6 +78,7 @@ impl GroupScreen {
             chess: ChessScreen::default(),
             ludo: LudoScreen::default(),
             watching: None,
+            explained: None,
             transfer: None,
             fetched_at: 0.0,
             copied: None,
@@ -131,6 +135,12 @@ impl GroupScreen {
         self.arena = None;
         self.scrapyard = None;
         self.escape_asked = None;
+        if let Some(kind) = self.explained {
+            if guide(kind).show(ui) {
+                self.explained = None;
+            }
+            return None;
+        }
         ui.scene("Gruppe");
         self.lobby(ui, &view, newer, clipboard)
     }
@@ -197,7 +207,7 @@ impl GroupScreen {
             self.escape_asked = Some(get_time());
         }
         let label = if asked { "Nochmal Esc: verlassen" } else { "Zurück zur Gruppe (Esc)" };
-        if ui.button(Rect::new(990.0, 664.0, 270.0, 40.0), label, true) || back {
+        if ui.button(Rect::new(990.0, 654.0, 270.0, 40.0), label, true) || back {
             self.watching = None;
             self.group.leave_match();
         }
@@ -278,12 +288,15 @@ impl GroupScreen {
         let height = pitch - 10.0;
         for (row, kind) in GameKind::ALL.into_iter().enumerate() {
             let y = top + 48.0 + row as f32 * pitch;
-            let (name, description) = describe(kind);
+            let guide = guide(kind);
             ui.panel(Rect::new(490.0, y, 730.0, height), FIELD);
-            ui.text(name, 510.0, y + 0.42 * height, 20.0, TEXT, Align::Left);
-            ui.text(description, 510.0, y + 0.78 * height, 14.0, MUTED, Align::Left);
-            let button = Rect::new(1080.0, y + 0.18 * height, 124.0, 0.64 * height);
-            if ui.button(button, "Starten", true) {
+            ui.text(guide.name, 510.0, y + 0.42 * height, 20.0, TEXT, Align::Left);
+            ui.text(guide.summary, 510.0, y + 0.78 * height, 14.0, MUTED, Align::Left);
+            let button = |x| Rect::new(x, y + 0.18 * height, 124.0, 0.64 * height);
+            if ui.button(button(944.0), "Anleitung", true) {
+                self.explained = Some(kind);
+            }
+            if ui.button(button(1080.0), "Starten", true) {
                 self.group.start_match(kind);
             }
         }
@@ -296,8 +309,7 @@ impl GroupScreen {
         let visible = ((BOTTOM - top - 40.0) / MATCH).round() as usize;
         for (row, (key, info)) in view.matches.iter().take(visible).enumerate() {
             let y = top + 40.0 + row as f32 * MATCH;
-            let (name, _) = describe(info.kind());
-            let title = format!("{name}: {}", player_names(info));
+            let title = format!("{}: {}", guide(info.kind()).name, player_names(info));
             let title = ui.shortened(&title, 550.0, 17.0);
             ui.text(&title, 490.0, y + 26.0, 17.0, TEXT, Align::Left);
             let connected = view
@@ -418,29 +430,6 @@ impl GroupScreen {
             Some((_, Err(message))) => (message.as_str(), WARNING),
         };
         ui.text(hint, 910.0, 68.0, 14.0, hint_color, Align::Right);
-    }
-}
-
-fn describe(kind: GameKind) -> (&'static str, &'static str) {
-    match kind {
-        GameKind::Board(BoardKind::ConnectFour) => {
-            ("Vier gewinnt", "2 Spieler, alle anderen können zusehen")
-        }
-        GameKind::Board(BoardKind::Chess) => {
-            ("Schach", "2 Spieler, alle anderen können zusehen. Maus oder Pfeiltasten und Eingabe")
-        }
-        GameKind::Board(BoardKind::Ludo) => (
-            "Würfelrennen",
-            "2 bis 4 Spieler: würfeln und vier Figuren ins Ziel bringen. Maus oder Tastatur",
-        ),
-        GameKind::Arena => (
-            "Bombenarena",
-            "Bis zu 8 Spieler. WASD, Pfeiltasten oder Maus: laufen, Leertaste: Bombe",
-        ),
-        GameKind::Scrapyard => (
-            "Schrottwache",
-            "Bis zu 8 Spieler gemeinsam. WASD: fahren, Maus oder Pfeiltasten: feuern",
-        ),
     }
 }
 

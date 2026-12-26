@@ -343,12 +343,13 @@ mod tests {
     #[test]
     fn even_the_fullest_scrapyard_fits_into_a_datagram() {
         use scrapyard::{
-            Enemy, EnemyKind, Event, EventKind, Layout, MAX_CRATES, MAX_ENEMIES, MAX_EVENTS,
-            MAX_PROPS, MAX_SPARKS, Phase, PlayerState, Position, Prop, PropKind, Spark, State,
-            Tile, Weapon,
+            Action, Bonus, BonusKind, Enemy, EnemyKind, Event, EventKind, Layout, MAX_CRATES,
+            MAX_ENEMIES, MAX_EVENTS, MAX_PROPS, MAX_SPARKS, MAX_STRIKES, Phase, PlayerState,
+            Position, Prop, PropKind, Spark, State, Strike, StrikeKind, Tile, Upgrades, Weapon,
         };
         // Jeder Wert so, dass er die meisten Bytes braucht.
         let far = Position { x: f32::MAX, y: f32::MAX };
+        let all_upgrades: Upgrades = postcard::from_bytes(&[0xff, 0xff, 0x03]).unwrap();
         let player = |id| PlayerState {
             id: PlayerId(id),
             position: far,
@@ -360,9 +361,17 @@ mod tests {
             streak: u16::MAX,
             streak_ticks: u8::MAX,
             score: u32::MAX,
+            wrecks: u16::MAX,
+            rescues: u8::MAX,
+            rescue: u8::MAX,
+            grenades: u8::MAX,
+            turret: true,
+            upgrades: all_upgrades,
+            chosen: true,
         };
         let last = Tile::all().last().unwrap();
-        let prop = Prop { tile: last, kind: PropKind::Mine, health: u8::MAX };
+        let prop = Prop { tile: last, kind: PropKind::Turret, health: u8::MAX };
+        let strike = Strike { tile: last, kind: StrikeKind::Stomp, ticks_left: u8::MAX };
         let shot = EventKind::Shot {
             by: PlayerId(u8::MAX),
             aim: u8::MAX,
@@ -375,10 +384,12 @@ mod tests {
             wave: u16::MAX,
             phase: Phase::Wave { remaining: u16::MAX },
             players: (0..scrapyard::MAX_PLAYERS as u8).map(player).collect(),
-            enemies: vec![Enemy::new(u8::MAX, EnemyKind::Press, 1.0, far); MAX_ENEMIES],
+            enemies: vec![Enemy::new(u8::MAX, EnemyKind::Shredder, 1.0, far); MAX_ENEMIES],
             sparks: vec![Spark::new(u8::MAX, far); MAX_SPARKS],
             props: vec![prop; MAX_PROPS],
             crates: vec![last; MAX_CRATES],
+            bonus: Some(Bonus { tile: last, kind: BonusKind::Nuke }),
+            strikes: vec![strike; MAX_STRIKES],
             events: vec![Event { number: u8::MAX, kind: shot }; MAX_EVENTS],
         };
         let snapshot = scrapyard::Snapshot {
@@ -392,7 +403,7 @@ mod tests {
 
         let input = scrapyard::Input::towards(-1.0, -1.0)
             .aiming(-0.1)
-            .firing(true)
+            .acting(Action::Choose(u8::MAX))
             .holding(Weapon::Launcher);
         let inputs = vec![input; scrapyard::MAX_INPUTS_PER_PACKET];
         let input = scrapyard::InputPacket { newest: u32::MAX, inputs };

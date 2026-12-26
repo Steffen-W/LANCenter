@@ -20,6 +20,7 @@ lancenter-update = { path = "crates/update" }
 
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 bytes = "1.12"
+cpal = "0.18"
 data-encoding = "2.11"
 directories = "6"
 ed25519-dalek = "3"

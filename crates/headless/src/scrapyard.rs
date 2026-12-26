@@ -1,10 +1,11 @@
-//! Der Testspieler in Schrottwache: zielt auf die nächste Maschine, feuert und hält
-//! Abstand. Misst nebenbei, was von den Zuständen ankommt.
+//! Der Testspieler in Schrottwache: zielt auf die nächste Maschine, feuert, hält Abstand,
+//! weicht Einschlägen aus und rettet Mitspieler. Misst nebenbei, was von den Zuständen ankommt.
 
 use std::{collections::VecDeque, sync::Arc};
 
 use lancenter_scrapyard::{
-    Input, Phase, PlayerId, Position, PropKind, Snapshot, State, TICKS_PER_SNAPSHOT, Tile, Weapon,
+    Action, Input, Phase, PlayerId, Position, PropKind, Snapshot, State, TICKS_PER_SNAPSHOT, Tile,
+    Weapon,
 };
 
 /// Näher lässt er Maschinen nicht heran, ohne zurückzuweichen.
@@ -64,6 +65,21 @@ impl Pilot {
             .iter()
             .map(|enemy| (enemy.position(), enemy.position().distance(position)))
             .min_by(|(_, a), (_, b)| a.total_cmp(b));
+        if !state.offer(me).is_empty() {
+            return Input::default().acting(Action::Choose((tick / 60 % 3) as u8));
+        }
+        let danger = state
+            .strikes
+            .iter()
+            .filter(|strike| strike.kind.is_hostile())
+            .map(|strike| (strike.tile.center(), strike.kind.radius() + 0.5))
+            .find(|(center, reach)| center.distance(position) < *reach);
+        let fallen = state
+            .players
+            .iter()
+            .filter(|player| !player.alive())
+            .map(|player| player.position)
+            .min_by(|a, b| a.distance(position).total_cmp(&b.distance(position)));
         // Durchwechseln, was frei ist: So wird jede Waffe einmal ausprobiert.
         let unlocked = state.player(me).map_or(Weapon::Riveter, |player| player.unlocked);
         let free: Vec<_> = Weapon::ALL.into_iter().filter(|&weapon| weapon <= unlocked).collect();
@@ -73,22 +89,34 @@ impl Pilot {
         let Some((enemy, distance)) = nearest else {
             // Zwischen den Wellen Munition holen.
             let here = Tile::containing(position);
-            let (x, y) = route(state, here, |tile| state.crates.contains(&tile))
+            let (x, y) = route(state, here, |tile| is_supply(state, tile))
                 .map_or((0.0, 0.0), |next| towards(position, next.center()));
             return Input::towards(x, y).holding(weapon);
         };
         let (dx, dy) = (enemy.x - position.x, enemy.y - position.y);
-        let (x, y) = if distance < TOO_CLOSE {
+        let (x, y) = if let Some((center, _)) = danger {
+            (position.x - center.x + 0.01, position.y - center.y)
+        } else if let Some(fallen) = fallen {
+            let goal = Tile::containing(fallen);
+            route(state, Tile::containing(position), |tile| tile == goal)
+                .map_or((0.0, 0.0), |next| towards(position, next.center()))
+        } else if distance < TOO_CLOSE {
             // Schräg zurück, damit er nicht in einer Ecke endet.
             (-dx - 0.6 * dy, -dy + 0.6 * dx)
         } else if distance > IN_RANGE {
-            let goal = Tile::containing(enemy);
+            // Unterwegs zur nächsten Maschine nimmt er eine Superkiste mit.
+            let goal = state.bonus.map_or(Tile::containing(enemy), |bonus| bonus.tile);
             route(state, Tile::containing(position), |tile| tile == goal)
                 .map_or((dx, dy), |next| towards(position, next.center()))
         } else {
             (-dy, dx)
         };
-        Input::towards(x, y).aiming(dy.atan2(dx)).firing(true).holding(weapon)
+        let action = match tick % 240 {
+            0 if distance > 2.5 => Action::Throw,
+            1..=6 => Action::Place,
+            _ => Action::Fire,
+        };
+        Input::towards(x, y).aiming(dy.atan2(dx)).acting(action).holding(weapon)
     }
 
     /// Kurzfassung für die Statuszeile; die Zählung beginnt danach von vorn.
@@ -112,6 +140,10 @@ impl Pilot {
             state.wave
         )
     }
+}
+
+fn is_supply(state: &State, tile: Tile) -> bool {
+    state.crates.contains(&tile) || state.bonus.is_some_and(|bonus| bonus.tile == tile)
 }
 
 fn towards(from: Position, to: Position) -> (f32, f32) {

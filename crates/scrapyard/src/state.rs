@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     GRID_HEIGHT, GRID_WIDTH, Layout, MAX_CRATES, MAX_ENEMIES, MAX_EVENTS, MAX_PLAYERS, MAX_PROPS,
-    MAX_SPARKS, Obstacles, PlayerId, Position, Tile,
+    MAX_SPARKS, MAX_STRIKES, Obstacles, PlayerId, Position, Tile, Upgrade, Upgrades,
 };
 
 /// Waffen in der Reihenfolge ihrer Freischaltung.
@@ -108,7 +108,7 @@ pub struct PlayerState {
     pub position: Position,
     /// Blickrichtung, siehe [`Self::facing`].
     pub aim: u8,
-    /// 0 heißt ausgefallen; zurück geht es mit der nächsten Welle.
+    /// 0 heißt ausgefallen; zurück geht es durch Rettung oder mit der nächsten Welle.
     pub health: u8,
     pub weapon: Weapon,
     /// Munition der gewählten Waffe; bei der Nietpistole ohne Bedeutung.
@@ -119,11 +119,26 @@ pub struct PlayerState {
     pub streak: u16,
     pub streak_ticks: u8,
     pub score: u32,
+    /// Zerstörte Maschinen und gerettete Mitspieler in dieser Runde.
+    pub wrecks: u16,
+    pub rescues: u8,
+    /// Fortschritt der eigenen Rettung bis [`crate::RESCUE_TICKS`].
+    pub rescue: u8,
+    pub grenades: u8,
+    /// Trägt ein Geschütz, das noch aufzustellen ist.
+    pub turret: bool,
+    pub upgrades: Upgrades,
+    /// Hat in dieser Pause schon eine Karte genommen.
+    pub chosen: bool,
 }
 
 impl PlayerState {
     pub fn alive(&self) -> bool {
         self.health > 0
+    }
+
+    pub(crate) fn offer(&self, round: u16, wave: u16) -> Vec<Upgrade> {
+        if self.chosen { Vec::new() } else { self.upgrades.offer(round, wave, self.id) }
     }
 
     /// Blickrichtung im Bogenmaß: 0 zeigt nach rechts (+x), ein Viertelkreis nach unten (+y).
@@ -135,6 +150,11 @@ impl PlayerState {
 /// Winkel im Bogenmaß aus einem Schritt von 1/256 Umdrehung.
 pub fn angle(step: u8) -> f32 {
     f32::from(step) / 256.0 * std::f32::consts::TAU
+}
+
+/// Umkehrung von [`angle`].
+pub(crate) fn steps(angle: f32) -> u8 {
+    (angle / std::f32::consts::TAU * 256.0).round().rem_euclid(256.0) as u8
 }
 
 /// Position in drei Bytes, auf 1/128 Kachel genau. Nur für Dinge, die niemand vorhersagt.
@@ -167,6 +187,8 @@ pub enum EnemyKind {
     Welder,
     /// Groß, langsam, zermalmt Barrikaden.
     Press,
+    /// Endgegner mit angekündigten Einschlägen, siehe [`StrikeKind`].
+    Shredder,
 }
 
 /// Maschine in fünf Bytes.
@@ -186,22 +208,24 @@ impl Enemy {
             EnemyKind::Runner => 1,
             EnemyKind::Welder => 2,
             EnemyKind::Press => 3,
+            EnemyKind::Shredder => 4,
         };
-        let health = (health.clamp(0.0, 1.0) * 63.0).ceil() as u8;
-        Self { id, status: kind << 6 | health, place: Packed::new(position) }
+        let health = (health.clamp(0.0, 1.0) * 31.0).ceil() as u8;
+        Self { id, status: kind << 5 | health, place: Packed::new(position) }
     }
 
     pub fn kind(&self) -> EnemyKind {
-        match self.status >> 6 {
+        match self.status >> 5 {
             0 => EnemyKind::Collector,
             1 => EnemyKind::Runner,
             2 => EnemyKind::Welder,
-            _ => EnemyKind::Press,
+            3 => EnemyKind::Press,
+            _ => EnemyKind::Shredder,
         }
     }
 
     pub fn health(&self) -> f32 {
-        f32::from(self.status & 63) / 63.0
+        f32::from(self.status & 31) / 31.0
     }
 
     pub fn position(&self) -> Position {
@@ -235,15 +259,74 @@ pub enum PropKind {
     Barrel,
     Barricade,
     Mine,
+    /// Feuert von selbst auf Maschinen.
+    Turret,
 }
 
-/// Von Spielern Hingestelltes. Fässer und Barrikaden versperren den Weg, Minen nicht.
+/// Von Spielern Hingestelltes. Außer Minen versperrt alles den Weg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prop {
     pub tile: Tile,
     pub kind: PropKind,
-    /// Rest der Haltbarkeit, 255 ist unbeschädigt.
+    /// Rest der Haltbarkeit, 255 ist unbeschädigt. Beim Geschütz schwindet sie auch von
+    /// selbst und ist damit seine Restzeit.
     pub health: u8,
+}
+
+/// Inhalt einer Superkiste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BonusKind {
+    /// Geschütz zum Mitnehmen.
+    Turret,
+    /// Bomben fallen auf die Maschinen.
+    Rain,
+    /// Zerstört alle Maschinen auf dem Feld.
+    Nuke,
+}
+
+/// Superkiste. Sie wirkt, sobald sie jemand einsammelt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bonus {
+    pub tile: Tile,
+    pub kind: BonusKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrikeKind {
+    /// Geworfene Granate.
+    Grenade,
+    /// Bombe aus dem Bombenregen.
+    Bomb,
+    /// Schrott, den der Schredder auf Spieler schleudert.
+    Scrap,
+    /// Stampfer des Schredders um sich herum.
+    Stomp,
+}
+
+impl StrikeKind {
+    /// Umkreis der Wirkung in Kacheln.
+    pub fn radius(self) -> f32 {
+        match self {
+            Self::Grenade => 2.0,
+            Self::Bomb => 2.4,
+            Self::Scrap => 1.1,
+            Self::Stomp => 2.6,
+        }
+    }
+
+    /// Ob er Spielern statt Maschinen gilt.
+    pub fn is_hostile(self) -> bool {
+        matches!(self, Self::Scrap | Self::Stomp)
+    }
+}
+
+/// Angekündigter Einschlag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Strike {
+    pub tile: Tile,
+    pub kind: StrikeKind,
+    /// Schritte bis zum Einschlag.
+    pub ticks_left: u8,
 }
 
 /// Kurzes Ereignis nur für die Darstellung. Es steht in mehreren Zuständen
@@ -264,8 +347,24 @@ pub enum EventKind {
         reach: u8,
         weapon: Weapon,
     },
+    /// Schuss des Geschützes auf der Kachel; sonst wie [`Self::Shot`].
+    TurretShot {
+        tile: Tile,
+        aim: u8,
+        reach: u8,
+    },
+    /// Granate auf dem Weg zur Kachel.
+    Thrown {
+        by: PlayerId,
+        tile: Tile,
+    },
     Explosion {
         tile: Tile,
+    },
+    /// Feindlicher Einschlag.
+    Impact {
+        tile: Tile,
+        kind: StrikeKind,
     },
     /// Maschine zerstört.
     Wrecked {
@@ -275,6 +374,11 @@ pub enum EventKind {
     Refill {
         by: PlayerId,
         weapon: Weapon,
+    },
+    /// Superkiste eingesammelt.
+    Bonus {
+        by: PlayerId,
+        kind: BonusKind,
     },
 }
 
@@ -304,6 +408,8 @@ pub struct State {
     pub props: Vec<Prop>,
     /// Munitionskisten.
     pub crates: Vec<Tile>,
+    pub bonus: Option<Bonus>,
+    pub strikes: Vec<Strike>,
     /// Die jüngsten Ereignisse, das neueste zuletzt.
     pub events: Vec<Event>,
 }
@@ -318,11 +424,22 @@ impl State {
             && self.sparks.len() <= MAX_SPARKS
             && self.props.len() <= MAX_PROPS
             && self.crates.len() <= MAX_CRATES
+            && self.strikes.len() <= MAX_STRIKES
             && self.events.len() <= MAX_EVENTS
     }
 
     pub fn player(&self, id: PlayerId) -> Option<&PlayerState> {
         self.players.iter().find(|player| player.id == id)
+    }
+
+    /// Karten, aus denen der Spieler gerade wählen darf.
+    pub fn offer(&self, id: PlayerId) -> Vec<Upgrade> {
+        match self.phase {
+            Phase::Break { .. } => {
+                self.player(id).map_or_else(Vec::new, |player| player.offer(self.round, self.wave))
+            }
+            Phase::Wave { .. } | Phase::Over { .. } => Vec::new(),
+        }
     }
 
     /// Hindernisse für [`crate::step`].
@@ -371,7 +488,13 @@ mod tests {
 
     #[test]
     fn machines_survive_packing() {
-        for kind in [EnemyKind::Collector, EnemyKind::Runner, EnemyKind::Welder, EnemyKind::Press] {
+        for kind in [
+            EnemyKind::Collector,
+            EnemyKind::Runner,
+            EnemyKind::Welder,
+            EnemyKind::Press,
+            EnemyKind::Shredder,
+        ] {
             for position in [Position { x: 0.35, y: 19.65 }, Position { x: 31.65, y: 7.3 }] {
                 let enemy = Enemy::new(9, kind, 0.01, position);
                 assert_eq!(enemy.kind(), kind);

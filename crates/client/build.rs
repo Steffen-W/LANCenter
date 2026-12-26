@@ -1,6 +1,6 @@
-//! Hält fest, aus welchem Commit das Programm gebaut wurde.
+//! Hält fest, aus welchem Commit das Programm gebaut wurde, und stellt den Linker ein.
 //!
-//! Das dient nur der Anzeige und der Fehlersuche. Die Versionsnummer selbst
+//! Der Commit dient nur der Anzeige und der Fehlersuche. Die Versionsnummer selbst
 //! entsteht in `crates/update/build.rs`.
 
 use std::process::Command;
@@ -14,6 +14,11 @@ fn main() {
         println!("cargo::rerun-if-changed={log}");
     }
     println!("cargo::rustc-env=LANCENTER_COMMIT={}", commit().as_deref().unwrap_or("ohne Commit"));
+    // Die libasound dieses Rechners kann eine neuere glibc verlangen als das Ziel aus
+    // scripts/release.sh. Beim Spieler lädt das Programm die libasound seines Systems.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo::rustc-link-arg-bins=-Wl,--allow-shlib-undefined");
+    }
 }
 
 fn commit() -> Option<String> {

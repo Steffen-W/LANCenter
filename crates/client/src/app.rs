@@ -16,6 +16,7 @@ use crate::{
     restart::Restart,
     scene::palette::{MUTED, TEXT, WARNING},
     settings::Settings,
+    sound::Sound,
     ui::{Align, Ui, shortcut},
     version_label,
 };
@@ -192,6 +193,8 @@ impl App {
         if logs_at.is_some_and(|x| ui.link(x, 687.0, "Protokolle öffnen")) {
             log::show_folder(&self.logs);
         }
+        let sound_at = logs_at.map_or(vec2(990.0, 713.0), |x| vec2(x + 150.0, 687.0));
+        ui.volume(sound_at.x, sound_at.y, &mut self.settings.volume);
         match following {
             Following::Stay => {}
             Following::Show(screen) => self.screen = screen,
@@ -200,6 +203,11 @@ impl App {
         // Sofort, damit auch beim Schließen nichts verloren geht.
         if self.settings != self.stored {
             ui.stage().set_simple(self.settings.simple_graphics);
+            if self.settings.volume != self.stored.volume {
+                ui.speaker().set_volume(self.settings.volume);
+                // Zum Einschätzen der neuen Lautstärke.
+                ui.speaker().play(Sound::Pickup, 1.0);
+            }
             self.settings.save(&self.settings_file);
             self.stored = self.settings.clone();
         }

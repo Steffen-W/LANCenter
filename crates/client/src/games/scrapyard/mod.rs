@@ -1,32 +1,48 @@
 //! Schrottwache: Ablauf eines Bildes und Steuerung des eigenen Wachroboters.
 //!
 //! - [`layout`]: Kamera und Umrechnung zwischen Kacheln und Welt
-//! - [`render`]: Hof, Roboter, Maschinen und alles Hingestellte als Körper
+//! - [`render`]: Hof, Roboter und alles, was darauf steht, als Körper
+//! - [`machines`]: Körper der Maschinen
 //! - [`effects`]: Schüsse, Explosionen und Trümmer aus den Ereignissen
 //! - [`hud`]: Tafeln und Texte darüber
+//! - [`records`]: Bestenliste dieses Rechners
 
 mod effects;
 mod hud;
 mod layout;
+mod machines;
+mod records;
 mod render;
 
 use lancenter_net::{Group, GroupView, MatchId, MatchInfo, MatchKey};
 use lancenter_scrapyard::{
-    Input, Interpolator, PlayerId, PlayerState, Position, Predictor, TICK_SECONDS, Weapon,
+    Action, Input, Interpolator, MAX_CARDS, Phase, PlayerId, PlayerState, Position, Predictor,
+    TICK_SECONDS, Weapon,
 };
 use macroquad::prelude::*;
 
 use self::{
-    effects::Effects,
+    effects::{Effects, Viewer},
     hud::Table,
+    records::{Record, Records},
     render::{Scenery, Shot},
 };
-use crate::{games::realtime::Pace, scene::Stage, ui::Ui};
+use crate::{games::realtime::Pace, scene::Stage, sound::Speaker, ui::Ui};
 
 /// So viele Schritte lang wird nach einem Druck auf E oder die rechte Maustaste versucht
 /// zu setzen. Kürzer als die Pause der Setz-Waffen, sonst stünde alles doppelt da.
 const PLACE_STEPS: u8 = 6;
 
+/// Zifferntasten für die Waffen, in der Pause die ersten davon für die Karten.
+const DIGITS: [KeyCode; Weapon::ALL.len()] = [
+    KeyCode::Key1,
+    KeyCode::Key2,
+    KeyCode::Key3,
+    KeyCode::Key4,
+    KeyCode::Key5,
+    KeyCode::Key6,
+    KeyCode::Key7,
+];
 /// Pfeiltasten für links, rechts, oben und unten: Sie zielen und feuern zugleich.
 const ARROWS: [KeyCode; 4] = [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down];
 /// Erst wenn sich der Zeiger so weit bewegt, zielt nach den Pfeiltasten wieder die Maus.
@@ -69,7 +85,8 @@ impl Belt {
         }
     }
 
-    /// Was E und die rechte Maustaste setzen. Ohne eigene Wahl das zuletzt Freigeschaltete.
+    /// Was E und die rechte Maustaste setzen, wenn man kein Geschütz trägt. Ohne eigene Wahl
+    /// das zuletzt Freigeschaltete.
     fn placing(self, unlocked: Weapon) -> Option<Weapon> {
         self.gadget.filter(|&gadget| gadget <= unlocked).or_else(|| {
             let mut all = Weapon::ALL.into_iter();
@@ -106,10 +123,15 @@ pub(crate) struct Scrapyard {
     fire: bool,
     /// Verbleibende Schritte, in denen gesetzt werden soll.
     placing: u8,
+    /// Eine Granate soll fliegen.
+    throw: bool,
+    /// Gewählte Karte, bis sie verschickt ist.
+    choice: Option<u8>,
     /// Wann das eigene Mündungsfeuer frühestens wieder aufblitzt.
     next_muzzle: f64,
     effects: Effects,
     scenery: Scenery,
+    records: Records,
 }
 
 impl Scrapyard {
@@ -126,9 +148,12 @@ impl Scrapyard {
             trigger: false,
             fire: false,
             placing: 0,
+            throw: false,
+            choice: None,
             next_muzzle: 0.0,
             effects: Effects::default(),
             scenery: Scenery::default(),
+            records: Records::default(),
         }
     }
 
@@ -151,6 +176,7 @@ impl Scrapyard {
         ui.arcade("Schrottwache", layout::field_area(&stage));
         self.read_controls(ui, &stage, me);
         self.simulate(group, me);
+        self.record(info, me);
 
         let world = self.interpolator.state();
         if let Some(world) = world {
@@ -170,7 +196,8 @@ impl Scrapyard {
                 let player = players.iter().find(|player| player.id == id)?;
                 Some(layout::ground(player.position))
             };
-            self.effects.observe(&mut stage, world, me, place, near, seconds);
+            let viewer = Viewer { speaker: ui.speaker(), me, near };
+            self.effects.observe(&mut stage, world, viewer, place, seconds);
             let shot = Shot {
                 state: world,
                 players: &players,
@@ -190,7 +217,21 @@ impl Scrapyard {
         hud::labels(ui, &stage, &table, &self.scenery, &self.effects);
         drop(stage);
         hud::sidebar(ui, &table);
-        hud::notice(ui, &table, self.pace.is_stalled());
+        hud::notice(ui, &table, &self.records, self.pace.is_stalled());
+        let choice = hud::cards(ui, &table);
+        self.choice = self.choice.or(choice);
+    }
+
+    /// Trägt eine verlorene Runde, an der man teilnahm, in die Bestenliste ein.
+    fn record(&mut self, info: &MatchInfo, me: Option<PlayerId>) {
+        let Some(world) = self.interpolator.state() else { return };
+        let over = matches!(world.phase, Phase::Over { .. });
+        if over && self.records.pending {
+            let names: Vec<_> = info.players.iter().map(|seat| seat.name.as_str()).collect();
+            let (wave, score) = (world.wave, hud::total_score(world));
+            self.records.add(Record { wave, score, crew: names.join(", ") });
+        }
+        self.records.pending = !over && me.is_some();
     }
 
     fn mine(&self, me: Option<PlayerId>) -> Option<PlayerState> {
@@ -200,25 +241,21 @@ impl Scrapyard {
     /// Merkt sich, was Tastatur und Maus in diesem Bild verlangen. Zuschauer steuern nichts.
     fn read_controls(&mut self, ui: &Ui, stage: &Stage, me: Option<PlayerId>) {
         let Some(mine) = self.mine(me) else { return };
+        let choosing =
+            self.interpolator.state().is_some_and(|state| !state.offer(mine.id).is_empty());
         let pointer = ui.pointer();
         let clicked =
             |button| is_mouse_button_pressed(button) && layout::field_area(stage).contains(pointer);
         let (pulled, placed) = (clicked(MouseButton::Left), clicked(MouseButton::Right));
         self.trigger = pulled || (self.trigger && is_mouse_button_down(MouseButton::Left));
         self.belt.check(&mine);
-        for (key, weapon) in [
-            KeyCode::Key1,
-            KeyCode::Key2,
-            KeyCode::Key3,
-            KeyCode::Key4,
-            KeyCode::Key5,
-            KeyCode::Key6,
-            KeyCode::Key7,
-        ]
-        .into_iter()
-        .zip(Weapon::ALL)
-        {
-            if is_key_pressed(key) {
+        for (index, (key, weapon)) in DIGITS.into_iter().zip(Weapon::ALL).enumerate() {
+            if !is_key_pressed(key) {
+                continue;
+            }
+            if choosing && index < MAX_CARDS {
+                self.choice = Some(index as u8);
+            } else {
                 self.belt.select(weapon, mine.unlocked);
             }
         }
@@ -243,7 +280,7 @@ impl Scrapyard {
         }
         if !mine.alive() {
             // Was jetzt gedrückt wird, soll nach der Rückkehr nichts mehr auslösen.
-            (self.fire, self.placing) = (false, 0);
+            (self.fire, self.placing, self.throw) = (false, 0, false);
             return;
         }
         self.fire |= self.trigger
@@ -253,18 +290,20 @@ impl Scrapyard {
         if placed || is_key_pressed(KeyCode::E) {
             self.placing = PLACE_STEPS;
         }
-        self.flash(&mine);
+        self.throw |= is_key_pressed(KeyCode::Q);
+        self.flash(&mine, ui.speaker());
     }
 
     /// Zeigt das eigene Mündungsfeuer, ohne auf den ausrichtenden Rechner zu warten.
-    fn flash(&mut self, mine: &PlayerState) {
+    fn flash(&mut self, mine: &PlayerState, speaker: &Speaker) {
         let weapon = self.belt.selected;
         let loaded = weapon != mine.weapon || weapon.capacity().is_none() || mine.ammo > 0;
         if self.fire && loaded && !weapon.places_prop() {
             let now = get_time();
             if now >= self.next_muzzle {
-                self.next_muzzle = now + f64::from(f32::from(weapon.pause_ticks()) * TICK_SECONDS);
-                self.effects.muzzle(mine.id);
+                let pause = mine.upgrades.pause_ticks(weapon.pause_ticks());
+                self.next_muzzle = now + f64::from(f32::from(pause) * TICK_SECONDS);
+                self.effects.shoot(mine.id, weapon, speaker);
             }
         }
     }
@@ -300,14 +339,20 @@ impl Scrapyard {
     fn read_input(&mut self, me: Option<PlayerId>) -> Input {
         let (x, y) = axes([KeyCode::A, KeyCode::D, KeyCode::W, KeyCode::S].map(is_key_down));
         let input = Input::towards(x, y).aiming(self.aim);
+        if let Some(card) = self.choice.take() {
+            return input.holding(self.belt.selected).acting(Action::Choose(card));
+        }
+        if std::mem::take(&mut self.throw) {
+            return input.holding(self.belt.selected).acting(Action::Throw);
+        }
         if self.placing > 0 {
             self.placing -= 1;
             let unlocked = self.mine(me).map_or(Weapon::Riveter, |mine| mine.unlocked);
-            if let Some(gadget) = self.belt.placing(unlocked) {
-                return input.holding(gadget).firing(true);
-            }
+            let gadget = self.belt.placing(unlocked).unwrap_or(self.belt.selected);
+            return input.holding(gadget).acting(Action::Place);
         }
-        input.holding(self.belt.selected).firing(self.fire)
+        let action = if self.fire { Action::Fire } else { Action::Idle };
+        input.holding(self.belt.selected).acting(action)
     }
 }
 
