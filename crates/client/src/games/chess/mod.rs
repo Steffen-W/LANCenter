@@ -148,6 +148,10 @@ impl ChessScreen {
             targets: &self.targets,
             lift: self.lift.value,
             held,
+            movable: my_turn
+                && self.selected.is_none()
+                && self.pending.is_none()
+                && self.travel.is_none(),
             hovered,
             cursor,
             travel: self.travel.as_ref(),

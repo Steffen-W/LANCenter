@@ -130,6 +130,9 @@ pub(super) struct Shot<'a> {
     /// Fuß der gewählten Figur, solange die Maus sie trägt oder sie auf die Antwort
     /// auf ihren Zug wartet.
     pub held: Option<Vec3>,
+    /// Ob die Felder der Figuren getönt sind, die ziehen können: wenn man am Zug ist
+    /// und noch keine gewählt hat. Sonst sähe man einer Figur nicht an, dass sie feststeht.
+    pub movable: bool,
     /// Feld unter dem Zeiger, wenn dort etwas zu tun ist.
     pub hovered: Option<Square>,
     /// Feld, auf dem die Tastatur steht.
@@ -453,6 +456,17 @@ fn draw_marks(stage: &mut Stage, shot: &Shot) {
     if let Some(last) = shot.game.last_move() {
         tint(stage, last.from, TRAIL, 0.4);
         tint(stage, last.to, TRAIL, 0.55);
+    }
+    if shot.movable {
+        // Je Figur ein Feld, auch wenn sie mehrere Züge hat.
+        let mut seen = [false; 64];
+        for square in shot.game.legal_moves().iter().map(|legal| legal.from) {
+            if let Some(seen) = seen.get_mut(usize::from(u8::from(square)))
+                && !std::mem::replace(seen, true)
+            {
+                tint(stage, square, GOOD, 0.3);
+            }
+        }
     }
     if let Some(square) = shot.selected {
         tint(stage, square, ACCENT_HOVER, 0.55);
