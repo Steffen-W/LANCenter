@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::{Device, code, wait_for, wait_match, wait_online};
 use lancenter_arena::{Input, InputPacket, PLAYER_SPEED, PlayerId, Position, TICK_RATE};
-use lancenter_games::{Board, BoardKind, Move, Side, Status};
+use lancenter_games::{Board, BoardKind, Move, Side, Status, chess};
 use lancenter_net::{GameKind, Group, MatchInfo, MatchKey, Stage};
 
 const CONNECT_FOUR: GameKind = GameKind::Board(BoardKind::ConnectFour);
@@ -34,7 +34,11 @@ fn board(info: &MatchInfo) -> &Board {
 }
 
 fn start(starter: &Group, opponent: &Group) -> MatchKey {
-    starter.start_match(CONNECT_FOUR);
+    start_kind(starter, opponent, CONNECT_FOUR)
+}
+
+fn start_kind(starter: &Group, opponent: &Group, kind: GameKind) -> MatchKey {
+    starter.start_match(kind);
     let me = starter.view().me;
     let (key, _) = wait_for("Ankündigung", || {
         opponent.view().matches.iter().find(|(key, _)| key.starter == me).cloned()
@@ -124,6 +128,51 @@ fn spectators_and_wrong_moves_change_nothing() {
     std::thread::sleep(Duration::from_millis(200));
     let (_, info) = wait_match(&c, "Spiel", |info| info.id == key.id);
     assert_eq!(board(&info).turn(), 2);
+}
+
+#[test]
+fn chess_is_played_resigned_and_repeated_with_swapped_colours() {
+    let step = |from: (u8, u8), to: (u8, u8)| {
+        let square = |(file, rank)| chess::Square::new(file, rank).unwrap();
+        let request = chess::Move { from: square(from), to: square(to), promotion: None };
+        Move::Chess(chess::Action::Move(request))
+    };
+    let turn_is = |group: &Group, key: MatchKey, turn: u16| {
+        wait_match(group, "Stand", |info| info.id == key.id && board(info).turn() == turn);
+    };
+    let devices = ["A", "B", "C"].map(Device::new);
+    let [a, b, c] = connect(&devices);
+    let key = start_kind(&a, &b, GameKind::Board(BoardKind::Chess));
+
+    // Nur der erlaubte Zug dessen, der am Zug ist, zählt, und nur einmal.
+    c.play(step((4, 1), (4, 3)));
+    b.play(step((4, 6), (4, 4)));
+    a.play(step((4, 1), (4, 4)));
+    a.play(step((4, 1), (4, 3)));
+    a.play(step((4, 1), (4, 3)));
+    turn_is(&b, key, 1);
+    b.play(step((4, 6), (4, 4)));
+    for group in [&a, &b, &c] {
+        turn_is(group, key, 2);
+    }
+    let (_, info) = wait_match(&c, "Spiel", |info| info.id == key.id);
+    let Board::Chess(game) = board(&info) else { panic!("kein Schach") };
+    assert_eq!(game.last_move().map(|last| last.to), chess::Square::new(4, 4));
+    assert_eq!(game.to_move(), chess::Color::White);
+
+    // B gibt auf, obwohl A am Zug ist.
+    b.play(Move::Chess(chess::Action::Resign));
+    for group in [&a, &b, &c] {
+        wait_match(group, "Aufgabe", |info| board(info).status() == Status::Won(Side::One));
+    }
+
+    // In der Revanche spielt B Weiß.
+    b.rematch();
+    for group in [&a, &b, &c] {
+        wait_match(group, "Revanche", |info| board(info).status() == Status::Turn(Side::Two));
+    }
+    b.play(step((3, 1), (3, 3)));
+    turn_is(&a, key, 1);
 }
 
 #[test]

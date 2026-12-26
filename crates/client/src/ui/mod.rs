@@ -12,7 +12,8 @@ mod focus;
 use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
 use macroquad::prelude::*;
 
-use self::focus::{Focus, Keys, Kind, State, Step};
+pub(crate) use self::focus::State;
+use self::focus::{Focus, Keys, Kind, Step};
 use crate::scene::{
     Stage,
     palette::{

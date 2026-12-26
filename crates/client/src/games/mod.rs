@@ -4,4 +4,5 @@
 //! Crates: `lancenter-games` für die Brettspiele, `lancenter-arena` für die Arena.
 
 pub(crate) mod arena;
+pub(crate) mod chess;
 pub(crate) mod connect_four;

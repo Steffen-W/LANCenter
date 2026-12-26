@@ -631,6 +631,33 @@ fn illegal_moves_change_nothing() {
 }
 
 #[test]
+fn the_shared_board_leaves_the_turn_to_chess() {
+    use crate::{Board, BoardKind};
+
+    let mut board = Board::new(BoardKind::Chess, TWO);
+    assert_eq!((board.kind(), board.first(), board.turn()), (BoardKind::Chess, TWO, 0));
+    assert_eq!(board.status(), Status::Turn(TWO));
+    let chess = |action| crate::Move::Chess(action);
+    assert_eq!(board.play(ONE, chess(step("e7e5"))), Err(IllegalMove::NotYourTurn));
+    assert_eq!(board.play(TWO, chess(step("e2e5"))), Err(IllegalMove::NotAllowed));
+    // Ein Zug aus einem anderen Spiel.
+    assert_eq!(
+        board.play(TWO, crate::Move::ConnectFour { column: 0 }),
+        Err(IllegalMove::NotAllowed)
+    );
+    assert_eq!(board.turn(), 0);
+    board.play(TWO, chess(step("e2e4"))).unwrap();
+    assert_eq!(board.status(), Status::Turn(ONE));
+    // Aufgeben darf auch, wer nicht am Zug ist.
+    board.play(TWO, chess(Action::Resign)).unwrap();
+    assert_eq!((board.status(), board.turn()), (Status::Won(ONE), 2));
+    assert!(board.is_over());
+    assert_eq!(board.play(ONE, chess(Action::Resign)), Err(IllegalMove::GameOver));
+    let bytes = postcard::to_stdvec(&board).unwrap();
+    assert_eq!(postcard::from_bytes::<Board>(&bytes).unwrap(), board);
+}
+
+#[test]
 fn captured_pieces_are_listed_per_color() {
     let game = played("e2e4 d7d5 e4d5 d8d5 b1c3 d5a2 a1a2");
     assert_eq!(game.captured(Color::White).collect::<Vec<_>>(), [PieceKind::Pawn; 2]);

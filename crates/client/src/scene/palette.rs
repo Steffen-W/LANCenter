@@ -41,6 +41,15 @@ pub(crate) const TABLE: Color = Color::new(0.215, 0.235, 0.300, 1.0);
 /// ein Schachbrettmuster darauf. Dunkel und ruhig, damit Figuren darauf leuchten.
 pub(crate) const FLOOR: Color = Color::new(0.345, 0.385, 0.485, 1.0);
 pub(crate) const FLOOR_DARK: Color = Color::new(0.290, 0.325, 0.415, 1.0);
+/// Helle und dunkle Felder eines Bretts für klassische Brettspiele, mit genug Abstand
+/// zueinander und zu den Steinen darauf.
+pub(crate) const SQUARE_LIGHT: Color = Color::new(0.70, 0.75, 0.84, 1.0);
+pub(crate) const SQUARE_DARK: Color = Color::new(0.30, 0.38, 0.58, 1.0);
+/// Helle und dunkle Steine, je mit einem zweiten Ton für ihren Zierrat.
+pub(crate) const IVORY: Color = Color::new(0.91, 0.86, 0.75, 1.0);
+pub(crate) const IVORY_TRIM: Color = Color::new(0.88, 0.68, 0.40, 1.0);
+pub(crate) const EBONY: Color = Color::new(0.19, 0.20, 0.27, 1.0);
+pub(crate) const EBONY_TRIM: Color = Color::new(0.42, 0.47, 0.62, 1.0);
 /// Spielbretter und feste Aufbauten.
 pub(crate) const BOARD: Color = Color::new(0.20, 0.38, 0.80, 1.0);
 pub(crate) const BOARD_LIGHT: Color = Color::new(0.29, 0.49, 0.93, 1.0);

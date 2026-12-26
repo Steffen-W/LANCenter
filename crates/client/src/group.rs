@@ -10,7 +10,7 @@ use lancenter_update::{StagedUpdate, Version};
 use macroquad::prelude::*;
 
 use crate::{
-    games::{arena::Arena, connect_four::ConnectFourScreen},
+    games::{arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen},
     scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
     ui::{Align, Ui, presence_text, shortcut},
     version_label,
@@ -42,6 +42,7 @@ pub(crate) struct GroupScreen {
     stored: bool,
     arena: Option<Arena>,
     connect_four: ConnectFourScreen,
+    chess: ChessScreen,
     watching: Option<MatchKey>,
     transfer: Option<Transfer>,
     /// Wann das letzte Update begonnen hat.
@@ -65,6 +66,7 @@ impl GroupScreen {
             stored: !keep_previous,
             arena: None,
             connect_four: ConnectFourScreen::default(),
+            chess: ChessScreen::default(),
             watching: None,
             transfer: None,
             fetched_at: 0.0,
@@ -156,6 +158,7 @@ impl GroupScreen {
                         let state = (game, board.status());
                         self.connect_four.frame(ui, &self.group, view, info, state);
                     }
+                    Board::Chess(game) => self.chess.frame(ui, &self.group, view, info, game),
                 },
             }
         } else {
@@ -392,6 +395,9 @@ fn describe(kind: GameKind) -> (&'static str, &'static str) {
     match kind {
         GameKind::Board(BoardKind::ConnectFour) => {
             ("Vier gewinnt", "2 Spieler, alle anderen können zusehen")
+        }
+        GameKind::Board(BoardKind::Chess) => {
+            ("Schach", "2 Spieler, alle anderen können zusehen. Maus oder Pfeiltasten und Eingabe")
         }
         GameKind::Arena => (
             "Bombenarena",

@@ -29,7 +29,8 @@ pub enum GameKind {
 }
 
 impl GameKind {
-    pub const ALL: [Self; 2] = [Self::Board(BoardKind::ConnectFour), Self::Arena];
+    pub const ALL: [Self; 3] =
+        [Self::Board(BoardKind::ConnectFour), Self::Board(BoardKind::Chess), Self::Arena];
 
     pub fn max_players(self) -> usize {
         match self {
@@ -284,7 +285,7 @@ impl Arena {
 mod tests {
     use iroh::SecretKey;
     use lancenter_arena::{FUSE_TICKS, Input, Phase};
-    use lancenter_games::{Move, Status};
+    use lancenter_games::{Move, Status, chess};
 
     use super::*;
 
@@ -343,6 +344,45 @@ mod tests {
         assert_eq!(ask(&mut hosted, member(), Request::Rematch), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, Request::Rematch), Outcome::Changed);
         assert_eq!(board(&hosted).status(), Status::Turn(Side::Two));
+    }
+
+    #[test]
+    fn chess_checks_moves_and_lets_either_player_resign() {
+        let square = |file, rank| chess::Square::new(file, rank).unwrap();
+        let step = |turn, from, to| {
+            let request = chess::Move { from, to, promotion: None };
+            Request::Play { turn, action: Move::Chess(chess::Action::Move(request)) }
+        };
+        let resign = |turn| Request::Play { turn, action: Move::Chess(chess::Action::Resign) };
+        let (e2, e4, e5, e7) = (square(4, 1), square(4, 3), square(4, 4), square(4, 6));
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Board(BoardKind::Chess), a, "A".into());
+        // Allein lässt sich weder ziehen noch aufgeben.
+        assert_eq!(ask(&mut hosted, a, resign(0)), Outcome::Unchanged);
+        ask(&mut hosted, b, Request::Join);
+
+        assert_eq!(ask(&mut hosted, b, step(0, e7, e5)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, step(0, e2, e5)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, step(0, e2, e4)), Outcome::Changed);
+        // Doppelt und verspätet: Der Stand, auf den sich der Zug bezieht, ist vorbei.
+        assert_eq!(ask(&mut hosted, a, step(0, e2, e4)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, step(0, e7, e5)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, step(1, e7, e5)), Outcome::Changed);
+        assert_eq!(board(&hosted).status(), Status::Turn(Side::One));
+
+        assert_eq!(ask(&mut hosted, member(), resign(2)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, resign(1)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, Request::Rematch), Outcome::Unchanged);
+        // B gibt auf, obwohl A am Zug ist.
+        assert_eq!(ask(&mut hosted, b, resign(2)), Outcome::Changed);
+        assert_eq!(board(&hosted).status(), Status::Won(Side::One));
+        assert_eq!(ask(&mut hosted, a, resign(3)), Outcome::Unchanged);
+
+        // In der Revanche spielt B Weiß.
+        assert_eq!(ask(&mut hosted, a, Request::Rematch), Outcome::Changed);
+        assert_eq!((board(&hosted).first(), board(&hosted).turn()), (Side::Two, 0));
+        assert_eq!(ask(&mut hosted, a, step(0, e2, e4)), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, step(0, e2, e4)), Outcome::Changed);
     }
 
     #[test]

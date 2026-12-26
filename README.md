@@ -6,6 +6,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Spiel | Spieler |
 |---|---|
 | Vier gewinnt | 2, alle anderen können zusehen |
+| Schach | 2, alle anderen können zusehen |
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, allein zum Üben |
 
 ## Spielen
@@ -38,6 +39,7 @@ dabeihaben will, erstellt eine neue Gruppe.
 | Strg+V im Startmenü | mit kopiertem Code beitreten |
 | Strg+C in der Gruppe | Einladung kopieren |
 | ← → und Eingabe, oder 1 bis 7 | Vier gewinnt: Stein einwerfen |
+| Pfeiltasten und Eingabe | Schach: Figur wählen, dann ihr Zielfeld; mit der Maus klicken oder ziehen |
 | WASD oder Pfeiltasten | Bombenarena: laufen; oder linke Maustaste halten, dann sucht sich die Figur den Weg zum Zeiger |
 | Leertaste oder rechte Maustaste | Bombenarena: Bombe legen |
 | Esc | zurück zur Gruppe; während eines Spiels zweimal drücken |
@@ -158,11 +160,16 @@ cargo run -p lancenter-headless -- create --four
 cargo run -p lancenter-headless -- join CODE
 ```
 
+Mit `--chess` startet der Testspieler Schach und zieht zufällig; `--moves=e7e5,g8f6`
+gibt ihm seine ersten Züge vor, um eine bestimmte Stellung zu erreichen.
+
 `RUST_LOG=info` oder `RUST_LOG=iroh=debug` zeigt, was im Netzwerk passiert.
 
 ### Ein Brettspiel hinzufügen
 
-1. Regeln als Modul in `crates/games`, nach dem Vorbild von `connect_four.rs`.
+1. Regeln als Modul in `crates/games`, nach dem Vorbild von `connect_four.rs`. Darf
+   auch handeln, wer nicht am Zug ist (im Schach: aufgeben), prüft das Spiel selbst,
+   wer an der Reihe ist.
 2. Einträge in `BoardKind`, `Board` und `Move` (`games/src/lib.rs`) sowie in
    `GameKind::ALL` (`net/src/matches.rs`).
 3. Darstellung als eigener Ordner in `client/src/games`, nach dem Vorbild von

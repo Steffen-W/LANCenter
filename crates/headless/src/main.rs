@@ -3,6 +3,7 @@
 //! Zustand der Gruppe aus.
 
 mod arena;
+mod chess;
 
 use std::{
     process::ExitCode,
@@ -31,6 +32,8 @@ Aufruf:
   --hidden      nicht im LAN anzeigen
   --arena       selbst eine Arena starten
   --four        selbst „Vier gewinnt“ starten
+  --chess       selbst Schach starten
+  --moves=ZÜGE  Schach: zuerst diese eigenen Züge spielen, etwa e7e5,g8f6,e7e8q
   --name=NAME   Name des Testspielers";
 
 fn main() -> ExitCode {
@@ -55,6 +58,7 @@ struct Options {
     visible: bool,
     start: Option<GameKind>,
     name: PlayerName,
+    script: chess::Script,
 }
 
 fn run() -> Result<(), String> {
@@ -63,6 +67,7 @@ fn run() -> Result<(), String> {
         visible: true,
         start: None,
         name: "Testspieler".into(),
+        script: chess::Script::default(),
     };
     let mut words = Vec::new();
     for argument in std::env::args().skip(1) {
@@ -71,8 +76,12 @@ fn run() -> Result<(), String> {
             "--hidden" => options.visible = false,
             "--arena" => options.start = Some(GameKind::Arena),
             "--four" => options.start = Some(GameKind::Board(BoardKind::ConnectFour)),
+            "--chess" => options.start = Some(GameKind::Board(BoardKind::Chess)),
             option if option.starts_with("--name=") => {
                 options.name = option.trim_start_matches("--name=").into();
+            }
+            option if option.starts_with("--moves=") => {
+                options.script = chess::Script::parse(option.trim_start_matches("--moves="));
             }
             option if option.starts_with("--") => {
                 return Err(format!("Unbekannte Option {option}\n\n{USAGE}"));
@@ -98,7 +107,7 @@ fn run() -> Result<(), String> {
         visible_in_lan: options.visible,
         entry,
     });
-    let result = Bot::new(group, options.start).run();
+    let result = Bot::new(group, options.start, options.script).run();
     net.shutdown();
     result
 }
@@ -127,10 +136,11 @@ struct Bot {
     /// Laufende Arena und der eigene Platz darin.
     arena: Option<(MatchId, Option<PlayerId>)>,
     snapshots: u32,
+    script: chess::Script,
 }
 
 impl Bot {
-    fn new(group: Group, start: Option<GameKind>) -> Self {
+    fn new(group: Group, start: Option<GameKind>, script: chess::Script) -> Self {
         Self {
             group,
             start,
@@ -138,6 +148,7 @@ impl Bot {
             pilot: arena::Pilot::default(),
             arena: None,
             snapshots: 0,
+            script,
         }
     }
 
@@ -188,7 +199,7 @@ impl Bot {
                 let mine = info.side(view.me);
                 match board.status() {
                     Status::Turn(side) if Some(side) == mine && info.is_full() => {
-                        if let Some(action) = choose(board, tick) {
+                        if let Some(action) = choose(board, &mut self.script, tick) {
                             self.group.play(action);
                         }
                     }
@@ -240,6 +251,7 @@ impl Bot {
             .collect();
         let game =
             view.playing.and_then(|key| view.match_info(key)).map(|info| match &info.stage {
+                Stage::Board(Board::Chess(game)) => chess::status(game),
                 Stage::Board(board) => format!("Zug {}, {:?}", board.turn(), board.status()),
                 Stage::Arena => {
                     let me = self.arena.and_then(|(_, me)| me);
@@ -252,7 +264,7 @@ impl Bot {
 }
 
 /// Irgendein erlaubter Zug, abhängig vom Zeitpunkt.
-fn choose(board: &Board, tick: u32) -> Option<Move> {
+fn choose(board: &Board, script: &mut chess::Script, tick: u32) -> Option<Move> {
     match board {
         Board::ConnectFour(game) => {
             let start = (tick / 7 % u32::from(COLUMNS)) as u8;
@@ -261,6 +273,7 @@ fn choose(board: &Board, tick: u32) -> Option<Move> {
                 .find(|&column| game.landing_row(column).is_some())
                 .map(|column| Move::ConnectFour { column })
         }
+        Board::Chess(game) => script.next(game, tick).map(Move::Chess),
     }
 }
 
