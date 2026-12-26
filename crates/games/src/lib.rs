@@ -7,6 +7,7 @@
 //! 2. je einen Eintrag in [`BoardKind`], [`Board`] und [`Move`],
 //! 3. eine Darstellung im Client.
 
+pub mod chess;
 mod connect_four;
 
 use serde::{Deserialize, Serialize};
