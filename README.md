@@ -137,6 +137,14 @@ beliebige Programme unterschieben.
 Grafiktreiber des Herstellers; über Remotedesktop und in virtuellen Maschinen fehlt
 OpenGL oft. Den genauen Grund nennen eine Meldung und das Protokoll.
 
+**Windows warnt vor dem Start:** Das Programm trägt keine gekaufte Signatur, deshalb
+meldet sich SmartScreen bei einer frisch heruntergeladenen Datei. „Weitere Informationen“
+und dann „Trotzdem ausführen“ startet es. Updates aus der Gruppe sind davon nicht betroffen.
+
+**Das Fenster bleibt schwarz:** LANCenter merkt das kurz nach dem Start und fragt, ob es
+mit einfacher Grafik neu starten soll. Hilft auch das nicht, steht im Protokoll unter
+„Grafik“, welche Karte und welcher Treiber im Spiel sind.
+
 **Es ruckelt:** „Einfache Grafik“ im Startmenü verzichtet auf geglättete Kanten und
 einen Teil der Effekte. Vollständig wirkt das nach dem nächsten Start.
 

@@ -10,7 +10,7 @@ use lancenter_update::{BundleError, Installed, Release, StagedUpdate};
 use macroquad::prelude::*;
 
 use crate::{
-    Start,
+    Start, dialog, graphics,
     group::{GroupScreen, Outcome},
     log,
     restart::Restart,
@@ -123,6 +123,23 @@ impl App {
 
     pub(crate) fn wants_restart(&self) -> bool {
         self.restart.is_some()
+    }
+
+    /// Das Fenster zeigt kein Bild: fragt, ob es mit einfacher Grafik weitergehen soll,
+    /// und liefert, ob dafür neu zu starten ist. Von selbst geschieht nichts, denn die
+    /// Ursache kann auch eine andere sein.
+    pub(crate) fn fall_back_to_simple_graphics(&mut self) -> bool {
+        tracing::error!(einfach = self.settings.simple_graphics, "Das Fenster zeigt kein Bild");
+        if self.settings.simple_graphics {
+            dialog::show(&graphics::dead_end(&self.logs));
+            return false;
+        }
+        if !dialog::ask(graphics::question()) {
+            return false;
+        }
+        self.settings.simple_graphics = true;
+        self.settings.save(&self.settings_file);
+        true
     }
 
     /// Beendet alle Verbindungen, gibt das Profil frei und liefert den

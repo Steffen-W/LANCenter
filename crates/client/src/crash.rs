@@ -9,6 +9,8 @@ use std::{
     thread,
 };
 
+use crate::dialog;
+
 /// Fängt Abstürze ab diesem Moment ab. `logs` ist der Ordner der Protokolle, sofern
 /// es einen gibt.
 pub(crate) fn catch(logs: Option<PathBuf>) {
@@ -27,7 +29,7 @@ pub(crate) fn catch(logs: Option<PathBuf>) {
 
 /// Zeigt den Grund und den Ort des Protokolls und wartet, bis man bestätigt.
 fn report(reason: &str, logs: Option<&Path>) {
-    show(&message(reason, logs));
+    dialog::show(&message(reason, logs));
 }
 
 fn message(reason: &str, logs: Option<&Path>) -> String {
@@ -48,31 +50,6 @@ fn message(reason: &str, logs: Option<&Path>) -> String {
 fn is_graphics_problem(reason: &str) -> bool {
     let reason = reason.to_ascii_lowercase();
     ["wgl", "opengl", "glx", "egl"].iter().any(|word| reason.contains(word))
-}
-
-#[cfg(windows)]
-#[expect(unsafe_code, reason = "Windows-Schnittstelle")]
-fn show(text: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
-    };
-    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("LANCenter"));
-    // SAFETY: Beide Texte enden mit 0 und leben bis zum Ende des Aufrufs; ein
-    // Nullzeiger als Fenster ist ausdrücklich erlaubt.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
-        );
-    }
-}
-
-#[cfg(not(windows))]
-fn show(text: &str) {
-    eprintln!("{text}");
 }
 
 #[cfg(test)]

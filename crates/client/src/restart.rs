@@ -9,12 +9,13 @@ use lancenter_update::Installed;
 /// Aufrufparameter sind sie für andere Benutzer des Rechners nicht sichtbar.
 const GROUP: &str = "LANCENTER_GROUP";
 const UPDATED: &str = "LANCENTER_UPDATED";
+const AGAIN: &str = "LANCENTER_AGAIN";
 
 /// Startet ein anderes Programm. Ohne die Angaben der vorigen Version, denn das
 /// Geheimnis der Gruppe geht außer der neuen Version niemanden etwas an.
 pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    command.env_remove(GROUP).env_remove(UPDATED);
+    command.env_remove(GROUP).env_remove(UPDATED).env_remove(AGAIN);
     command
 }
 
@@ -28,6 +29,8 @@ pub(crate) struct Restart {
 #[derive(Default)]
 pub(crate) struct Handover {
     pub updated: bool,
+    /// Dasselbe Programm hat sich selbst noch einmal gestartet.
+    pub again: bool,
     pub group: Option<SavedGroup>,
     pub notice: Option<&'static str>,
 }
@@ -44,6 +47,17 @@ impl Handover {
     }
 }
 
+/// Startet dasselbe Programm mit denselben Angaben noch einmal, damit eine Einstellung
+/// gilt, die beim Öffnen des Fensters feststehen muss.
+pub(crate) fn again() {
+    let started = std::env::current_exe().and_then(|program| {
+        command(program).args(std::env::args_os().skip(1)).env(AGAIN, "1").spawn()
+    });
+    if let Err(error) = started {
+        tracing::error!(%error, "Neustart gelingt nicht");
+    }
+}
+
 impl Restart {
     pub(crate) fn new(installed: Installed, group: Option<SavedGroup>) -> Self {
         Self { installed, group }
@@ -52,6 +66,7 @@ impl Restart {
     pub(crate) fn received() -> Handover {
         Handover {
             updated: std::env::var_os(UPDATED).is_some(),
+            again: std::env::var_os(AGAIN).is_some(),
             group: std::env::var(GROUP).ok().and_then(|text| SavedGroup::parse(&text)),
             notice: None,
         }
@@ -77,7 +92,7 @@ mod tests {
     #[test]
     fn other_programs_never_inherit_the_secret_of_the_group() {
         let command = command("programm");
-        for name in [GROUP, UPDATED] {
+        for name in [GROUP, UPDATED, AGAIN] {
             assert!(command.get_envs().any(|entry| entry == (OsStr::new(name), None)), "{name}");
         }
     }

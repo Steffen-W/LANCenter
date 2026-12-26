@@ -6,7 +6,9 @@ use std::{path::PathBuf, time::Duration};
 
 mod app;
 mod crash;
+mod dialog;
 mod games;
+mod graphics;
 mod group;
 mod log;
 mod restart;
@@ -35,8 +37,8 @@ fn main() {
     crash::catch(folder.as_deref().map(log::folder));
     let folder = folder.expect("Kein Benutzerordner vorhanden");
     let mut handover = Restart::received();
-    // Nach einem Update beendet sich die alte Version womöglich gerade noch.
-    let patience = Duration::from_secs(if handover.updated { 10 } else { 0 });
+    // Nach einem Neustart beendet sich die alte Instanz womöglich gerade noch.
+    let patience = Duration::from_secs(if handover.updated || handover.again { 10 } else { 0 });
     let profile = Profile::open(&folder, patience);
     // Vor dem Fenster, denn gerade daran scheitert es auf manchen Rechnern.
     let logs = log::folder(&folder);
@@ -95,6 +97,7 @@ pub(crate) struct Start {
 
 async fn run(start: Start) {
     tracing::info!("Fenster geöffnet");
+    graphics::log_driver();
     let release = Release::running().expect("Pfad des Programms ist unbekannt");
     cleanup(&release);
     let net = Net::new(release.clone()).expect("Hintergrund-Threads lassen sich nicht starten");
@@ -103,10 +106,17 @@ async fn run(start: Start) {
 
     // Beim Schließen des Fensters erst ordentlich bei den anderen abmelden.
     prevent_quit();
-    while !is_quit_requested() && !app.wants_restart() {
+    let mut again = false;
+    let mut frame = 0u32;
+    while !is_quit_requested() && !app.wants_restart() && !again {
         ui.begin_frame();
         app.frame(&net, &ui);
         ui.end_frame();
+        frame = frame.saturating_add(1);
+        // Wer nichts sieht, kann auch nichts einstellen.
+        again = frame == graphics::CHECKED_FRAME
+            && graphics::shows_nothing()
+            && app.fall_back_to_simple_graphics();
         next_frame().await;
     }
     tracing::info!("Programm wird beendet");
@@ -114,5 +124,7 @@ async fn run(start: Start) {
     net.shutdown();
     if let Some(restart) = restart {
         restart.launch();
+    } else if again {
+        restart::again();
     }
 }
