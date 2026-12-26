@@ -14,6 +14,8 @@ publish = false
 lancenter-arena = { path = "crates/arena" }
 lancenter-games = { path = "crates/games" }
 lancenter-net = { path = "crates/net" }
+lancenter-realtime = { path = "crates/realtime" }
+lancenter-scrapyard = { path = "crates/scrapyard" }
 lancenter-update = { path = "crates/update" }
 
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }

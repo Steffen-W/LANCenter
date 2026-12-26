@@ -8,6 +8,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Vier gewinnt | 2, alle anderen können zusehen |
 | Schach | 2, alle anderen können zusehen |
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
+| Schrottwache (gemeinsam einen Recyclinghof gegen Wellen von Maschinen halten) | 1 bis 8 |
 
 ## Spielen
 
@@ -48,6 +49,11 @@ dabeihaben will, erstellt eine neue Gruppe.
 | Pfeiltasten und Eingabe | Schach: Figur wählen, dann ihr Zielfeld; mit der Maus klicken oder ziehen |
 | WASD oder Pfeiltasten | Bombenarena: laufen; oder linke Maustaste halten, dann sucht sich die Figur den Weg zum Zeiger |
 | Leertaste oder rechte Maustaste | Bombenarena: Bombe legen |
+| WASD | Schrottwache: fahren |
+| Pfeiltasten | Schrottwache: in acht Richtungen zielen und feuern; oder mit der Maus zielen |
+| Linke Maustaste oder Leertaste | Schrottwache: feuern |
+| Mausrad oder 1 bis 7 | Schrottwache: freigeschaltete Waffe wählen |
+| E oder rechte Maustaste | Schrottwache: Fass, Barrikade oder Mine setzen |
 | Esc | zurück zur Gruppe; während eines Spiels zweimal drücken |
 
 Auf dem Mac gilt Cmd statt Strg.
@@ -152,7 +158,9 @@ cargo test --workspace
 | Crate | Aufgabe |
 |---|---|
 | `games` | Regeln der Brettspiele; ohne Netz und Grafik |
-| `arena` | Regeln, Echtzeitlogik und Bots der Bombenarena, Vorhersage und Glättung; ohne Netz und Grafik |
+| `realtime` | Gemeinsames der Echtzeitspiele: Eingabepuffer, Bewegung, Vorhersage, Glättung; ohne Netz und Grafik |
+| `arena` | Regeln und Bots der Bombenarena; ohne Netz und Grafik |
+| `scrapyard` | Regeln der Schrottwache; ohne Netz und Grafik |
 | `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |
@@ -162,12 +170,13 @@ cargo test --workspace
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 
 ```sh
-cargo run -p lancenter-headless -- create --four
+cargo run -p lancenter-headless -- create --four      # oder --arena, --scrapyard
 cargo run -p lancenter-headless -- join CODE
 ```
 
-Mit `--chess` startet der Testspieler Schach und zieht zufällig; `--moves=e7e5,g8f6`
-gibt ihm seine ersten Züge vor, um eine bestimmte Stellung zu erreichen.
+Die Testspieler spielen selbst und melden jede Sekunde, wie es steht und was ankommt.
+Mit `--chess` ziehen sie zufällig; `--moves=e7e5,g8f6` gibt die ersten eigenen Züge vor,
+um eine bestimmte Stellung zu erreichen.
 
 `RUST_LOG=info` oder `RUST_LOG=iroh=debug` zeigt, was im Netzwerk passiert.
 
@@ -185,6 +194,20 @@ gibt ihm seine ersten Züge vor, um eine bestimmte Stellung zu erreichen.
 Fehlt ein Eintrag, meldet das der Compiler; nur `GameKind::ALL` prüft er nicht. Das
 Netzwerk braucht keine Änderung: Der Rechner dessen, der das Spiel startet, prüft jeden
 Zug und schickt allen den neuen Stand.
+
+### Wie Echtzeitspiele laufen
+
+Der Rechner dessen, der das Spiel startet, simuliert verbindlich mit 60 Schritten pro
+Sekunde. Die anderen schicken nur Eingaben, jede in mehreren Paketen, damit ein Verlust
+nicht stört. Zurück kommt der vollständige Zustand; er muss in ein einzelnes Datagramm
+passen, was ein Test in `net/src/protocol.rs` für den größten möglichen prüft. Die eigene
+Figur bewegt sich nach Vorhersage sofort, alles andere erscheint geglättet und minimal
+verzögert.
+
+Ein weiteres Spiel ist eine eigene Crate auf der Grundlage von `realtime`, nach dem
+Vorbild von `scrapyard`. Dazu kommen Einträge in `GameKind`, `Stage` und `Realtime`
+(`net/src/matches.rs`), zwei Pakete in `net/src/protocol.rs`, ein Kanal in
+`net/src/group.rs` und die Darstellung in `client/src/games`.
 
 ### Was stabil bleiben muss
 

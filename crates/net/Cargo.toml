@@ -13,6 +13,8 @@ test-util = []
 [dependencies]
 lancenter-arena.workspace = true
 lancenter-games.workspace = true
+lancenter-realtime.workspace = true
+lancenter-scrapyard.workspace = true
 lancenter-update.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true

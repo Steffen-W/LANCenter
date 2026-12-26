@@ -1,0 +1,85 @@
+//! Was die Darstellung beider Echtzeitspiele teilt.
+
+use lancenter_net::{GroupView, MatchKey, Presence, Seat};
+use macroquad::prelude::*;
+
+use crate::ui::presence_text;
+
+/// Mitte des Felds auf der virtuellen Fläche. Rechts daneben stehen die Tafeln.
+pub(super) const FIELD_MIDDLE: f32 = 492.0;
+/// Spalte der Tafeln, bündig mit „Zurück zur Gruppe“ darunter.
+pub(super) const SIDEBAR: Rect = Rect::new(990.0, 20.0, 270.0, 630.0);
+/// Weiter kommt in einem Bild nichts aus eigener Kraft; mehr ist ein Sprung.
+pub(super) const LEAP: f32 = 1.5;
+
+/// Ohne neue Daten über diese Zeit wird die Verbindung als gestört angezeigt.
+const STALLED_AFTER: f64 = 1.5;
+/// Nach einem Ruckler werden höchstens so viele Schritte nachgeholt.
+const MAX_STEPS_PER_FRAME: f32 = 6.0;
+
+/// Teilt die Zeit zwischen zwei Bildern in Simulationsschritte und merkt sich, wann
+/// zuletzt ein Zustand ankam.
+pub(super) struct Pace {
+    /// Angefangener Anteil des nächsten Schritts.
+    alpha: f32,
+    heard: f64,
+}
+
+impl Pace {
+    pub(super) fn new() -> Self {
+        Self { alpha: 0.0, heard: get_time() }
+    }
+
+    pub(super) fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    pub(super) fn hear(&mut self) {
+        self.heard = get_time();
+    }
+
+    pub(super) fn is_stalled(&self) -> bool {
+        get_time() - self.heard > STALLED_AFTER
+    }
+
+    /// Liefert für jeden fälligen Schritt den Anteil, um den ihm die Darstellung schon
+    /// voraus war.
+    pub(super) fn steps(&mut self, elapsed: f32, step: f32) -> impl Iterator<Item = f32> + use<> {
+        let shown = self.alpha;
+        let due = (shown + elapsed / step).min(MAX_STEPS_PER_FRAME);
+        self.alpha = due.fract();
+        (0..due as u32).map(move |number| if number == 0 { shown } else { 0.0 })
+    }
+}
+
+/// Verbindung eines Mitspielers in Worten. Fürs Spielgefühl zählt nur der Weg zu dem, der
+/// das Spiel ausrichtet; alles andere bleibt weg.
+pub(super) fn connection(view: &GroupView, key: MatchKey, seat: &Seat) -> Option<(String, Color)> {
+    let member = seat.member()?;
+    let presence = view.member(member)?.presence;
+    let relevant = key.starter == view.me || member == key.starter;
+    (relevant || presence == Presence::Me).then(|| presence_text(presence))
+}
+
+/// Setzt einen Eintrag. Nummern aus dem Netz können außerhalb liegen und bleiben dann ohne
+/// Wirkung.
+pub(super) fn set<T>(entries: &mut [T], index: usize, value: T) {
+    if let Some(entry) = entries.get_mut(index) {
+        *entry = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_split_into_whole_steps() {
+        let mut pace = Pace { alpha: 0.5, heard: 0.0 };
+        assert_eq!(pace.steps(0.25, 1.0).count(), 0);
+        assert_eq!(pace.alpha(), 0.75);
+        assert_eq!(pace.steps(1.5, 1.0).collect::<Vec<_>>(), [0.75, 0.0]);
+        assert_eq!(pace.alpha(), 0.25);
+        assert_eq!(pace.steps(100.0, 1.0).count(), 6, "nach einem Ruckler");
+    }
+}

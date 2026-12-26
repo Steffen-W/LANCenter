@@ -354,6 +354,31 @@ impl Ui {
         );
     }
 
+    /// Zentrierter Text mit dunklem Saum, damit er vor jedem Hintergrund lesbar bleibt.
+    pub(crate) fn outlined_text(&self, text: &str, at: Vec2, size: f32, color: Color) {
+        let dark = palette::with_alpha(palette::SHADOW, 0.75 * color.a);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.5)] {
+            self.text(text, at.x + dx, at.y + dy, size, dark, Align::Center);
+        }
+        self.text(text, at.x, at.y, size, color, Align::Center);
+    }
+
+    /// Kürzt einen Text mit „…“, bis er in die Breite passt.
+    pub(crate) fn shortened(&self, text: &str, width: f32, size: f32) -> String {
+        let fits = |text: &str| self.text_width(text, size) <= width * self.scale;
+        let mut text = text.to_owned();
+        if fits(&text) {
+            return text;
+        }
+        while text.pop().is_some() {
+            let candidate = format!("{}…", text.trim_end());
+            if fits(&candidate) {
+                return candidate;
+            }
+        }
+        text
+    }
+
     pub(crate) fn button(&self, area: Rect, label: &str, enabled: bool) -> bool {
         let (highlighted, pressed) =
             if enabled { self.interact(label, area) } else { (false, false) };

@@ -4,6 +4,7 @@
 
 mod arena;
 mod chess;
+mod scrapyard;
 
 use std::{
     process::ExitCode,
@@ -14,12 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lancenter_arena::{PlayerId, Predictor, TICK_RATE};
 use lancenter_games::{Board, BoardKind, COLUMNS, Move, Status};
 use lancenter_net::{
     Entry, GameKind, Group, GroupConfig, GroupStatus, GroupView, Identity, Invite, MatchId,
     MatchInfo, Net, NetworkMode, PlayerName, Presence, Stage,
 };
+use lancenter_realtime::{PlayerId, TICK_RATE};
 use lancenter_update::Release;
 
 const USAGE: &str = "\
@@ -30,7 +31,8 @@ Aufruf:
 
   --direct      keine fremden Relay-Server benutzen
   --hidden      nicht im LAN anzeigen
-  --arena       selbst eine Arena starten
+  --arena       selbst die Bombenarena starten
+  --scrapyard   selbst Schrottwache starten
   --four        selbst „Vier gewinnt“ starten
   --chess       selbst Schach starten
   --moves=ZÜGE  Schach: zuerst diese eigenen Züge spielen, etwa e7e5,g8f6,e7e8q
@@ -75,6 +77,7 @@ fn run() -> Result<(), String> {
             "--direct" => options.mode = NetworkMode::DirectOnly,
             "--hidden" => options.visible = false,
             "--arena" => options.start = Some(GameKind::Arena),
+            "--scrapyard" => options.start = Some(GameKind::Scrapyard),
             "--four" => options.start = Some(GameKind::Board(BoardKind::ConnectFour)),
             "--chess" => options.start = Some(GameKind::Board(BoardKind::Chess)),
             option if option.starts_with("--name=") => {
@@ -131,25 +134,41 @@ fn search_lan(net: &Net) -> Result<Invite, String> {
 struct Bot {
     group: Group,
     start: Option<GameKind>,
-    predictor: Predictor,
-    pilot: arena::Pilot,
-    /// Laufende Arena und der eigene Platz darin.
-    arena: Option<(MatchId, Option<PlayerId>)>,
-    snapshots: u32,
     script: chess::Script,
+    arena: Option<Session<arena::Pilot, lancenter_arena::Predictor>>,
+    scrapyard: Option<Session<scrapyard::Pilot, lancenter_scrapyard::Predictor>>,
+}
+
+/// Laufendes Echtzeitspiel.
+struct Session<Pilot, Predictor> {
+    id: MatchId,
+    /// Der eigene Platz; `None` beim Zusehen.
+    me: Option<PlayerId>,
+    predictor: Predictor,
+    pilot: Pilot,
+    /// Seit der letzten Statuszeile angekommene Zustände.
+    snapshots: u32,
+}
+
+impl<Pilot: Default, Predictor: Default> Session<Pilot, Predictor> {
+    /// Setzt das Spiel in `slot` fort oder beginnt dort ein neues.
+    fn enter<'a>(slot: &'a mut Option<Self>, view: &GroupView, info: &MatchInfo) -> &'a mut Self {
+        let session = slot.take().filter(|session| session.id == info.id);
+        let session = slot.insert(session.unwrap_or_else(|| Self {
+            id: info.id,
+            me: None,
+            predictor: Predictor::default(),
+            pilot: Pilot::default(),
+            snapshots: 0,
+        }));
+        session.me = info.seat(view.me).map(|seat| seat.id);
+        session
+    }
 }
 
 impl Bot {
     fn new(group: Group, start: Option<GameKind>, script: chess::Script) -> Self {
-        Self {
-            group,
-            start,
-            predictor: Predictor::default(),
-            pilot: arena::Pilot::default(),
-            arena: None,
-            snapshots: 0,
-            script,
-        }
+        Self { group, start, script, arena: None, scrapyard: None }
     }
 
     fn run(mut self) -> Result<(), String> {
@@ -194,6 +213,7 @@ impl Bot {
         let Some(info) = view.match_info(key) else { return };
         match &info.stage {
             Stage::Arena => self.walk(view, info),
+            Stage::Scrapyard => self.guard(view, info, tick),
             // Vier Züge pro Sekunde, damit man zusehen kann.
             Stage::Board(board) if tick.is_multiple_of(TICK_RATE / 4) => {
                 let mine = info.side(view.me);
@@ -210,27 +230,40 @@ impl Bot {
         }
     }
 
-    /// Spielt in der Arena mit.
+    /// Spielt in der Bombenarena mit.
     fn walk(&mut self, view: &GroupView, info: &MatchInfo) {
-        let me = info.seat(view.me).map(|seat| seat.id);
-        if self.arena.is_none_or(|(id, _)| id != info.id) {
-            self.predictor = Predictor::default();
-            self.pilot = arena::Pilot::default();
-        }
-        self.arena = Some((info.id, me));
+        let session = Session::enter(&mut self.arena, view, info);
         while let Some((id, snapshot)) = self.group.poll_snapshot() {
             if id != info.id {
                 continue;
             }
-            self.snapshots += 1;
-            if let Some(me) = me {
-                self.predictor.reconcile(me, &snapshot);
+            session.snapshots += 1;
+            if let Some(me) = session.me {
+                session.predictor.reconcile(me, &snapshot);
             }
-            self.pilot.observe(snapshot.state);
+            session.pilot.observe(snapshot.state);
         }
-        let Some(me) = me else { return };
-        let input = self.pilot.steer(me, self.predictor.position(0.0));
-        self.group.send_input(info.id, self.predictor.advance(input, 0.0));
+        let Some(me) = session.me else { return };
+        let input = session.pilot.steer(me, session.predictor.position(0.0));
+        self.group.send_input(info.id, session.predictor.advance(input, 0.0));
+    }
+
+    /// Spielt in Schrottwache mit.
+    fn guard(&mut self, view: &GroupView, info: &MatchInfo, tick: u32) {
+        let session = Session::enter(&mut self.scrapyard, view, info);
+        while let Some((id, snapshot)) = self.group.poll_scrapyard_snapshot() {
+            if id != info.id {
+                continue;
+            }
+            session.snapshots += 1;
+            if let Some(me) = session.me {
+                session.predictor.reconcile(me, &snapshot);
+            }
+            session.pilot.observe(snapshot);
+        }
+        let Some(me) = session.me else { return };
+        let input = session.pilot.steer(me, session.predictor.position(0.0), tick);
+        self.group.send_scrapyard_input(info.id, session.predictor.advance(input, 0.0));
     }
 
     fn report(&mut self, view: &GroupView) {
@@ -254,11 +287,20 @@ impl Bot {
                 Stage::Board(Board::Chess(game)) => chess::status(game),
                 Stage::Board(board) => format!("Zug {}, {:?}", board.turn(), board.status()),
                 Stage::Arena => {
-                    let me = self.arena.and_then(|(_, me)| me);
-                    format!("Arena, {}, {} Zustände/s", self.pilot.status(me), self.snapshots)
+                    let status = self.arena.as_mut().map(|session| {
+                        let snapshots = std::mem::take(&mut session.snapshots);
+                        format!("{}, {snapshots} Zustände/s", session.pilot.status(session.me))
+                    });
+                    format!("Bombenarena, {}", status.unwrap_or_default())
+                }
+                Stage::Scrapyard => {
+                    let status = self.scrapyard.as_mut().map(|session| {
+                        let snapshots = std::mem::take(&mut session.snapshots);
+                        format!("{}, {snapshots} Zustände/s", session.pilot.report(session.me))
+                    });
+                    format!("Schrottwache, {}", status.unwrap_or_default())
                 }
             });
-        self.snapshots = 0;
         println!("{:?} | {} | {}", view.status, members.join(" "), game.unwrap_or_default());
     }
 }

@@ -11,13 +11,13 @@ use std::{
 };
 
 use iroh::{Endpoint, Watcher, endpoint::Connection};
-use lancenter_arena::{InputPacket, TICK_RATE};
+use lancenter_realtime::TICK_RATE;
 use lancenter_update::{Release, Version};
 use tokio::sync::{mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    GameKind, Invite, MatchId, NetworkMode, PlayerName, SavedGroup,
+    GameKind, Invite, NetworkMode, PlayerName, SavedGroup,
     contact::{Contact, is_public},
     dial::{self, Reception},
     endpoint::{bind, local_port, primary_address},
@@ -240,19 +240,19 @@ impl Actor {
         let mut housekeeping = tokio::time::interval(HOUSEKEEPING);
         housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let arena = self.hosted.as_ref().is_some_and(Hosted::is_arena);
+            let realtime = self.hosted.as_ref().is_some_and(Hosted::is_realtime);
             // Eingaben und Simulationsschritte ändern an der Ansicht nichts.
             let changed = tokio::select! {
                 () = driver.cancel.cancelled() => return,
-                due = simulation.tick(), if arena => {
+                due = simulation.tick(), if realtime => {
                     if tokio::time::Instant::now().duration_since(due) > MAX_LAG {
                         simulation.reset();
                     }
                     self.simulate(&driver);
                     false
                 }
-                Some((id, input)) = driver.inputs.recv() => {
-                    self.send_input(id, input);
+                Some(input) = driver.inputs.recv() => {
+                    self.send_input(&input);
                     false
                 }
                 Some(event) = events.recv() => self.handle_event(event, &driver),
@@ -667,8 +667,8 @@ impl Actor {
         let seated = info.seat(me).is_some();
         let request = |request| Message::Request { id: info.id, request };
         if playing == current {
-            // Nach einem Abbruch ist der Platz in der Arena schon wieder frei,
-            // oder die Anmeldung ging verloren.
+            // Nach einem Abbruch ist der Platz im Echtzeitspiel schon wieder frei, oder
+            // die Anmeldung ging verloren.
             let was_seated = previous.is_some_and(|previous| previous.seat(me).is_some());
             if !seated && (was_seated || fresh) {
                 self.send(from, &request(Request::Join));
@@ -804,43 +804,42 @@ impl Actor {
         info.filter(|info| info.id == key.id)
     }
 
-    // ----- Arena -----
+    // ----- Echtzeitspiele -----
 
     fn simulate(&mut self, driver: &Driver) {
         let Some(hosted) = &mut self.hosted else { return };
-        let id = hosted.info.id;
-        for (member, snapshot) in hosted.tick() {
+        for (member, packet) in hosted.tick() {
             if member == self.own.id() {
-                driver.snapshots.try_send((id, snapshot)).ok();
+                show(packet, driver);
             } else if let Some(link) = self.peers.get_mut(&member).and_then(|p| p.link.as_mut()) {
-                link.send_packet(&Packet::Snapshot { id, snapshot });
+                link.send_packet(&packet);
             }
         }
     }
 
     fn packet(&mut self, from: MemberId, packet: Packet, driver: &Driver) {
-        match packet {
-            Packet::Input { id, input } => {
+        match &packet {
+            Packet::ArenaInput { .. } | Packet::ScrapyardInput { .. } => {
                 if let Some(hosted) = &mut self.hosted {
-                    hosted.input(from, id, &input);
+                    hosted.input(from, &packet);
                 }
             }
-            Packet::Snapshot { id, snapshot } => {
-                if self.playing == Some(MatchKey { starter: from, id }) {
-                    driver.snapshots.try_send((id, snapshot)).ok();
+            Packet::ArenaSnapshot { id, .. } | Packet::ScrapyardSnapshot { id, .. } => {
+                if self.playing == Some(MatchKey { starter: from, id: *id }) {
+                    show(packet, driver);
                 }
             }
         }
     }
 
-    fn send_input(&mut self, id: MatchId, input: InputPacket) {
-        let Some(key) = self.playing.filter(|key| key.id == id) else { return };
+    fn send_input(&mut self, input: &Packet) {
+        let Some(key) = self.playing.filter(|key| key.id == input.id()) else { return };
         if key.starter == self.own.id() {
             if let Some(hosted) = &mut self.hosted {
-                hosted.input(key.starter, id, &input);
+                hosted.input(key.starter, input);
             }
         } else if let Some(link) = self.peers.get_mut(&key.starter).and_then(|p| p.link.as_mut()) {
-            link.send_packet(&Packet::Input { id, input });
+            link.send_packet(input);
         }
     }
 
@@ -881,6 +880,19 @@ impl Actor {
             }),
             notice: self.notice.clone(),
         }
+    }
+}
+
+/// Reicht einen Zustand an die Oberfläche weiter. Kommt sie nicht nach, entfällt er.
+fn show(packet: Packet, driver: &Driver) {
+    match packet {
+        Packet::ArenaSnapshot { id, snapshot } => {
+            driver.snapshots.try_send((id, snapshot)).ok();
+        }
+        Packet::ScrapyardSnapshot { id, snapshot } => {
+            driver.scrapyard_snapshots.try_send((id, snapshot)).ok();
+        }
+        Packet::ArenaInput { .. } | Packet::ScrapyardInput { .. } => {}
     }
 }
 

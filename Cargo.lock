@@ -1697,6 +1697,7 @@ dependencies = [
  "lancenter-arena",
  "lancenter-games",
  "lancenter-net",
+ "lancenter-scrapyard",
  "lancenter-update",
  "macroquad",
  "tempfile",
@@ -1709,6 +1710,7 @@ dependencies = [
 name = "lancenter-arena"
 version = "0.2.0"
 dependencies = [
+ "lancenter-realtime",
  "serde",
 ]
 
@@ -1728,6 +1730,8 @@ dependencies = [
  "lancenter-arena",
  "lancenter-games",
  "lancenter-net",
+ "lancenter-realtime",
+ "lancenter-scrapyard",
  "lancenter-update",
  "tokio",
  "tracing-subscriber",
@@ -1745,6 +1749,8 @@ dependencies = [
  "lancenter-arena",
  "lancenter-games",
  "lancenter-net",
+ "lancenter-realtime",
+ "lancenter-scrapyard",
  "lancenter-update",
  "n0-future",
  "postcard",
@@ -1760,6 +1766,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lancenter-realtime"
+version = "0.2.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "lancenter-release"
 version = "0.2.0"
 dependencies = [
@@ -1767,6 +1780,14 @@ dependencies = [
  "directories",
  "lancenter-update",
  "rand",
+]
+
+[[package]]
+name = "lancenter-scrapyard"
+version = "0.2.0"
+dependencies = [
+ "lancenter-realtime",
+ "serde",
 ]
 
 [[package]]

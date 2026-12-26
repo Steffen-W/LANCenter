@@ -1,8 +1,9 @@
 //! Spielfeld der Arena: Kacheln, Hindernisse und die Bewegung dazwischen.
 
+use lancenter_realtime::{slide, touches};
 use serde::{Deserialize, Serialize};
 
-use crate::{GRID_HEIGHT, GRID_WIDTH, Input, PLAYER_SIZE, TICK_SECONDS};
+use crate::{GRID_HEIGHT, GRID_WIDTH, Input, TICK_SECONDS};
 
 /// Kachel des Spielfelds. Jeder Wert liegt im Feld, auch nach dem Empfang aus dem Netz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -143,28 +144,8 @@ impl FromIterator<Tile> for TileSet {
     }
 }
 
-/// Mittelpunkt einer Spielfigur in Kacheln.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Position {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl Position {
-    /// Verschiebt den Punkt ins Spielfeld. NaN wird zur Mitte der ersten Kachel, damit
-    /// auch ungültige Werte aus dem Netz keinen Schaden anrichten.
-    pub fn clamped(self) -> Self {
-        let clamp = |value: f32, size: u8| {
-            let half = PLAYER_SIZE / 2.0;
-            if value.is_nan() { 0.5 } else { value.clamp(half, f32::from(size) - half) }
-        };
-        Self { x: clamp(self.x, GRID_WIDTH), y: clamp(self.y, GRID_HEIGHT) }
-    }
-
-    pub fn lerp(self, other: Self, t: f32) -> Self {
-        Self { x: self.x + (other.x - self.x) * t, y: self.y + (other.y - self.y) * t }
-    }
-}
+/// Mittelpunkt einer Figur in Kacheln.
+pub type Position = lancenter_realtime::Position<GRID_WIDTH, GRID_HEIGHT>;
 
 /// Alles, was einer Figur im Weg stehen kann. Säulen und der Feldrand kommen von
 /// selbst dazu.
@@ -181,119 +162,17 @@ impl Obstacles {
     /// Ob die Kachel für eine Figur an der Stelle `body` gesperrt ist.
     fn blocks(&self, x: i32, y: i32, body: Position) -> bool {
         let Some(tile) = Tile::at(x, y) else { return true };
-        let touching = || {
-            let (center, reach) = (tile.center(), 0.5 + PLAYER_SIZE / 2.0 - EPSILON);
-            (body.x - center.x).abs() < reach && (body.y - center.y).abs() < reach
-        };
-        tile.is_pillar() || self.blocks.contains(tile) || (self.bombs.contains(tile) && !touching())
+        tile.is_pillar()
+            || self.blocks.contains(tile)
+            || (self.bombs.contains(tile) && !touches(body, tile.center()))
     }
 }
-
-/// Weiter kommt eine Figur in einem Schritt nie. Mehr als eine halbe Kachel würde
-/// Hindernisse überspringen.
-const MAX_STEP: f32 = 0.4;
-/// Ragt eine Figur höchstens so weit vor ein Hindernis, rutscht sie daran vorbei.
-const CORNER_ASSIST: f32 = 0.45;
-/// Fängt Rundungsfehler ab, wenn eine Figur genau an einer Kachelgrenze anliegt.
-const EPSILON: f32 = 1e-4;
 
 /// Bewegt eine Figur um einen Simulationsschritt; `speed` in Kacheln pro Sekunde.
-///
-/// Das Ergebnis hängt nur von den Argumenten ab und liegt immer im Feld, auch bei
-/// ungültigen Werten. Die Figur bewegt sich nacheinander entlang beider Achsen. Stößt
-/// sie dabei mit einer Ecke an und zeigt die Eingabe nur in diese eine Richtung, weicht
-/// sie seitlich in den freien Gang aus, statt hängen zu bleiben.
 pub fn step(position: Position, input: Input, speed: f32, obstacles: &Obstacles) -> Position {
     let (dx, dy) = input.direction();
-    let distance = if speed.is_nan() { 0.0 } else { (speed * TICK_SECONDS).clamp(0.0, MAX_STEP) };
-    let position = slide(position.clamped(), Axis::X, dx * distance, dy == 0.0, obstacles);
-    slide(position, Axis::Y, dy * distance, dx == 0.0, obstacles).clamped()
-}
-
-#[derive(Clone, Copy)]
-enum Axis {
-    X,
-    Y,
-}
-
-impl Axis {
-    /// Koordinate in Bewegungsrichtung und die quer dazu.
-    fn split(self, position: Position) -> (f32, f32) {
-        match self {
-            Self::X => (position.x, position.y),
-            Self::Y => (position.y, position.x),
-        }
-    }
-
-    fn join<T>(self, along: T, across: T) -> (T, T) {
-        match self {
-            Self::X => (along, across),
-            Self::Y => (across, along),
-        }
-    }
-}
-
-/// Erste und letzte Kachelreihe, die eine Strecke wirklich überdeckt.
-fn first_tile(from: f32) -> i32 {
-    (from + EPSILON).floor() as i32
-}
-
-fn last_tile(to: f32) -> i32 {
-    (to - EPSILON).ceil() as i32 - 1
-}
-
-/// Bewegt die Figur entlang einer Achse bis vor das nächste Hindernis.
-fn slide(
-    position: Position,
-    axis: Axis,
-    delta: f32,
-    assist: bool,
-    obstacles: &Obstacles,
-) -> Position {
-    if delta == 0.0 {
-        return position;
-    }
-    let half = PLAYER_SIZE / 2.0;
-    let (along, across) = axis.split(position);
-    let target = along + delta;
-    // Kacheln vor der Vorderkante und die Stelle, an der die Figur an ihnen anliegt.
-    let (ahead, limit) = if delta > 0.0 {
-        let ahead = last_tile(target + half);
-        (ahead, ahead as f32 - half)
-    } else {
-        let ahead = first_tile(target - half);
-        (ahead, (ahead + 1) as f32 + half)
-    };
-    // Schmaler als eine Kachel, also höchstens zwei nebeneinander.
-    let (low, high) = (first_tile(across - half), last_tile(across + half));
-    let blocked = |across| {
-        let (x, y) = axis.join(ahead, across);
-        obstacles.blocks(x, y, position)
-    };
-    let (low_blocked, high_blocked) = (blocked(low), blocked(high));
-    let place = |along, across| {
-        let (x, y) = axis.join(along, across);
-        Position { x, y }
-    };
-    if !low_blocked && !high_blocked {
-        return place(target, across);
-    }
-    // Nie rückwärts, auch wenn die Figur durch ungültige Werte im Hindernis steckt.
-    let stopped =
-        if delta > 0.0 { target.min(limit).max(along) } else { target.max(limit).min(along) };
-    if !assist || low_blocked == high_blocked {
-        return place(stopped, across);
-    }
-    // Nur eine der beiden Kacheln ist gesperrt: mit dem Rest des Wegs zur freien hin,
-    // bis die Figur gerade nicht mehr vor der gesperrten steht. Dort war sie schon
-    // teilweise, im Weg ist also nichts.
-    let boundary = high as f32;
-    let wanted = if high_blocked { boundary - half - across } else { boundary + half - across };
-    if wanted.abs() > CORNER_ASSIST {
-        return place(stopped, across);
-    }
-    let rest = (delta.abs() - (stopped - along).abs()).max(0.0);
-    place(stopped, across + wanted.clamp(-rest, rest))
+    let distance = speed * TICK_SECONDS;
+    slide(position, (dx * distance, dy * distance), |x, y, body| obstacles.blocks(x, y, body))
 }
 
 /// Kacheln, die eine Explosion mit dieser Reichweite erfasst: die eigene und in jede
@@ -317,7 +196,7 @@ pub fn blast(origin: Tile, range: u8, blocks: &TileSet) -> TileSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PLAYER_SPEED, TICK_RATE};
+    use crate::{PLAYER_SIZE, PLAYER_SPEED, TICK_RATE};
 
     const HALF: f32 = PLAYER_SIZE / 2.0;
     const RIGHT: (f32, f32) = (1.0, 0.0);
@@ -450,7 +329,7 @@ mod tests {
         for speed in [f32::NAN, f32::INFINITY, -5.0, 1e9] {
             let moved = step(nowhere, Input::towards(1.0, -1.0), speed, &obstacles);
             assert_eq!(moved, moved.clamped(), "{speed}");
-            assert!((moved.x - 0.5).abs() <= MAX_STEP && moved.x.is_finite(), "{speed}");
+            assert!((moved.x - 0.5).abs() < 0.5 && moved.x.is_finite(), "{speed}");
         }
         // Mitten in einer Säule: stehen bleiben oder herauskommen, aber kein Absturz.
         let inside = walk(tile(1, 1).center(), RIGHT, 100, &obstacles);

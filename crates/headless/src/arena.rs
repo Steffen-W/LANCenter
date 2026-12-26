@@ -62,6 +62,7 @@ impl Pilot {
 #[cfg(test)]
 mod tests {
     use lancenter_arena::{InputQueue, Predictor, Snapshot, World};
+    use lancenter_realtime::World as _;
 
     use super::*;
 

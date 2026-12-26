@@ -3,20 +3,20 @@
 use lancenter_arena::{
     ExtraKind, Level, PAUSE_TICKS, Phase, PlayerId, PlayerState, State, TICK_SECONDS,
 };
-use lancenter_net::{GroupView, MatchInfo, MatchKey, Presence};
+use lancenter_net::{GroupView, MatchInfo, MatchKey};
 use macroquad::prelude::*;
 
 use super::{
     effects::{Effects, NOTE_SECONDS, extra_color, seat},
-    layout::{FIELD_MIDDLE, SIDEBAR},
     render::Scenery,
 };
 use crate::{
+    games::realtime::{FIELD_MIDDLE, SIDEBAR, connection},
     scene::{
         Stage, ease_out,
-        palette::{self, FIELD, GOOD, MUTED, SHADOW, TEXT, WARNING},
+        palette::{self, FIELD, GOOD, MUTED, TEXT, WARNING},
     },
-    ui::{Align, Ui, presence_text},
+    ui::{Align, Ui},
 };
 
 /// Höhe einer Zeile des Spielstands. Acht Mitspieler passen so samt allem anderen in die Spalte.
@@ -154,16 +154,12 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
         let left = swatch.right() + 10.0;
         let tone = if out { MUTED } else { TEXT };
         ui.text(place.name.as_str(), left, y + 18.0, 15.0, tone, Align::Left);
-        // Fürs Spielgefühl zählt nur der Weg zu dem, der das Spiel ausrichtet.
-        let member = place.member();
-        let presence = member.and_then(|id| table.view.member(id)).map(|member| member.presence);
-        let relevant = hosting || member == Some(table.key.starter);
         let status = if let Some(level) = place.bot() {
             Some((format!("Computer, {}", level_name(level)), MUTED))
         } else if out {
             Some(("wartet auf die nächste Runde".into(), MUTED))
         } else {
-            presence.filter(|&p| relevant || p == Presence::Me).map(presence_text)
+            connection(table.view, table.key, place)
         };
         if let Some((status, color)) = status {
             ui.text(&status, left, y + 32.0, 11.0, color, Align::Left);
@@ -222,24 +218,15 @@ pub(super) fn labels(ui: &Ui, stage: &Stage, table: &Table, scenery: &Scenery, e
         let Some(at) = stage.project(figure.place + Vec3::Y * 1.3) else { continue };
         let own = Some(place.id) == table.me;
         let color = palette::mix(palette::seat(seat(place.id)), TEXT, if own { 1.0 } else { 0.5 });
-        outlined(ui, place.name.as_str(), at, 14.0, color);
+        ui.outlined_text(place.name.as_str(), at, 14.0, color);
     }
     for note in effects.notes() {
         let progress = note.age / NOTE_SECONDS;
         let rise = Vec3::Y * 0.8 * ease_out(progress);
         let Some(at) = stage.project(note.position + rise) else { continue };
         let fade = 1.0 - progress * progress;
-        outlined(ui, note.text, at, 16.0, palette::with_alpha(note.color, fade));
+        ui.outlined_text(note.text, at, 16.0, palette::with_alpha(note.color, fade));
     }
-}
-
-/// Text mit dunklem Saum, damit er vor jedem Hintergrund lesbar bleibt.
-fn outlined(ui: &Ui, text: &str, at: Vec2, size: f32, color: Color) {
-    let dark = palette::with_alpha(SHADOW, 0.75 * color.a);
-    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.5)] {
-        ui.text(text, at.x + dx, at.y + dy, size, dark, Align::Center);
-    }
-    ui.text(text, at.x, at.y, size, color, Align::Center);
 }
 
 /// Ergebnis einer Runde, groß über dem Feld, bis die nächste beginnt.

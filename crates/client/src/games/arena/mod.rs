@@ -21,21 +21,13 @@ use self::{
     hud::{Table, Wish},
     render::{Scenery, Shot},
 };
-use crate::{scene::Stage, ui::Ui};
-
-/// Ohne neue Daten über diese Zeit wird die Verbindung als gestört angezeigt.
-const STALLED_AFTER: f64 = 1.5;
-/// Nach einem Ruckler werden höchstens so viele Schritte nachgeholt.
-const MAX_STEPS_PER_FRAME: u32 = 6;
+use crate::{games::realtime::Pace, scene::Stage, ui::Ui};
 
 pub(crate) struct Arena {
     id: MatchId,
     predictor: Predictor,
     interpolator: Interpolator,
-    accumulator: f32,
-    /// Angefangener Anteil des nächsten Schritts, wie zuletzt dargestellt.
-    alpha: f32,
-    last_snapshot: f64,
+    pace: Pace,
     /// Die Bombe wurde verlangt, steht aber noch in keiner Eingabe. So geht ein
     /// Tastendruck zwischen zwei Schritten nicht verloren und zählt genau einmal.
     bomb_wanted: bool,
@@ -51,9 +43,7 @@ impl Arena {
             id,
             predictor: Predictor::default(),
             interpolator: Interpolator::default(),
-            accumulator: 0.0,
-            alpha: 0.0,
-            last_snapshot: get_time(),
+            pace: Pace::new(),
             bomb_wanted: false,
             goal: None,
             effects: Effects::default(),
@@ -84,7 +74,7 @@ impl Arena {
         let world = self.interpolator.state();
         if let Some(world) = world {
             let players = self.interpolator.players();
-            let own = self.predictor.position(self.alpha);
+            let own = self.predictor.position(self.pace.alpha());
             let seconds = get_frame_time();
             let near = own.filter(|_| me.is_some()).map(layout::ground);
             self.effects.observe(&mut stage, world, me, near, seconds);
@@ -110,7 +100,7 @@ impl Arena {
             None => {}
         }
         hud::banner(ui, &table);
-        hud::notice(ui, &table, get_time() - self.last_snapshot > STALLED_AFTER);
+        hud::notice(ui, &table, self.pace.is_stalled());
     }
 
     /// Merkt sich, was Tastatur und Maus in diesem Bild verlangen. Zuschauer steuern nichts.
@@ -135,25 +125,20 @@ impl Arena {
             if id != self.id || !self.interpolator.push(&snapshot) {
                 continue;
             }
-            self.last_snapshot = get_time();
+            self.pace.hear();
             if let Some(me) = me {
                 self.predictor.reconcile(me, &snapshot);
             }
         }
 
         let elapsed = get_frame_time();
-        self.accumulator =
-            (self.accumulator + elapsed).min(MAX_STEPS_PER_FRAME as f32 * TICK_SECONDS);
-        while self.accumulator >= TICK_SECONDS {
-            self.accumulator -= TICK_SECONDS;
+        for alpha in self.pace.steps(elapsed, TICK_SECONDS) {
             if me.is_some() {
                 // Nur die erste Eingabe nach dem Druck legt die Bombe.
                 let input = self.read_input().with_bomb(std::mem::take(&mut self.bomb_wanted));
-                group.send_input(self.id, self.predictor.advance(input, self.alpha));
+                group.send_input(self.id, self.predictor.advance(input, alpha));
             }
-            self.alpha = 0.0;
         }
-        self.alpha = self.accumulator / TICK_SECONDS;
         self.interpolator.advance(elapsed);
     }
 

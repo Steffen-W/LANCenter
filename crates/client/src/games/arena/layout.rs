@@ -8,16 +8,15 @@
 use lancenter_arena::{GRID_HEIGHT, GRID_WIDTH, Position, Tile};
 use macroquad::prelude::*;
 
-use crate::scene::{Stage, View};
+use crate::{
+    games::realtime::FIELD_MIDDLE,
+    scene::{Stage, View},
+};
 
 /// Halbe Größe des Felds in Einheiten der Welt.
 pub(super) const HALF: Vec2 = Vec2::new(GRID_WIDTH as f32 / 2.0, GRID_HEIGHT as f32 / 2.0);
 /// Breite der Leiste rings um das Feld.
 pub(super) const BORDER: f32 = 0.42;
-
-/// Mitte des Felds auf der virtuellen Fläche, für alles, was darüber eingeblendet wird.
-/// Rechts daneben bleibt Platz für die Tafeln.
-pub(super) const FIELD_MIDDLE: f32 = 492.0;
 
 /// Blick schräg von vorn oben auf die Mitte des Felds.
 pub(super) const VIEW: View = View {
@@ -31,8 +30,6 @@ pub(super) const VIEW: View = View {
     shift: Vec2::new(FIELD_MIDDLE - 640.0, 0.0),
 };
 
-/// Spalte der Tafeln rechts neben dem Feld, bündig mit „Zurück zur Gruppe“ darunter.
-pub(super) const SIDEBAR: Rect = Rect::new(990.0, 20.0, 270.0, 630.0);
 /// Punkt auf dem Tisch unter einer Stelle des Felds.
 pub(super) fn ground(position: Position) -> Vec3 {
     vec3(position.x - HALF.x, 0.0, position.y - HALF.y)
@@ -55,15 +52,5 @@ pub(super) fn slot(tile: Tile) -> usize {
 
 /// Rechteck der virtuellen Fläche, das das Feld samt Leiste einnimmt.
 pub(super) fn field_area(stage: &Stage) -> Rect {
-    let reach = HALF + Vec2::splat(BORDER);
-    let corner = |x: f32, z: f32| stage.project(vec3(x * reach.x, 0.0, z * reach.y));
-    let corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)];
-    let (mut low, mut high) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-    for point in corners.into_iter().flatten() {
-        (low, high) = (low.min(point), high.max(point));
-    }
-    if low.x > high.x {
-        return Rect::default();
-    }
-    Rect::new(low.x, low.y, high.x - low.x, high.y - low.y)
+    stage.field_area(HALF + Vec2::splat(BORDER))
 }

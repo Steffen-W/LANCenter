@@ -720,6 +720,21 @@ impl Stage {
         (clip.w > 0.0).then(|| (vec2(clip.x, -clip.y) / clip.w * 0.5 + Vec2::splat(0.5)) * SURFACE)
     }
 
+    /// Rechteck der virtuellen Fläche, das ein flach auf dem Tisch liegendes Feld um den
+    /// Ursprung mit den halben Maßen `half` einnimmt.
+    pub(crate) fn field_area(&self, half: Vec2) -> Rect {
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+            .map(|(x, z)| self.project(vec3(x * half.x, 0.0, z * half.y)));
+        let (mut low, mut high) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        for point in corners.into_iter().flatten() {
+            (low, high) = (low.min(point), high.max(point));
+        }
+        if low.x > high.x {
+            return Rect::default();
+        }
+        Rect::new(low.x, low.y, high.x - low.x, high.y - low.y)
+    }
+
     /// Wo der Zeiger (in Punkten der virtuellen Fläche, siehe `Ui::pointer`) den Tisch
     /// in Höhe y = 0 trifft.
     pub(crate) fn pick_ground(&self, pointer: Vec2) -> Option<Vec3> {

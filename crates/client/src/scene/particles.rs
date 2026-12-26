@@ -5,7 +5,10 @@ use macroquad::{
     math::{Vec3, vec3},
 };
 
-use super::palette::{self, DUST, EMBER, FLAME, FLAME_CORE};
+use super::{
+    Noise,
+    palette::{self, DUST, EMBER, FLAME, FLAME_CORE},
+};
 
 /// Mehr Teilchen gibt es nie gleichzeitig; kommen weitere, weichen die ältesten.
 const CAPACITY: usize = 384;
@@ -112,13 +115,18 @@ pub(crate) struct Particles {
     items: Vec<Particle>,
     /// Nächster Platz, der überschrieben wird, wenn der Vorrat voll ist.
     oldest: usize,
-    random: u32,
+    noise: Noise,
     pub sparse: bool,
 }
 
 impl Particles {
     pub(crate) fn new() -> Self {
-        Self { items: Vec::with_capacity(CAPACITY), oldest: 0, random: 0x9E37_79B9, sparse: false }
+        Self {
+            items: Vec::with_capacity(CAPACITY),
+            oldest: 0,
+            noise: Noise::default(),
+            sparse: false,
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -131,12 +139,12 @@ impl Particles {
             let direction = self.direction();
             let particle = Particle {
                 kind: burst.kind,
-                position: burst.position + self.direction() * burst.spread * self.unit(),
-                velocity: direction * burst.speed * (0.35 + 0.65 * self.unit())
+                position: burst.position + self.direction() * burst.spread * self.noise.unit(),
+                velocity: direction * burst.speed * (0.35 + 0.65 * self.noise.unit())
                     + vec3(0.0, burst.lift, 0.0),
                 age: 0.0,
-                life: burst.life * (0.5 + 0.5 * self.unit()),
-                size: burst.size * (0.6 + 0.4 * self.unit()),
+                life: burst.life * (0.5 + 0.5 * self.noise.unit()),
+                size: burst.size * (0.6 + 0.4 * self.noise.unit()),
                 color: burst.color,
             };
             if self.items.len() < CAPACITY {
@@ -199,19 +207,10 @@ impl Particles {
         })
     }
 
-    /// Gleichmäßig verteilte Zahl von 0 bis 1. Ein eigener kleiner Generator genügt:
-    /// Es geht nur ums Aussehen.
-    fn unit(&mut self) -> f32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        (self.random >> 8) as f32 / (1 << 24) as f32
-    }
-
     /// Zufällige Richtung, in der oberen Hälfte: Nach unten ist der Tisch im Weg.
     fn direction(&mut self) -> Vec3 {
-        let height = self.unit();
-        let (sin, cos) = (self.unit() * std::f32::consts::TAU).sin_cos();
+        let height = self.noise.unit();
+        let (sin, cos) = (self.noise.unit() * std::f32::consts::TAU).sin_cos();
         let reach = (1.0 - height * height).sqrt();
         vec3(cos * reach, height, sin * reach)
     }

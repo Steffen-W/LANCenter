@@ -5,28 +5,25 @@
 //! Unterschied zum nächsten ab, was passiert ist. Geht ein Zustand verloren, fällt
 //! höchstens ein Effekt etwas später aus.
 
-use std::f32::consts::TAU;
-
 use lancenter_arena::{Bomb, Extra, ExtraKind, MAX_PLAYERS, PlayerId, State, Tile, TileSet};
 use macroquad::prelude::*;
 
 use super::layout;
-use crate::scene::{
-    Burst, Stage,
-    palette::{self, ACCENT_HOVER, FLAME, FLAME_CORE, GOOD, WOOD},
+use crate::{
+    games::realtime::set,
+    scene::{
+        Burst, Debris, Stage,
+        palette::{self, ACCENT_HOVER, FLAME, FLAME_CORE, GOOD, WOOD},
+    },
 };
 
 /// So lange dauern die einzelnen Effekte in Sekunden.
 pub(super) const DEATH_SECONDS: f32 = 0.7;
-pub(super) const FLASH_SECONDS: f32 = 0.32;
 pub(super) const NOTE_SECONDS: f32 = 1.1;
 /// So lange glimmt eine Kachel nach, auf der Flammen standen.
 pub(super) const EMBER_SECONDS: f32 = 1.6;
-const CHUNK_SECONDS: f32 = 0.85;
 /// Trümmer je gesprengtem Block.
 const CHUNKS_PER_BLOCK: usize = 6;
-/// Mehr Trümmer fliegen nie gleichzeitig; kommen weitere, weichen die ältesten.
-const MAX_CHUNKS: usize = 72;
 /// Ab dieser Entfernung in Kacheln wackelt die Kamera bei einer Explosion nur noch leicht.
 const SHAKE_REACH: f32 = 7.0;
 
@@ -37,40 +34,6 @@ pub(super) fn extra_color(kind: ExtraKind) -> Color {
         ExtraKind::Range => FLAME,
         ExtraKind::Speed => GOOD,
     }
-}
-
-/// Trümmerstück eines gesprengten Blocks.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Chunk {
-    pub position: Vec3,
-    velocity: Vec3,
-    pub axis: Vec3,
-    /// Drehung in Bogenmaß je Sekunde.
-    spin: f32,
-    pub size: f32,
-    pub tone: Color,
-    pub age: f32,
-}
-
-impl Chunk {
-    /// Wie weit sich das Stück bisher gedreht hat.
-    pub(super) fn turn(&self) -> f32 {
-        self.spin * self.age
-    }
-
-    /// Anteil der Größe; am Ende schrumpft das Stück weg.
-    pub(super) fn scale(&self) -> f32 {
-        ((CHUNK_SECONDS - self.age) / 0.25).clamp(0.0, 1.0)
-    }
-}
-
-/// Lichtblitz, der sich ausbreitet und verblasst.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Flash {
-    pub position: Vec3,
-    pub color: Color,
-    pub radius: f32,
-    pub age: f32,
 }
 
 /// Figur, die gerade getroffen wurde.
@@ -105,13 +68,11 @@ pub(super) struct Effects {
     /// Seit wann ein Extra offen liegt und seit wann eine Figur auf dem Feld steht.
     revealed: [f32; Tile::COUNT],
     entered: [f32; MAX_PLAYERS],
-    chunks: Vec<Chunk>,
-    flashes: Vec<Flash>,
+    pub debris: Debris,
     deaths: Vec<Death>,
     notes: Vec<Note>,
     /// Läuft, solange gezeichnet wird; genauer als die Uhr des Programms in `f32`.
     clock: f32,
-    random: u32,
 }
 
 /// Weit genug zurück, dass nichts mehr davon zu sehen ist.
@@ -130,12 +91,10 @@ impl Default for Effects {
             doused: [LONG_AGO; Tile::COUNT],
             revealed: [LONG_AGO; Tile::COUNT],
             entered: [LONG_AGO; MAX_PLAYERS],
-            chunks: Vec::with_capacity(MAX_CHUNKS),
-            flashes: Vec::new(),
+            debris: Debris::default(),
             deaths: Vec::new(),
             notes: Vec::new(),
             clock: 0.0,
-            random: 0x2545_F491,
         }
     }
 }
@@ -157,7 +116,7 @@ impl Effects {
         } else {
             // Neues Feld: Nichts vom alten gilt mehr, auch kein Effekt.
             let first = self.round.is_none();
-            *self = Self { clock: self.clock, random: self.random, ..Self::default() };
+            *self = Self { clock: self.clock, ..Self::default() };
             for player in world.players.iter().filter(|player| player.alive) {
                 // Wer schon im Spiel ist, wenn man dazukommt, taucht nicht erst auf.
                 let since = if first { LONG_AGO } else { self.clock };
@@ -171,20 +130,7 @@ impl Effects {
         // Nach einer Pause soll nichts einen Satz machen.
         let seconds = seconds.clamp(0.0, 0.05);
         self.clock += seconds;
-        for chunk in &mut self.chunks {
-            chunk.age += seconds;
-            chunk.velocity.y -= 16.0 * seconds;
-            chunk.position += chunk.velocity * seconds;
-            let floor = chunk.size / 2.0;
-            if chunk.position.y < floor && chunk.velocity.y < 0.0 {
-                chunk.position.y = floor;
-                chunk.velocity *= vec3(0.6, -0.4, 0.6);
-                chunk.spin *= 0.6;
-            }
-        }
-        self.chunks.retain(|chunk| chunk.age < CHUNK_SECONDS);
-        self.flashes.iter_mut().for_each(|flash| flash.age += seconds);
-        self.flashes.retain(|flash| flash.age < FLASH_SECONDS);
+        self.debris.advance(seconds);
         self.deaths.iter_mut().for_each(|death| death.age += seconds);
         self.deaths.retain(|death| death.age < DEATH_SECONDS);
         self.notes.iter_mut().for_each(|note| note.age += seconds);
@@ -208,7 +154,8 @@ impl Effects {
         self.bombs = bombs;
         for tile in Tile::all() {
             if self.blocks.contains(tile) && !world.blocks.contains(tile) {
-                self.shatter(stage, tile);
+                let place = layout::tile(tile) + Vec3::Y * 0.15;
+                self.debris.scatter(stage, place, WOOD, CHUNKS_PER_BLOCK);
             }
             let (burned, burns) = (self.flames.contains(tile), world.flames.contains(tile));
             if burns && !burned {
@@ -266,41 +213,11 @@ impl Effects {
         let sparks = Burst::sparks(place + Vec3::Y * 0.4, FLAME_CORE);
         stage.burst(&Burst { count: 16, speed: 6.5, lift: 3.2, life: 0.8, ..sparks });
         stage.burst(&Burst { count: 5, size: 0.9, ..Burst::flame(place + Vec3::Y * 0.35) });
-        self.flashes.push(Flash {
-            position: place + Vec3::Y * 0.5,
-            color: FLAME_CORE,
-            radius: 2.6,
-            age: 0.0,
-        });
+        self.debris.flash(place + Vec3::Y * 0.5, FLAME_CORE, 2.6);
         // Zuschauer stehen nirgends: Für sie wackelt es mittelstark.
         let closeness =
             near.map_or(0.4, |near| 1.0 - (near.distance(place) / SHAKE_REACH).min(1.0));
         stage.shake(0.22 + 0.45 * closeness);
-    }
-
-    /// Ein Block ist verschwunden: Er zerfällt in Trümmer.
-    fn shatter(&mut self, stage: &mut Stage, tile: Tile) {
-        let place = layout::tile(tile);
-        let count = if stage.is_simple() { CHUNKS_PER_BLOCK / 2 } else { CHUNKS_PER_BLOCK };
-        for _ in 0..count {
-            let (sin, cos) = (self.unit() * TAU).sin_cos();
-            let out = vec3(cos, 0.0, sin);
-            let chunk = Chunk {
-                position: place + out * 0.25 * self.unit() + Vec3::Y * (0.15 + 0.4 * self.unit()),
-                velocity: out * (1.2 + 2.6 * self.unit()) + Vec3::Y * (3.0 + 3.5 * self.unit()),
-                axis: vec3(self.unit() - 0.5, self.unit() - 0.5, self.unit() - 0.5)
-                    .try_normalize()
-                    .unwrap_or(Vec3::X),
-                spin: 6.0 + 10.0 * self.unit(),
-                size: 0.14 + 0.16 * self.unit(),
-                tone: palette::shade(WOOD, 0.7 + 0.4 * self.unit()),
-                age: 0.0,
-            };
-            if self.chunks.len() == MAX_CHUNKS {
-                self.chunks.remove(0);
-            }
-            self.chunks.push(chunk);
-        }
     }
 
     /// Ein Extra ist verschwunden. Steht jemand darauf, hat er es aufgesammelt; sonst
@@ -315,7 +232,7 @@ impl Effects {
         let bright = palette::mix(color, WHITE, 0.4);
         let sparks = Burst::sparks(place + Vec3::Y * 0.5, bright);
         stage.burst(&Burst { count: 10, speed: 3.0, lift: 2.6, size: 0.13, ..sparks });
-        self.flashes.push(Flash { position: place + Vec3::Y * 0.5, color, radius: 1.3, age: 0.0 });
+        self.debris.flash(place + Vec3::Y * 0.5, color, 1.3);
         if Some(taker.id) == me {
             let text = match extra.kind {
                 ExtraKind::Bomb => "+1 Bombe",
@@ -353,14 +270,6 @@ impl Effects {
         self.since(&self.entered, seat(id))
     }
 
-    pub(super) fn chunks(&self) -> &[Chunk] {
-        &self.chunks
-    }
-
-    pub(super) fn flashes(&self) -> &[Flash] {
-        &self.flashes
-    }
-
     pub(super) fn deaths(&self) -> &[Death] {
         &self.deaths
     }
@@ -371,20 +280,6 @@ impl Effects {
 
     fn since(&self, times: &[f32], index: usize) -> f32 {
         self.clock - times.get(index).copied().unwrap_or(LONG_AGO)
-    }
-
-    /// Gleichmäßig verteilte Zahl von 0 bis 1; es geht nur ums Aussehen.
-    fn unit(&mut self) -> f32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        (self.random >> 8) as f32 / (1 << 24) as f32
-    }
-}
-
-fn set(times: &mut [f32], index: usize, value: f32) {
-    if let Some(time) = times.get_mut(index) {
-        *time = value;
     }
 }
 

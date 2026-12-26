@@ -16,22 +16,21 @@ mod field;
 mod input;
 mod interpolation;
 mod prediction;
-mod rng;
 mod state;
 mod world;
 
 pub use bot::{Bot, Level};
+pub use lancenter_realtime::{
+    MAX_INPUTS_PER_PACKET, PLAYER_SIZE, PlayerId, TICK_RATE, TICK_SECONDS,
+};
+
 pub use field::{Obstacles, Position, Tile, TileKind, TileSet, blast, step};
-pub use input::{Input, InputPacket, InputQueue, MAX_INPUTS_PER_PACKET};
+pub use input::{Input, InputPacket, InputQueue};
 pub use interpolation::Interpolator;
 pub use prediction::Predictor;
-pub use state::{Bomb, Extra, ExtraKind, Phase, PlayerId, PlayerState, Snapshot, State};
+pub use state::{Bomb, Extra, ExtraKind, Phase, PlayerState, Snapshot, State};
 pub use world::World;
 
-/// Simulationsschritte pro Sekunde.
-pub const TICK_RATE: u32 = 60;
-/// Dauer eines Simulationsschritts in Sekunden.
-pub const TICK_SECONDS: f32 = 1.0 / TICK_RATE as f32;
 /// Der ausrichtende Rechner verschickt jeden n-ten Schritt einen Zustand. Bei jedem
 /// Schritt sind es je Mitspieler rund 0,1 Mbit/s, dafür sieht man die anderen früher.
 pub const TICKS_PER_SNAPSHOT: u32 = 1;
@@ -40,9 +39,6 @@ pub const TICKS_PER_SNAPSHOT: u32 = 1;
 pub const GRID_WIDTH: u8 = 15;
 pub const GRID_HEIGHT: u8 = 11;
 
-/// Kantenlänge einer Spielfigur. Kleiner als eine Kachel, damit sie nicht an jeder
-/// Ecke hängen bleibt.
-pub const PLAYER_SIZE: f32 = 0.7;
 /// Geschwindigkeit ohne Extras in Kacheln pro Sekunde.
 pub const PLAYER_SPEED: f32 = 4.0;
 /// Zuwachs je Extra [`ExtraKind::Speed`].

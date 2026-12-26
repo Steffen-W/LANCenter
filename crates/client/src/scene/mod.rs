@@ -17,16 +17,20 @@
 //! Die Welt ist rechtshändig: x nach rechts, y nach oben, z zum Betrachter. Eine Einheit
 //! ist ungefähr ein Spielfeld. Der Tisch liegt bei y = 0.
 
+mod debris;
 mod motion;
+mod noise;
 pub(crate) mod palette;
 mod particles;
 mod shapes;
 mod stage;
 
 pub(crate) use self::{
+    debris::Debris,
     motion::{
         Spring, approach, drop_height, drop_time, ease_in_out, ease_out, overshoot, pulse, squash,
     },
+    noise::{Noise, grain},
     particles::Burst,
     shapes::{Ring, Shape},
     stage::{Body, DRAW_CALL_INDICES, DRAW_CALL_VERTICES, Layer, Paint, Stage, View, pose},

@@ -32,8 +32,8 @@ pub(crate) struct Link {
     connection: Connection,
     /// Fertig serialisierte Nachrichten.
     outbox: mpsc::Sender<Bytes>,
-    /// Ob schon gemeldet wurde, dass Datagramme nicht zustellbar sind. In der Arena
-    /// beträfe das jedes der 60 Pakete pro Sekunde.
+    /// Ob schon gemeldet wurde, dass Datagramme nicht zustellbar sind. In einem
+    /// Echtzeitspiel beträfe das viele Pakete pro Sekunde.
     datagrams_failed: bool,
 }
 

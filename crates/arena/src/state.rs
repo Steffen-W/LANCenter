@@ -4,18 +4,12 @@
 //! Methoden halten deshalb jeden Wert aus; Kacheln außerhalb des Felds scheitern
 //! schon beim Empfang ([`Tile`]).
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     FUSE_TICKS, MAX_BOMBS, MAX_EXTRAS, MAX_PLAYERS, MAX_SPEED_EXTRAS, Obstacles, PLAYER_SPEED,
-    Position, SPEED_PER_EXTRA, TICK_SECONDS, Tile, TileKind, TileSet,
+    PlayerId, Position, SPEED_PER_EXTRA, TICK_SECONDS, Tile, TileKind, TileSet,
 };
-
-/// Platznummer eines Spielers innerhalb eines Spiels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PlayerId(pub u8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PlayerState {
@@ -151,12 +145,4 @@ impl State {
     }
 }
 
-/// Zustand der Welt, wie ihn der ausrichtende Rechner regelmäßig verschickt.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub tick: u32,
-    /// Letzte ausgeführte Eingabe des Empfängers.
-    pub acknowledged_input: u32,
-    /// Für alle Empfänger derselbe.
-    pub state: Arc<State>,
-}
+pub type Snapshot = lancenter_realtime::Snapshot<State>;

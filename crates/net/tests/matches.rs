@@ -29,7 +29,7 @@ fn connect<const N: usize>(devices: &[Device; N]) -> [Group; N] {
 fn board(info: &MatchInfo) -> &Board {
     match &info.stage {
         Stage::Board(board) => board,
-        Stage::Arena => panic!("kein Brettspiel"),
+        Stage::Arena | Stage::Scrapyard => panic!("kein Brettspiel"),
     }
 }
 
@@ -275,4 +275,49 @@ fn bots_join_the_arena_at_the_starters_word_only() {
     assert_eq!(info.players.iter().filter_map(Seat::bot).collect::<Vec<_>>(), [Level::Easy]);
     a.remove_bot();
     wait_match(&b, "Bot weg", |info| info.players.len() == 1);
+}
+
+#[test]
+fn scrapyard_moves_everyone_and_continues_after_an_interruption() {
+    use lancenter_scrapyard as scrapyard;
+
+    /// Der neueste Zustand mit diesem Platz.
+    fn newest(group: &mut Group, key: MatchKey, id: PlayerId) -> scrapyard::Snapshot {
+        wait_for("Zustand von Schrottwache", || {
+            std::iter::from_fn(|| group.poll_scrapyard_snapshot())
+                .filter(|(match_id, _)| *match_id == key.id)
+                .map(|(_, snapshot)| snapshot)
+                .last()
+                .filter(|snapshot| snapshot.state.player(id).is_some())
+        })
+    }
+
+    let devices = ["A", "B"].map(Device::new);
+    let [mut a, mut b] = connect(&devices);
+    a.start_match(GameKind::Scrapyard);
+    let (key, _) = wait_match(&b, "Schrottwache", |info| info.kind() == GameKind::Scrapyard);
+    b.join_match(key);
+    let id = |group: &Group| {
+        let (_, info) = wait_match(group, "beide da", |info| info.players.len() == 2);
+        info.seat(devices[1].id()).unwrap().id
+    };
+    let me = id(&b);
+    let aim = |snapshot: &scrapyard::Snapshot| snapshot.state.player(me).unwrap().aim;
+    newest(&mut a, key, me);
+    let input = scrapyard::Input::default().aiming(std::f32::consts::FRAC_PI_2);
+    for newest in 1..=12 {
+        let inputs = vec![input; newest as usize];
+        b.send_scrapyard_input(key.id, scrapyard::InputPacket { newest, inputs });
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let seen = wait_for("Bestätigung", || {
+        Some(newest(&mut b, key, me)).filter(|snapshot| snapshot.acknowledged_input == 12)
+    });
+    assert_eq!((aim(&seen), aim(&newest(&mut a, key, me))), (64, 64));
+
+    b.interrupt();
+    wait_match(&a, "Platz frei", |info| info.players.len() == 1);
+    let me = id(&a);
+    newest(&mut b, key, me);
+    assert_eq!(b.view().playing, Some(key));
 }

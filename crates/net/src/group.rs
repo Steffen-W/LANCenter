@@ -13,8 +13,9 @@ use std::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use lancenter_arena::{InputPacket, Level, Snapshot};
+use lancenter_arena::{self as arena, Level};
 use lancenter_games::Move;
+use lancenter_scrapyard as scrapyard;
 use lancenter_update::Version;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -176,8 +177,9 @@ pub(crate) enum Command {
 pub struct Group {
     view: watch::Receiver<Arc<GroupView>>,
     commands: mpsc::UnboundedSender<Command>,
-    inputs: mpsc::Sender<(MatchId, InputPacket)>,
-    snapshots: mpsc::Receiver<(MatchId, Snapshot)>,
+    inputs: mpsc::Sender<Packet>,
+    snapshots: mpsc::Receiver<(MatchId, arena::Snapshot)>,
+    scrapyard_snapshots: mpsc::Receiver<(MatchId, scrapyard::Snapshot)>,
     leaving: Arc<AtomicBool>,
     _cancel_on_drop: DropGuard,
 }
@@ -215,7 +217,7 @@ impl Group {
         self.command(Command::Rematch);
     }
 
-    /// Setzt einen Bot in die selbst gestartete Arena. Von anderen bleibt das ohne Wirkung.
+    /// Setzt einen Bot in die selbst gestartete Bombenarena. Von anderen bleibt das ohne Wirkung.
     pub fn add_bot(&self, level: Level) {
         self.command(Command::AddBot(level));
     }
@@ -225,15 +227,25 @@ impl Group {
         self.command(Command::RemoveBot);
     }
 
-    /// Schickt Eingaben für die Arena. Bei Überlast entfallen sie; das nächste
+    /// Schickt Eingaben für die Bombenarena. Bei Überlast entfallen sie; das nächste
     /// Paket enthält sie noch einmal.
-    pub fn send_input(&self, id: MatchId, input: InputPacket) {
-        self.inputs.try_send((id, input)).ok();
+    pub fn send_input(&self, id: MatchId, input: arena::InputPacket) {
+        self.inputs.try_send(Packet::ArenaInput { id, input }).ok();
     }
 
-    /// Nächster eingetroffener Zustand der Arena, ohne zu warten.
-    pub fn poll_snapshot(&mut self) -> Option<(MatchId, Snapshot)> {
+    /// Wie [`Self::send_input`], für Schrottwache.
+    pub fn send_scrapyard_input(&self, id: MatchId, input: scrapyard::InputPacket) {
+        self.inputs.try_send(Packet::ScrapyardInput { id, input }).ok();
+    }
+
+    /// Nächster eingetroffener Zustand der Bombenarena, ohne zu warten.
+    pub fn poll_snapshot(&mut self) -> Option<(MatchId, arena::Snapshot)> {
         self.snapshots.try_recv().ok()
+    }
+
+    /// Nächster eingetroffener Zustand von Schrottwache, ohne zu warten.
+    pub fn poll_scrapyard_snapshot(&mut self) -> Option<(MatchId, scrapyard::Snapshot)> {
+        self.scrapyard_snapshots.try_recv().ok()
     }
 
     /// Entfernt ein Mitglied, das nicht mehr kommt, aus der eigenen Liste.
@@ -264,8 +276,10 @@ impl Group {
 pub(crate) struct Driver {
     pub view: watch::Sender<Arc<GroupView>>,
     pub commands: mpsc::UnboundedReceiver<Command>,
-    pub inputs: mpsc::Receiver<(MatchId, InputPacket)>,
-    pub snapshots: mpsc::Sender<(MatchId, Snapshot)>,
+    /// Eigene Eingaben, fertig verpackt für den ausrichtenden Rechner.
+    pub inputs: mpsc::Receiver<Packet>,
+    pub snapshots: mpsc::Sender<(MatchId, arena::Snapshot)>,
+    pub scrapyard_snapshots: mpsc::Sender<(MatchId, scrapyard::Snapshot)>,
     pub leaving: Arc<AtomicBool>,
     pub cancel: CancellationToken,
 }
@@ -284,6 +298,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
     let (commands, commands_rx) = mpsc::unbounded_channel();
     let (inputs, inputs_rx) = mpsc::channel(16);
     let (snapshots_tx, snapshots) = mpsc::channel(64);
+    let (scrapyard_snapshots_tx, scrapyard_snapshots) = mpsc::channel(64);
     let leaving = Arc::new(AtomicBool::new(false));
     let cancel = CancellationToken::new();
     let group = Group {
@@ -291,6 +306,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
         commands,
         inputs,
         snapshots,
+        scrapyard_snapshots,
         leaving: leaving.clone(),
         _cancel_on_drop: cancel.clone().drop_guard(),
     };
@@ -299,6 +315,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
         commands: commands_rx,
         inputs: inputs_rx,
         snapshots: snapshots_tx,
+        scrapyard_snapshots: scrapyard_snapshots_tx,
         leaving,
         cancel,
     };

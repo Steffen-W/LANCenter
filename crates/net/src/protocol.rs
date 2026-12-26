@@ -1,15 +1,16 @@
 //! Nachrichten zwischen Mitgliedern.
 //!
 //! Alles Wichtige läuft über einen zuverlässigen Stream je Verbindung, nur
-//! Eingaben und Zustände der Arena über unzuverlässige Datagramme. Alles, was aus
-//! dem Netz kommt, ist in der Größe begrenzt und wird beim Einlesen geprüft.
+//! Eingaben und Zustände der Echtzeitspiele über unzuverlässige Datagramme. Alles,
+//! was aus dem Netz kommt, ist in der Größe begrenzt und wird beim Einlesen geprüft.
 
 use std::{fmt, io, time::Duration};
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
-use lancenter_arena::{InputPacket, Level, Snapshot};
+use lancenter_arena::{self as arena, Level};
 use lancenter_games::Move;
+use lancenter_scrapyard as scrapyard;
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -165,14 +166,27 @@ pub(crate) enum Request {
     RemoveBot,
 }
 
-/// Unzuverlässige Nachrichten der Arena. Die Spielnummer sortiert Nachzügler aus.
+/// Unzuverlässige Nachrichten der Echtzeitspiele. Die Spielnummer sortiert Nachzügler aus.
 ///
 /// Jede reist in einem einzelnen Datagramm und muss deshalb klein bleiben, siehe
 /// [`MAX_PACKET`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum Packet {
-    Input { id: MatchId, input: InputPacket },
-    Snapshot { id: MatchId, snapshot: Snapshot },
+    ArenaInput { id: MatchId, input: arena::InputPacket },
+    ArenaSnapshot { id: MatchId, snapshot: arena::Snapshot },
+    ScrapyardInput { id: MatchId, input: scrapyard::InputPacket },
+    ScrapyardSnapshot { id: MatchId, snapshot: scrapyard::Snapshot },
+}
+
+impl Packet {
+    pub(crate) fn id(&self) -> MatchId {
+        match self {
+            Self::ArenaInput { id, .. }
+            | Self::ArenaSnapshot { id, .. }
+            | Self::ScrapyardInput { id, .. }
+            | Self::ScrapyardSnapshot { id, .. } => *id,
+        }
+    }
 }
 
 /// So groß darf ein [`Packet`] höchstens werden. QUIC befördert auf jedem Weg Pakete
@@ -308,15 +322,78 @@ mod tests {
                 .map(|tile| Extra { tile, kind: ExtraKind::Speed })
                 .collect(),
         };
-        let snapshot =
-            Snapshot { tick: u32::MAX, acknowledged_input: u32::MAX, state: Arc::new(state) };
+        let snapshot = arena::Snapshot {
+            tick: u32::MAX,
+            acknowledged_input: u32::MAX,
+            state: Arc::new(state),
+        };
         let id: MatchId = postcard::from_bytes(&[0xff, 0xff, 0xff, 0xff, 0x0f]).unwrap();
-        let fullest = postcard::to_stdvec(&Packet::Snapshot { id, snapshot }).unwrap();
+        let fullest = postcard::to_stdvec(&Packet::ArenaSnapshot { id, snapshot }).unwrap();
         assert!(fullest.len() > MAX_PACKET / 3 && fullest.len() <= MAX_PACKET, "{}", fullest.len());
 
         let inputs = vec![Input::towards(-1.0, -1.0).with_bomb(true); MAX_INPUTS_PER_PACKET];
-        let input = InputPacket { newest: u32::MAX, inputs };
-        let fullest = postcard::to_stdvec(&Packet::Input { id, input }).unwrap();
+        let input = arena::InputPacket { newest: u32::MAX, inputs };
+        let fullest = postcard::to_stdvec(&Packet::ArenaInput { id, input }).unwrap();
+        assert!(fullest.len() <= MAX_PACKET / 10, "{}", fullest.len());
+    }
+
+    #[test]
+    fn even_the_fullest_scrapyard_fits_into_a_datagram() {
+        use scrapyard::{
+            Enemy, EnemyKind, Event, EventKind, Layout, MAX_CRATES, MAX_ENEMIES, MAX_EVENTS,
+            MAX_PROPS, MAX_SPARKS, Phase, PlayerState, Position, Prop, PropKind, Spark, State,
+            Tile, Weapon,
+        };
+        // Jeder Wert so, dass er die meisten Bytes braucht.
+        let far = Position { x: f32::MAX, y: f32::MAX };
+        let player = |id| PlayerState {
+            id: PlayerId(id),
+            position: far,
+            aim: u8::MAX,
+            health: u8::MAX,
+            weapon: Weapon::Launcher,
+            ammo: u8::MAX,
+            unlocked: Weapon::Launcher,
+            streak: u16::MAX,
+            streak_ticks: u8::MAX,
+            score: u32::MAX,
+        };
+        let last = Tile::all().last().unwrap();
+        let prop = Prop { tile: last, kind: PropKind::Mine, health: u8::MAX };
+        let shot = EventKind::Shot {
+            by: PlayerId(u8::MAX),
+            aim: u8::MAX,
+            reach: u8::MAX,
+            weapon: Weapon::Launcher,
+        };
+        let state = State {
+            round: u16::MAX,
+            layout: Layout::Furnace,
+            wave: u16::MAX,
+            phase: Phase::Wave { remaining: u16::MAX },
+            players: (0..scrapyard::MAX_PLAYERS as u8).map(player).collect(),
+            enemies: vec![Enemy::new(u8::MAX, EnemyKind::Press, 1.0, far); MAX_ENEMIES],
+            sparks: vec![Spark::new(u8::MAX, far); MAX_SPARKS],
+            props: vec![prop; MAX_PROPS],
+            crates: vec![last; MAX_CRATES],
+            events: vec![Event { number: u8::MAX, kind: shot }; MAX_EVENTS],
+        };
+        let snapshot = scrapyard::Snapshot {
+            tick: u32::MAX,
+            acknowledged_input: u32::MAX,
+            state: Arc::new(state),
+        };
+        let id: MatchId = postcard::from_bytes(&[0xff, 0xff, 0xff, 0xff, 0x0f]).unwrap();
+        let fullest = postcard::to_stdvec(&Packet::ScrapyardSnapshot { id, snapshot }).unwrap();
+        assert!(fullest.len() > MAX_PACKET / 3 && fullest.len() <= MAX_PACKET, "{}", fullest.len());
+
+        let input = scrapyard::Input::towards(-1.0, -1.0)
+            .aiming(-0.1)
+            .firing(true)
+            .holding(Weapon::Launcher);
+        let inputs = vec![input; scrapyard::MAX_INPUTS_PER_PACKET];
+        let input = scrapyard::InputPacket { newest: u32::MAX, inputs };
+        let fullest = postcard::to_stdvec(&Packet::ScrapyardInput { id, input }).unwrap();
         assert!(fullest.len() <= MAX_PACKET / 10, "{}", fullest.len());
     }
 

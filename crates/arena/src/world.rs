@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use lancenter_realtime::Rng;
+
 use crate::{
     Bomb, Extra, ExtraKind, FLAME_TICKS, FUSE_TICKS, GRID_HEIGHT, GRID_WIDTH, Input, JOIN_TICKS,
     MAX_BOMBS, MAX_EXTRAS, MAX_PLAYERS, MAX_RANGE, MAX_SPEED_EXTRAS, Obstacles, PAUSE_TICKS, Phase,
     PlayerId, PlayerState, Position, RESPAWN_TICKS, ROUND_TICKS, START_BOMBS, START_RANGE, State,
-    Tile, TileSet, blast, rng::Rng, step,
+    TICKS_PER_SNAPSHOT, Tile, TileSet, blast, step,
 };
 
 /// Startplätze nach Platznummer: erst die Ecken, gegenüberliegende zuerst, dann die
@@ -77,9 +79,6 @@ impl Player {
 }
 
 /// Verbindlicher Spielzustand beim ausrichtenden Rechner.
-///
-/// Je Simulationsschritt erst alle Eingaben mit [`Self::apply`] ausführen, dann einmal
-/// [`Self::advance`] aufrufen.
 #[derive(Debug)]
 pub struct World {
     rng: Rng,
@@ -95,11 +94,15 @@ pub struct World {
     flames: BTreeMap<Tile, u8>,
 }
 
-impl World {
+impl lancenter_realtime::World for World {
+    type Input = Input;
+    type State = State;
+    const TICKS_PER_SNAPSHOT: u32 = TICKS_PER_SNAPSHOT;
+
     /// Derselbe Startwert ergibt dieselbe Folge von Spielfeldern.
-    pub fn new(seed: u64) -> Self {
+    fn new(seed: u64) -> Self {
         let mut world = Self {
-            rng: Rng(seed),
+            rng: Rng::new(seed),
             round: 0,
             phase: Phase::Free,
             players: BTreeMap::new(),
@@ -119,7 +122,7 @@ impl World {
     /// Der zweite Spieler beginnt die erste Runde. Wer in eine Runde hineinplatzt, sieht
     /// zu und spielt ab der nächsten mit; nur ganz am Anfang ([`JOIN_TICKS`]) ist er
     /// sofort dabei.
-    pub fn spawn(&mut self) -> Option<PlayerId> {
+    fn spawn(&mut self) -> Option<PlayerId> {
         let id = (0..MAX_PLAYERS as u8).map(PlayerId).find(|id| !self.players.contains_key(id))?;
         let mut player = Player::new(id);
         player.state.alive = match self.phase {
@@ -135,7 +138,7 @@ impl World {
     }
 
     /// Entfernt einen Spieler. Seine Bomben bleiben liegen.
-    pub fn remove(&mut self, id: PlayerId) {
+    fn remove(&mut self, id: PlayerId) {
         let Some(player) = self.players.remove(&id) else { return };
         match self.phase {
             // Ein Punkt für eine verlassene Runde wäre geschenkt. Der Letzte spielt frei
@@ -152,13 +155,9 @@ impl World {
         }
     }
 
-    fn alive(&self) -> usize {
-        self.players.values().filter(|player| player.state.alive).count()
-    }
-
     /// Führt eine Eingabe aus: bewegen, Extra aufsammeln, Bombe legen. Tote und
     /// Unbekannte bleiben ohne Wirkung.
-    pub fn apply(&mut self, id: PlayerId, input: Input) {
+    fn apply(&mut self, id: PlayerId, input: Input) {
         let obstacles = self.obstacles();
         let Some(player) = self.players.get_mut(&id).filter(|player| player.state.alive) else {
             return;
@@ -180,14 +179,14 @@ impl World {
 
     /// Lässt die Zeit um einen Simulationsschritt weiterlaufen: Zündschnüre,
     /// Explosionen, Flammen, Tode und der Ablauf der Runden.
-    pub fn advance(&mut self) {
+    fn advance(&mut self) {
         self.burn();
         self.kill();
         self.referee();
     }
 
     /// Zustand für die Mitspieler.
-    pub fn state(&self) -> State {
+    fn state(&self) -> State {
         State {
             round: self.round,
             phase: self.phase,
@@ -197,6 +196,12 @@ impl World {
             bombs: self.bombs.clone(),
             extras: self.extras.iter().map(|(&tile, &kind)| Extra { tile, kind }).collect(),
         }
+    }
+}
+
+impl World {
+    fn alive(&self) -> usize {
+        self.players.values().filter(|player| player.state.alive).count()
     }
 
     fn obstacles(&self) -> Obstacles {
@@ -305,7 +310,7 @@ impl World {
             }
             self.blocks.insert(tile);
             if self.hidden.len() < MAX_EXTRAS && self.rng.chance(EXTRA_PERCENT) {
-                let kind = match self.rng.next() % 5 {
+                let kind = match self.rng.draw() % 5 {
                     0 | 1 => ExtraKind::Bomb,
                     2 | 3 => ExtraKind::Range,
                     _ => ExtraKind::Speed,
@@ -324,6 +329,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use lancenter_realtime::World as _;
+
     use super::*;
     use crate::{PLAYER_SIZE, PLAYER_SPEED, SPEED_PER_EXTRA, TileKind};
 

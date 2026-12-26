@@ -6,20 +6,24 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use lancenter_arena::{
-    Bot, InputPacket, InputQueue, Level, MAX_PLAYERS, PlayerId, Snapshot, TICKS_PER_SNAPSHOT, World,
-};
+use lancenter_arena::{self as arena, Bot, Level};
 use lancenter_games::{Board, BoardKind, Side};
+use lancenter_realtime::{InputPacket, InputQueue, PlayerId, Snapshot, World};
+use lancenter_scrapyard as scrapyard;
 use serde::{Deserialize, Serialize};
 
-use crate::{PlayerName, group::MemberId, protocol::Request};
+use crate::{
+    PlayerName,
+    group::MemberId,
+    protocol::{Packet, Request},
+};
 
 /// So lange bleibt der Platz am Brett nach einem Verbindungsabbruch reserviert.
 pub(crate) const RESERVATION: Duration = Duration::from_secs(45);
 
 /// Namen der Bots, einer je Platz neben dem Starter. Die Vorsilbe verrät sie überall,
 /// wo Namen stehen.
-const BOT_NAMES: [&str; MAX_PLAYERS - 1] =
+const BOT_NAMES: [&str; arena::MAX_PLAYERS - 1] =
     ["Bot Ada", "Bot Ben", "Bot Cleo", "Bot Dirk", "Bot Eva", "Bot Finn", "Bot Gila"];
 
 /// Zufällige Nummer eines Spiels.
@@ -31,16 +35,23 @@ pub enum GameKind {
     Board(BoardKind),
     /// Echtzeitspiel aus `lancenter-arena`.
     Arena,
+    /// Echtzeitspiel aus `lancenter-scrapyard`.
+    Scrapyard,
 }
 
 impl GameKind {
-    pub const ALL: [Self; 3] =
-        [Self::Board(BoardKind::ConnectFour), Self::Board(BoardKind::Chess), Self::Arena];
+    pub const ALL: [Self; 4] = [
+        Self::Board(BoardKind::ConnectFour),
+        Self::Board(BoardKind::Chess),
+        Self::Arena,
+        Self::Scrapyard,
+    ];
 
     pub fn max_players(self) -> usize {
         match self {
             Self::Board(_) => 2,
-            Self::Arena => MAX_PLAYERS,
+            Self::Arena => arena::MAX_PLAYERS,
+            Self::Scrapyard => scrapyard::MAX_PLAYERS,
         }
     }
 }
@@ -85,6 +96,8 @@ pub enum Stage {
     Board(Board),
     /// Der Zustand kommt getrennt davon als Folge von Snapshots.
     Arena,
+    /// Wie [`Self::Arena`].
+    Scrapyard,
 }
 
 /// Öffentlicher Stand eines Spiels. Damit kann jedes Mitglied auch zusehen.
@@ -100,14 +113,15 @@ impl MatchInfo {
         match &self.stage {
             Stage::Board(board) => GameKind::Board(board.kind()),
             Stage::Arena => GameKind::Arena,
+            Stage::Scrapyard => GameKind::Scrapyard,
         }
     }
 
-    /// Zahl der bisherigen Züge; `None` in der Arena.
+    /// Zahl der bisherigen Züge; `None` in Echtzeitspielen.
     pub fn turn(&self) -> Option<u16> {
         match &self.stage {
             Stage::Board(board) => Some(board.turn()),
-            Stage::Arena => None,
+            Stage::Arena | Stage::Scrapyard => None,
         }
     }
 
@@ -168,17 +182,23 @@ pub(crate) enum Outcome {
 /// Spiel, das dieser Rechner ausrichtet.
 pub(crate) struct Hosted {
     pub info: MatchInfo,
-    arena: Option<Arena>,
+    /// `None` am Brett.
+    realtime: Option<Realtime>,
+    /// Bots der Bombenarena. Sie rechnen hier mit und brauchen kein Netz.
+    bots: BTreeMap<PlayerId, Bot>,
 }
 
 impl Hosted {
     pub(crate) fn new(kind: GameKind, starter: MemberId, name: PlayerName) -> Self {
-        let (stage, arena) = match kind {
+        let (stage, realtime) = match kind {
             GameKind::Board(kind) => (Stage::Board(Board::new(kind, Side::One)), None),
-            GameKind::Arena => (Stage::Arena, Some(Arena::new())),
+            GameKind::Arena => (Stage::Arena, Some(Realtime::Arena(Simulation::new()))),
+            GameKind::Scrapyard => {
+                (Stage::Scrapyard, Some(Realtime::Scrapyard(Box::new(Simulation::new()))))
+            }
         };
         let info = MatchInfo { id: MatchId(rand::random()), players: Vec::new(), stage };
-        let mut hosted = Self { info, arena };
+        let mut hosted = Self { info, realtime, bots: BTreeMap::new() };
         hosted.join(starter, name);
         hosted
     }
@@ -231,8 +251,8 @@ impl Hosted {
             // Ein Mensch geht vor.
             self.drop_bot();
         }
-        let id = match &mut self.arena {
-            Some(arena) => arena.join(),
+        let id = match &mut self.realtime {
+            Some(realtime) => realtime.join(),
             None => Some(PlayerId(self.info.players.len() as u8)),
         };
         let Some(id) = id else { return Outcome::Refused };
@@ -248,8 +268,9 @@ impl Hosted {
         // Nur unter Bots: Ein Mensch, der sich so nennt, nimmt keinem den Namen weg.
         let bots = || self.info.players.iter().filter(|seat| seat.bot().is_some());
         let name = BOT_NAMES.iter().find(|&&name| bots().all(|seat| seat.name.as_str() != name));
-        let id = self.arena.as_mut().and_then(|arena| arena.join_bot(level));
-        let (Some(id), Some(&name)) = (id, name) else { return Outcome::Unchanged };
+        let Some(Realtime::Arena(arena)) = &mut self.realtime else { return Outcome::Unchanged };
+        let (Some(&name), Some(id)) = (name, arena.seat()) else { return Outcome::Unchanged };
+        self.bots.insert(id, Bot::new(level, rand::random()));
         self.info.players.push(Seat { id, occupant: Occupant::Bot(level), name: name.into() });
         Outcome::Changed
     }
@@ -268,9 +289,10 @@ impl Hosted {
             return false;
         };
         let seat = self.info.players.remove(index);
-        if let Some(arena) = &mut self.arena {
-            arena.leave(seat.id);
+        if let Some(realtime) = &mut self.realtime {
+            realtime.leave(seat.id);
         }
+        self.bots.remove(&seat.id);
         true
     }
 
@@ -279,56 +301,100 @@ impl Hosted {
         let Some(id) = self.info.seat(member).map(|seat| seat.id) else {
             return Outcome::Unchanged;
         };
-        let Some(arena) = &mut self.arena else { return Outcome::Ended };
-        arena.leave(id);
+        let Some(realtime) = &mut self.realtime else { return Outcome::Ended };
+        realtime.leave(id);
         self.info.players.retain(|seat| seat.member() != Some(member));
         Outcome::Changed
     }
 
     /// Die Verbindung zum Mitspieler ist abgebrochen, vielleicht nur kurz. Am
-    /// Brett bleibt sein Platz reserviert, die Arena läuft ohne ihn weiter.
+    /// Brett bleibt sein Platz reserviert, Echtzeitspiele laufen ohne ihn weiter.
     pub(crate) fn lost(&mut self, member: MemberId) -> Outcome {
-        if self.is_arena() { self.leave(member) } else { Outcome::Unchanged }
+        if self.is_realtime() { self.leave(member) } else { Outcome::Unchanged }
     }
 
-    pub(crate) fn is_arena(&self) -> bool {
-        self.arena.is_some()
+    pub(crate) fn is_realtime(&self) -> bool {
+        self.realtime.is_some()
     }
 
-    pub(crate) fn input(&mut self, from: MemberId, id: MatchId, packet: &InputPacket) {
-        if id != self.info.id {
+    /// Übernimmt Eingaben. Solche für ein anderes Spiel bleiben ohne Wirkung.
+    pub(crate) fn input(&mut self, from: MemberId, packet: &Packet) {
+        if packet.id() != self.info.id {
             return;
         }
-        if let (Some(arena), Some(seat)) = (&mut self.arena, self.info.seat(from)) {
-            arena.input(seat.id, packet);
+        let Some(id) = self.info.seat(from).map(|seat| seat.id) else { return };
+        match (&mut self.realtime, packet) {
+            (Some(Realtime::Arena(arena)), Packet::ArenaInput { input, .. }) => {
+                arena.input(id, input);
+            }
+            (Some(Realtime::Scrapyard(yard)), Packet::ScrapyardInput { input, .. }) => {
+                yard.input(id, input);
+            }
+            _ => {}
         }
     }
 
-    /// Rechnet einen Schritt der Arena und liefert fällige Zustände je Mitspieler.
-    pub(crate) fn tick(&mut self) -> Vec<(MemberId, Snapshot)> {
-        let Some(arena) = &mut self.arena else { return Vec::new() };
-        let snapshots = arena.tick();
-        let members = |id| self.info.players.iter().find(|seat| seat.id == id)?.member();
-        snapshots.into_iter().filter_map(|(id, state)| Some((members(id)?, state))).collect()
+    /// Rechnet einen Schritt des Echtzeitspiels und liefert fällige Zustände je Mitspieler.
+    pub(crate) fn tick(&mut self) -> Vec<(MemberId, Packet)> {
+        let id = self.info.id;
+        let packets = match &mut self.realtime {
+            None => Vec::new(),
+            Some(Realtime::Arena(arena)) => {
+                let bots = &mut self.bots;
+                // Jeder Bot sieht denselben Stand und gibt wie ein Mensch eine Eingabe je Schritt.
+                let steer = |world: &mut arena::World| {
+                    if bots.is_empty() {
+                        return;
+                    }
+                    let state = world.state();
+                    for (&id, bot) in bots {
+                        if let Some(player) = state.player(id) {
+                            world.apply(id, bot.step(&state, id, player.position));
+                        }
+                    }
+                };
+                arena.tick(steer, |snapshot| Packet::ArenaSnapshot { id, snapshot })
+            }
+            Some(Realtime::Scrapyard(yard)) => {
+                yard.tick(|_| {}, |snapshot| Packet::ScrapyardSnapshot { id, snapshot })
+            }
+        };
+        let member = |id| self.info.players.iter().find(|seat| seat.id == id)?.member();
+        packets.into_iter().filter_map(|(id, packet)| Some((member(id)?, packet))).collect()
     }
 }
 
-/// Verbindliche Simulation der Arena.
-struct Arena {
-    world: World,
-    queues: BTreeMap<PlayerId, InputQueue>,
-    bots: BTreeMap<PlayerId, Bot>,
+/// Verbindliche Simulation eines Echtzeitspiels.
+enum Realtime {
+    Arena(Simulation<arena::World>),
+    Scrapyard(Box<Simulation<scrapyard::World>>),
+}
+
+impl Realtime {
+    fn join(&mut self) -> Option<PlayerId> {
+        match self {
+            Self::Arena(arena) => arena.join(),
+            Self::Scrapyard(yard) => yard.join(),
+        }
+    }
+
+    fn leave(&mut self, id: PlayerId) {
+        match self {
+            Self::Arena(arena) => arena.leave(id),
+            Self::Scrapyard(yard) => yard.leave(id),
+        }
+    }
+}
+
+struct Simulation<W: World> {
+    world: W,
+    queues: BTreeMap<PlayerId, InputQueue<W::Input>>,
     tick: u32,
 }
 
-impl Arena {
+impl<W: World> Simulation<W> {
     fn new() -> Self {
-        Self {
-            world: World::new(rand::random()),
-            queues: BTreeMap::new(),
-            bots: BTreeMap::new(),
-            tick: 0,
-        }
+        Self { world: W::new(rand::random()), queues: BTreeMap::new(), tick: 0 }
     }
 
     fn join(&mut self) -> Option<PlayerId> {
@@ -337,42 +403,37 @@ impl Arena {
         Some(id)
     }
 
-    fn join_bot(&mut self, level: Level) -> Option<PlayerId> {
-        let id = self.world.spawn()?;
-        self.bots.insert(id, Bot::new(level, rand::random()));
-        Some(id)
+    /// Platz ohne Eingaben aus dem Netz, für einen Bot.
+    fn seat(&mut self) -> Option<PlayerId> {
+        self.world.spawn()
     }
 
     fn leave(&mut self, id: PlayerId) {
         self.world.remove(id);
         self.queues.remove(&id);
-        self.bots.remove(&id);
     }
 
-    fn input(&mut self, id: PlayerId, packet: &InputPacket) {
+    fn input(&mut self, id: PlayerId, packet: &InputPacket<W::Input>) {
         if let Some(queue) = self.queues.get_mut(&id) {
             queue.push(packet);
         }
     }
 
-    fn tick(&mut self) -> Vec<(PlayerId, Snapshot)> {
+    /// `steer` lässt nach den Eingaben der Menschen mitrechnen, wer hier ohne Netz spielt.
+    fn tick(
+        &mut self,
+        steer: impl FnOnce(&mut W),
+        pack: impl Fn(Snapshot<W::State>) -> Packet,
+    ) -> Vec<(PlayerId, Packet)> {
         self.tick = self.tick.wrapping_add(1);
         for (&id, queue) in &mut self.queues {
             for input in queue.take_for_tick() {
                 self.world.apply(id, input);
             }
         }
-        if !self.bots.is_empty() {
-            // Jeder Bot sieht denselben Stand und gibt wie ein Mensch eine Eingabe je Schritt.
-            let state = self.world.state();
-            for (&id, bot) in &mut self.bots {
-                if let Some(player) = state.player(id) {
-                    self.world.apply(id, bot.step(&state, id, player.position));
-                }
-            }
-        }
+        steer(&mut self.world);
         self.world.advance();
-        if !self.tick.is_multiple_of(TICKS_PER_SNAPSHOT) {
+        if !self.tick.is_multiple_of(W::TICKS_PER_SNAPSHOT) {
             return Vec::new();
         }
         // Alle bekommen denselben Zustand, nur die Bestätigung unterscheidet sich.
@@ -381,7 +442,9 @@ impl Arena {
             .iter()
             .map(|(&id, queue)| {
                 let acknowledged_input = queue.last_applied();
-                (id, Snapshot { tick: self.tick, acknowledged_input, state: state.clone() })
+                let snapshot =
+                    Snapshot { tick: self.tick, acknowledged_input, state: state.clone() };
+                (id, pack(snapshot))
             })
             .collect()
     }
@@ -412,8 +475,27 @@ mod tests {
     fn board(hosted: &Hosted) -> &Board {
         match &hosted.info.stage {
             Stage::Board(board) => board,
-            Stage::Arena => panic!("kein Brettspiel"),
+            Stage::Arena | Stage::Scrapyard => panic!("kein Brettspiel"),
         }
+    }
+
+    /// Ein Schritt der Bombenarena.
+    fn arena_tick(hosted: &mut Hosted) -> Vec<(MemberId, arena::Snapshot)> {
+        let unpack = |(member, packet)| match packet {
+            Packet::ArenaSnapshot { snapshot, .. } => (member, snapshot),
+            other => panic!("{other:?}"),
+        };
+        hosted.tick().into_iter().map(unpack).collect()
+    }
+
+    /// Rechnet bis zum nächsten verschickten Zustand von Schrottwache.
+    fn scrapyard_states(hosted: &mut Hosted) -> Vec<(MemberId, scrapyard::Snapshot)> {
+        let unpack = |(member, packet)| match packet {
+            Packet::ScrapyardSnapshot { snapshot, .. } => (member, snapshot),
+            other => panic!("{other:?}"),
+        };
+        let packets = std::iter::repeat_with(|| hosted.tick()).find(|sent| !sent.is_empty());
+        packets.unwrap().into_iter().map(unpack).collect()
     }
 
     #[test]
@@ -507,16 +589,16 @@ mod tests {
         let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
         assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Changed);
         let position = |hosted: &mut Hosted| {
-            let states = std::iter::repeat_with(|| hosted.tick()).find(|s| !s.is_empty()).unwrap();
-            states[0].1.state.player(PlayerId(1)).map(|player| player.position)
+            arena_tick(hosted)[0].1.state.player(PlayerId(1)).map(|player| player.position)
         };
         let before = position(&mut hosted).unwrap();
         // Platz 1 startet in der Ecke unten rechts.
-        let packet = InputPacket { newest: 1, inputs: vec![Input::new(false, false, true, false)] };
-        hosted.input(b, MatchId(hosted.info.id.0.wrapping_add(1)), &packet);
+        let input = InputPacket { newest: 1, inputs: vec![Input::new(false, false, true, false)] };
+        let id = MatchId(hosted.info.id.0.wrapping_add(1));
+        hosted.input(b, &Packet::ArenaInput { id, input: input.clone() });
         assert_eq!(position(&mut hosted), Some(before));
         let id = hosted.info.id;
-        hosted.input(b, id, &packet);
+        hosted.input(b, &Packet::ArenaInput { id, input });
         assert_ne!(position(&mut hosted), Some(before));
 
         assert_eq!(hosted.lost(b), Outcome::Changed);
@@ -528,14 +610,15 @@ mod tests {
     fn arena_runs_rounds_and_tells_everyone_the_same() {
         let (a, b) = (member(), member());
         let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
-        let alone = hosted.tick();
+        let alone = arena_tick(&mut hosted);
         assert_eq!(alone.len(), 1);
         assert_eq!(alone[0].1.state.phase, Phase::Free);
         ask(&mut hosted, b, Request::Join);
         let bomb = Input::default().with_bomb(true);
         let id = hosted.info.id;
-        hosted.input(b, id, &InputPacket { newest: 1, inputs: vec![bomb] });
-        let states = hosted.tick();
+        let input = InputPacket { newest: 1, inputs: vec![bomb] };
+        hosted.input(b, &Packet::ArenaInput { id, input });
+        let states = arena_tick(&mut hosted);
         assert_eq!(states.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a, b]);
         assert!(Arc::ptr_eq(&states[0].1.state, &states[1].1.state));
         assert_eq!((states[0].1.acknowledged_input, states[1].1.acknowledged_input), (0, 1));
@@ -543,7 +626,7 @@ mod tests {
         assert!(matches!(state.phase, Phase::Playing { .. }));
         assert_eq!(state.bombs.iter().map(|bomb| bomb.owner).collect::<Vec<_>>(), [PlayerId(1)]);
         // Wer auf seiner Bombe stehen bleibt, verliert die Runde.
-        let over = std::iter::repeat_with(|| hosted.tick())
+        let over = std::iter::repeat_with(|| arena_tick(&mut hosted))
             .take(usize::from(FUSE_TICKS) + 1)
             .find_map(|states| match states[0].1.state.phase {
                 Phase::Over { winner, .. } => Some(winner),
@@ -593,24 +676,27 @@ mod tests {
     fn a_bot_makes_room_for_a_human() {
         let a = member();
         let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
-        for _ in 1..MAX_PLAYERS {
+        for _ in 1..arena::MAX_PLAYERS {
             assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Changed);
         }
         assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Unchanged);
         assert!(hosted.info.is_crowded() && !hosted.info.is_full());
 
-        for left in (0..MAX_PLAYERS - 1).rev() {
+        for left in (0..arena::MAX_PLAYERS - 1).rev() {
             let human = member();
             assert_eq!(ask(&mut hosted, human, Request::Join), Outcome::Changed);
             assert!(hosted.info.seat(human).is_some());
-            assert_eq!((bots(&hosted).len(), hosted.info.players.len()), (left, MAX_PLAYERS));
+            assert_eq!(
+                (bots(&hosted).len(), hosted.info.players.len()),
+                (left, arena::MAX_PLAYERS)
+            );
             assert!(hosted.info.is_plausible(a));
         }
         // Jeder Platz hat eine eigene Figur.
         let mut ids: Vec<_> = hosted.info.players.iter().map(|seat| seat.id).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), MAX_PLAYERS);
+        assert_eq!(ids.len(), arena::MAX_PLAYERS);
         assert!(hosted.info.is_full());
         assert_eq!(ask(&mut hosted, member(), Request::Join), Outcome::Refused);
     }
@@ -623,7 +709,8 @@ mod tests {
         ask(&mut hosted, a, Request::AddBot(Level::Easy));
         ask(&mut hosted, b, Request::Join);
         let state = |hosted: &mut Hosted| {
-            let states = std::iter::repeat_with(|| hosted.tick()).find(|s| !s.is_empty()).unwrap();
+            let states =
+                std::iter::repeat_with(|| arena_tick(hosted)).find(|s| !s.is_empty()).unwrap();
             // Zustände gehen nur an Menschen.
             let to: Vec<_> = states.iter().map(|(member, _)| *member).collect();
             (to, states[0].1.state.clone())
@@ -649,6 +736,54 @@ mod tests {
         let moved =
             |id| later.player(id).map(|p| p.position) != first.player(id).map(|p| p.position);
         assert!(!moved(PlayerId(0)) && moved(PlayerId(1)) && moved(PlayerId(2)));
+    }
+
+    #[test]
+    fn scrapyard_tells_everyone_the_same_and_goes_on_without_a_player() {
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Scrapyard, a, "A".into());
+        assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Changed);
+        assert!(hosted.is_realtime());
+        let sent = (0..60).filter(|_| !hosted.tick().is_empty()).count();
+        assert_eq!(sent as u32, 60 / scrapyard::TICKS_PER_SNAPSHOT);
+
+        let id = hosted.info.id;
+        let inputs = vec![scrapyard::Input::towards(1.0, 0.0).aiming(1.0)];
+        let input = InputPacket { newest: 1, inputs };
+        // Eingaben eines anderen Spiels und der falschen Art zählen nicht.
+        let old = MatchId(id.0.wrapping_add(1));
+        hosted.input(b, &Packet::ScrapyardInput { id: old, input: input.clone() });
+        let arena = InputPacket { newest: 1, inputs: vec![Input::default()] };
+        hosted.input(b, &Packet::ArenaInput { id, input: arena });
+        assert_eq!(scrapyard_states(&mut hosted)[1].1.acknowledged_input, 0);
+        hosted.input(b, &Packet::ScrapyardInput { id, input });
+        let states = scrapyard_states(&mut hosted);
+        assert_eq!(states.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a, b]);
+        assert!(Arc::ptr_eq(&states[0].1.state, &states[1].1.state));
+        assert_eq!((states[0].1.acknowledged_input, states[1].1.acknowledged_input), (0, 1));
+        assert_eq!(states[0].1.state.players.len(), 2);
+
+        assert_eq!(hosted.lost(b), Outcome::Changed);
+        let states = scrapyard_states(&mut hosted);
+        assert_eq!((states.len(), states[0].1.state.players.len()), (1, 1));
+        assert_eq!(hosted.info.players.len(), 1);
+    }
+
+    #[test]
+    fn realtime_games_refuse_players_until_a_seat_is_free() {
+        for kind in [GameKind::Arena, GameKind::Scrapyard] {
+            let guest = member();
+            let mut hosted = Hosted::new(kind, member(), "A".into());
+            assert_eq!(ask(&mut hosted, guest, Request::Join), Outcome::Changed);
+            for _ in 2..kind.max_players() {
+                assert_eq!(ask(&mut hosted, member(), Request::Join), Outcome::Changed);
+            }
+            let late = member();
+            assert_eq!(ask(&mut hosted, late, Request::Join), Outcome::Refused);
+            assert_eq!(ask(&mut hosted, guest, Request::Leave), Outcome::Changed);
+            assert_eq!(ask(&mut hosted, late, Request::Join), Outcome::Changed);
+            assert_eq!(hosted.info.seat(late).map(|seat| seat.id), Some(PlayerId(1)));
+        }
     }
 
     #[test]
@@ -684,7 +819,7 @@ mod tests {
         assert!(!arena.is_plausible(a));
         // Mehr Plätze als Figuren gibt es auch mit Bots nicht.
         let mut crowd = Hosted::new(GameKind::Arena, a, "A".into()).info;
-        crowd.players.extend((1..=MAX_PLAYERS as u8).map(bot));
+        crowd.players.extend((1..=arena::MAX_PLAYERS as u8).map(bot));
         assert!(!crowd.is_plausible(a));
     }
 }

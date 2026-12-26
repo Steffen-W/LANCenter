@@ -11,11 +11,12 @@
 
 use std::{cmp::Reverse, collections::VecDeque};
 
+use lancenter_realtime::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Bomb, FLAME_TICKS, FUSE_TICKS, Input, PLAYER_SIZE, PlayerId, PlayerState, Position, State,
-    TICK_SECONDS, Tile, TileKind, TileSet, blast, rng::Rng,
+    TICK_SECONDS, Tile, TileKind, TileSet, blast,
 };
 
 /// Spielstärke eines Bots.
@@ -115,10 +116,10 @@ pub struct Bot {
 impl Bot {
     /// Derselbe Startwert ergibt bei gleichem Verlauf dieselben Eingaben.
     pub fn new(level: Level, seed: u64) -> Self {
-        let mut rng = Rng(seed);
+        let mut rng = Rng::new(seed);
         Self {
             tuning: level.tuning(),
-            taste: rng.next(),
+            taste: rng.draw(),
             rng,
             target: None,
             wait: Some(0),
@@ -253,7 +254,7 @@ impl Bot {
         let stroll = || {
             // Nichts zu tun: ein wenig herumlaufen statt wie angewurzelt zu stehen.
             let near = || neighbours(here).filter(|&tile| paths.reaches(tile));
-            near().nth(self.rng.next() as usize % near().count().max(1))
+            near().nth(self.rng.draw() as usize % near().count().max(1))
         };
         (goal.or_else(stroll).unwrap_or(here), false)
     }
@@ -500,11 +501,11 @@ impl Paths {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use super::*;
     use crate::{Phase, World};
     use Level::{Easy, Hard, Medium};
+    use lancenter_realtime::World as _;
+    use std::time::Instant;
 
     /// Was in einem Spiel unter Bots geschehen ist, je Platz in der Reihenfolge der Stufen.
     #[derive(Debug, Default, PartialEq)]

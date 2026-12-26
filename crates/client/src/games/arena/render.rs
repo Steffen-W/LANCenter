@@ -9,15 +9,19 @@ use lancenter_arena::{
 use macroquad::prelude::*;
 
 use super::{
-    effects::{DEATH_SECONDS, EMBER_SECONDS, Effects, FLASH_SECONDS, extra_color, seat},
+    effects::{DEATH_SECONDS, EMBER_SECONDS, Effects, extra_color, seat},
     layout::{self, BORDER, HALF},
 };
-use crate::scene::{
-    Body, Layer, Paint, Ring, Shape, Stage, approach, ease_in_out, ease_out, overshoot,
-    palette::{
-        self, BOARD, COAL, EMBER, FLAME, FLAME_CORE, FLOOR, FLOOR_DARK, STONE, TABLE, TEXT, WOOD,
+use crate::{
+    games::realtime::LEAP,
+    scene::{
+        Body, Layer, Paint, Ring, Shape, Stage, approach, ease_in_out, ease_out, grain, overshoot,
+        palette::{
+            self, BOARD, COAL, EMBER, FLAME, FLAME_CORE, FLOOR, FLOOR_DARK, STONE, TABLE, TEXT,
+            WOOD,
+        },
+        pose, pulse, squash,
     },
-    pose, pulse, squash,
 };
 
 // Maße in Einheiten der Welt, also in Kacheln.
@@ -46,8 +50,6 @@ const FIGURE_SCALE: f32 = 1.15;
 /// Der durchscheinende Mantel einer Flamme; ihr heller Kern steckt darin.
 const FLAME_VEIL: Paint =
     Paint { color: palette::with_alpha(FLAME, 0.8), glow: 0.9, layer: Layer::Ghost };
-/// Weiter kommt keine Figur in einem Bild zu Fuß; das ist ein Sprung an den Start.
-const LEAP: f32 = 1.5;
 
 /// Was in einem Bild zu sehen ist.
 pub(super) struct Shot<'a> {
@@ -164,12 +166,12 @@ impl Scenery {
                 TileKind::Block => {
                     stage.shadow(shadow, Vec2::splat(0.62), 0.3);
                     // Jede Kiste ein wenig anders, sonst sieht das Feld gestempelt aus.
-                    let scale = 0.97 + 0.05 * grain(tile, 1);
-                    let turn = Quat::from_rotation_y((grain(tile, 2) - 0.5) * 0.07);
+                    let scale = 0.97 + 0.05 * grain(layout::slot(tile), 1);
+                    let turn = Quat::from_rotation_y((grain(layout::slot(tile), 2) - 0.5) * 0.07);
                     let middle = place + Vec3::Y * (CRATE_HEIGHT / 2.0 * scale);
                     let pose =
                         Mat4::from_scale_rotation_translation(Vec3::splat(scale), turn, middle);
-                    let tone = 0.9 + 0.2 * grain(tile, 3);
+                    let tone = 0.9 + 0.2 * grain(layout::slot(tile), 3);
                     stage.shape(&self.crate_panels, pose, palette::shade(WOOD, tone));
                     stage.shape(&self.crate_beams, pose, palette::shade(WOOD, tone * 0.72));
                 }
@@ -201,8 +203,8 @@ impl Scenery {
             let glow = Paint::decal(FLAME, 0.7 * strength);
             stage.floor(place + Vec3::Y * DECAL_LIFT, Vec2::splat(0.5), glow);
             for number in 0..tongues {
-                let seed = grain(tile, number) * TAU;
-                let flicker = (time * (15.0 + 4.0 * grain(tile, 7)) + seed).sin();
+                let seed = grain(layout::slot(tile), number) * TAU;
+                let flicker = (time * (15.0 + 4.0 * grain(layout::slot(tile), 7)) + seed).sin();
                 let offset =
                     if number == 0 { vec3(-0.1, 0.0, -0.08) } else { vec3(0.2, 0.0, 0.16) };
                 let size = if number == 0 { 1.0 } else { 0.62 };
@@ -225,7 +227,7 @@ impl Scenery {
         for extra in &shot.state.extras {
             let place = layout::tile(extra.tile);
             let color = extra_color(extra.kind);
-            let seed = grain(extra.tile, 4) * TAU;
+            let seed = grain(layout::slot(extra.tile), 4) * TAU;
             let pop = overshoot(shot.effects.revealed_for(extra.tile) / 0.3);
             stage.shadow(place, Vec2::splat(0.46), 0.4);
             // Ein flacher Sockel in der Farbe des Extras, darüber schwebt sein Zeichen.
@@ -322,19 +324,7 @@ impl Scenery {
 
     /// Trümmer, Lichtblitze und getroffene Figuren.
     fn draw_effects(&self, stage: &mut Stage, shot: &Shot) {
-        for chunk in shot.effects.chunks() {
-            let pose = Mat4::from_scale_rotation_translation(
-                Vec3::splat(chunk.size * chunk.scale()),
-                Quat::from_axis_angle(chunk.axis, chunk.turn()),
-                chunk.position,
-            );
-            stage.body(Body::Cube, pose, chunk.tone);
-        }
-        for flash in shot.effects.flashes() {
-            let progress = flash.age / FLASH_SECONDS;
-            let radius = flash.radius * (0.3 + 0.7 * ease_out(progress));
-            stage.halo(flash.position, radius, flash.color, 0.8 * (1.0 - progress).powi(2));
-        }
+        shot.effects.debris.draw(stage);
         // Wer getroffen wird, fliegt verkohlt im hohen Bogen davon und schrumpft weg.
         for death in shot.effects.deaths() {
             let Some(figure) = self.figure(death.id) else { continue };
@@ -451,17 +441,6 @@ fn draw_puppet(stage: &mut Stage, stand: Mat4, gait: &Gait, color: Color, charre
         let hand = pose(vec3(side * 0.315, 0.35, 0.03 - side * 0.15 * swing), Vec3::splat(0.17));
         stage.body(Body::Sphere, torso * hand, tint(palette::shade(color, 0.86)));
     }
-}
-
-/// Zahl von 0 bis 1, die für eine Kachel immer dieselbe ist; `salt` wählt eine von
-/// mehreren unabhängigen aus.
-fn grain(tile: Tile, salt: u32) -> f32 {
-    let mut hash = (layout::slot(tile) as u32 + 1).wrapping_mul(0x9E37_79B9)
-        ^ salt.wrapping_add(1).wrapping_mul(0x85EB_CA6B);
-    hash ^= hash >> 15;
-    hash = hash.wrapping_mul(0x2C1B_3C6D);
-    hash ^= hash >> 12;
-    (hash >> 8) as f32 / (1 << 24) as f32
 }
 
 /// Die Leisten an den Kanten einer Kiste um den Ursprung. Die hintere untere fehlt:
