@@ -635,24 +635,26 @@ fn the_shared_board_leaves_the_turn_to_chess() {
     use crate::{Board, BoardKind};
 
     let mut board = Board::new(BoardKind::Chess, TWO);
-    assert_eq!((board.kind(), board.first(), board.turn()), (BoardKind::Chess, TWO, 0));
-    assert_eq!(board.status(), Status::Turn(TWO));
+    assert_eq!((board.kind(), board.turn()), (BoardKind::Chess, 0));
+    assert_eq!(board.status(), Some(Status::Turn(TWO)));
     let chess = |action| crate::Move::Chess(action);
-    assert_eq!(board.play(ONE, chess(step("e7e5"))), Err(IllegalMove::NotYourTurn));
-    assert_eq!(board.play(TWO, chess(step("e2e5"))), Err(IllegalMove::NotAllowed));
+    // Mitspieler 0 ist die erste Partei, und der Würfel spielt keine Rolle.
+    let (one, two, die) = (0, 1, 1);
+    assert_eq!(board.play(one, chess(step("e7e5")), die), Err(IllegalMove::NotYourTurn));
+    assert_eq!(board.play(two, chess(step("e2e5")), die), Err(IllegalMove::NotAllowed));
     // Ein Zug aus einem anderen Spiel.
     assert_eq!(
-        board.play(TWO, crate::Move::ConnectFour { column: 0 }),
+        board.play(two, crate::Move::ConnectFour { column: 0 }, die),
         Err(IllegalMove::NotAllowed)
     );
     assert_eq!(board.turn(), 0);
-    board.play(TWO, chess(step("e2e4"))).unwrap();
-    assert_eq!(board.status(), Status::Turn(ONE));
+    board.play(two, chess(step("e2e4")), die).unwrap();
+    assert_eq!(board.status(), Some(Status::Turn(ONE)));
     // Aufgeben darf auch, wer nicht am Zug ist.
-    board.play(TWO, chess(Action::Resign)).unwrap();
-    assert_eq!((board.status(), board.turn()), (Status::Won(ONE), 2));
+    board.play(two, chess(Action::Resign), die).unwrap();
+    assert_eq!((board.status(), board.turn()), (Some(Status::Won(ONE)), 2));
     assert!(board.is_over());
-    assert_eq!(board.play(ONE, chess(Action::Resign)), Err(IllegalMove::GameOver));
+    assert_eq!(board.play(one, chess(Action::Resign), die), Err(IllegalMove::GameOver));
     let bytes = postcard::to_stdvec(&board).unwrap();
     assert_eq!(postcard::from_bytes::<Board>(&bytes).unwrap(), board);
 }

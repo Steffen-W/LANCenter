@@ -1,7 +1,7 @@
 //! Gruppenansicht: Mitglieder, Spielauswahl und das laufende Spiel.
 
 use arboard::Clipboard;
-use lancenter_games::{Board, BoardKind, Status};
+use lancenter_games::{Board, BoardKind};
 use lancenter_net::{
     EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MatchInfo, MatchKey, Member,
     Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
@@ -11,7 +11,8 @@ use macroquad::prelude::*;
 
 use crate::{
     games::{
-        arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen, scrapyard::Scrapyard,
+        arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen, ludo::LudoScreen,
+        scrapyard::Scrapyard,
     },
     scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
     ui::{Align, Ui, presence_text, shortcut},
@@ -46,6 +47,7 @@ pub(crate) struct GroupScreen {
     scrapyard: Option<Scrapyard>,
     connect_four: ConnectFourScreen,
     chess: ChessScreen,
+    ludo: LudoScreen,
     watching: Option<MatchKey>,
     transfer: Option<Transfer>,
     /// Wann das letzte Update begonnen hat.
@@ -71,6 +73,7 @@ impl GroupScreen {
             scrapyard: None,
             connect_four: ConnectFourScreen::default(),
             chess: ChessScreen::default(),
+            ludo: LudoScreen::default(),
             watching: None,
             transfer: None,
             fetched_at: 0.0,
@@ -168,10 +171,13 @@ impl GroupScreen {
                 }
                 Stage::Board(board) => match board {
                     Board::ConnectFour(game) => {
-                        let state = (game, board.status());
+                        let state = (game, game.status());
                         self.connect_four.frame(ui, &self.group, view, info, state);
                     }
                     Board::Chess(game) => self.chess.frame(ui, &self.group, view, info, game),
+                    Board::Ludo(game) => {
+                        self.ludo.frame(ui, &self.group, view, info, game.as_ref());
+                    }
                 },
             }
         } else {
@@ -183,7 +189,7 @@ impl GroupScreen {
         let running = view.playing.is_some()
             && view.match_info(key).is_some_and(|info| match &info.stage {
                 Stage::Arena | Stage::Scrapyard => true,
-                Stage::Board(board) => info.is_full() && matches!(board.status(), Status::Turn(_)),
+                Stage::Board(board) => info.is_full() && !board.is_over(),
             });
         let mut back = false;
         if is_key_pressed(KeyCode::Escape) {
@@ -423,6 +429,10 @@ fn describe(kind: GameKind) -> (&'static str, &'static str) {
         GameKind::Board(BoardKind::Chess) => {
             ("Schach", "2 Spieler, alle anderen können zusehen. Maus oder Pfeiltasten und Eingabe")
         }
+        GameKind::Board(BoardKind::Ludo) => (
+            "Würfelrennen",
+            "2 bis 4 Spieler: würfeln und vier Figuren ins Ziel bringen. Maus oder Tastatur",
+        ),
         GameKind::Arena => (
             "Bombenarena",
             "Bis zu 8 Spieler. WASD, Pfeiltasten oder Maus: laufen, Leertaste: Bombe",
@@ -439,10 +449,10 @@ fn player_names(info: &MatchInfo) -> String {
     const VISIBLE: usize = 2;
     let names: Vec<_> = info.players.iter().take(VISIBLE).map(|seat| seat.name.as_str()).collect();
     match info.stage {
-        Stage::Board(_) => names.join(" gegen "),
-        Stage::Arena | Stage::Scrapyard if info.players.len() > VISIBLE => {
+        _ if info.players.len() > VISIBLE => {
             format!("{} und {} weitere", names.join(", "), info.players.len() - VISIBLE)
         }
+        Stage::Board(_) => names.join(" gegen "),
         Stage::Arena | Stage::Scrapyard => names.join(", "),
     }
 }

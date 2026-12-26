@@ -233,6 +233,17 @@ impl Ludo {
         self.record.table.participants()
     }
 
+    /// Platz des Mitspielers mit dieser Nummer ab 0: Die Mitspieler sitzen in der
+    /// Reihenfolge von [`Self::seats`], so wie [`Seat::table`] sie verteilt.
+    pub fn seat(&self, player: usize) -> Option<Seat> {
+        self.seats().nth(player)
+    }
+
+    /// Nummer des Mitspielers auf einem Platz; Umkehrung von [`Self::seat`].
+    pub fn player(&self, seat: Seat) -> Option<usize> {
+        self.seats().position(|taken| taken == seat)
+    }
+
     pub fn state(&self, seat: Seat) -> SeatState {
         match self.record.table.player(seat) {
             Player::Absent => SeatState::Absent,

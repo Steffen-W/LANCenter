@@ -7,6 +7,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 |---|---|
 | Vier gewinnt | 2, alle anderen können zusehen |
 | Schach | 2, alle anderen können zusehen |
+| Würfelrennen (würfeln, schlagen und als Erster vier Figuren ins Ziel bringen) | 2 bis 4, alle anderen können zusehen |
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 | Schrottwache (gemeinsam einen Recyclinghof gegen Wellen von Maschinen halten) | 1 bis 8 |
 
@@ -16,6 +17,10 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 2. Die anderen kopieren die Nachricht und klicken auf **„Mit kopiertem Code beitreten“**.
    Text rund um den Code stört nicht. Im LAN erscheinen Gruppen von selbst in der Liste.
 3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**.
+
+Das Würfelrennen wartet auf seine Mitspieler: Wer es gestartet hat, beginnt die Partie
+mit **„Los geht's“**, sobald mindestens zwei da sind. Wer später kommt, sieht zu. Geht
+jemand mitten in der Partie, spielen die anderen sie zu Ende.
 
 Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
 
@@ -47,6 +52,8 @@ dabeihaben will, erstellt eine neue Gruppe.
 | Strg+C in der Gruppe | Einladung kopieren |
 | ← → und Eingabe, oder 1 bis 7 | Vier gewinnt: Stein einwerfen |
 | Pfeiltasten und Eingabe | Schach: Figur wählen, dann ihr Zielfeld; mit der Maus klicken oder ziehen |
+| Leertaste oder Eingabe | Würfelrennen: würfeln; oder den Würfel anklicken |
+| ← → und Eingabe | Würfelrennen: Figur wählen und ziehen; oder die Figur anklicken |
 | WASD oder Pfeiltasten | Bombenarena: laufen; oder linke Maustaste halten, dann sucht sich die Figur den Weg zum Zeiger |
 | Leertaste oder rechte Maustaste | Bombenarena: Bombe legen |
 | WASD | Schrottwache: fahren |
@@ -170,13 +177,14 @@ cargo test --workspace
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 
 ```sh
-cargo run -p lancenter-headless -- create --four      # oder --arena, --scrapyard
+cargo run -p lancenter-headless -- create --four      # oder --chess, --ludo, --arena, --scrapyard
 cargo run -p lancenter-headless -- join CODE
 ```
 
 Die Testspieler spielen selbst und melden jede Sekunde, wie es steht und was ankommt.
 Mit `--chess` ziehen sie zufällig; `--moves=e7e5,g8f6` gibt die ersten eigenen Züge vor,
-um eine bestimmte Stellung zu erreichen.
+um eine bestimmte Stellung zu erreichen. Mit `--ludo` beginnt der Testspieler das
+Würfelrennen, sobald jemand mitspielt und einige Sekunden lang niemand mehr dazukam.
 
 `RUST_LOG=info` oder `RUST_LOG=iroh=debug` zeigt, was im Netzwerk passiert.
 
@@ -194,6 +202,13 @@ um eine bestimmte Stellung zu erreichen.
 Fehlt ein Eintrag, meldet das der Compiler; nur `GameKind::ALL` prüft er nicht. Das
 Netzwerk braucht keine Änderung: Der Rechner dessen, der das Spiel startet, prüft jeden
 Zug und schickt allen den neuen Stand.
+
+Ein Spiel für mehr als zwei folgt dem Würfelrennen (`ludo.rs`): `Board` kennt die
+Mitspieler nur nach ihrer Nummer, in der Reihenfolge, in der sie Platz genommen haben.
+Muss das Spiel sie kennen, bevor es beginnt, bleibt es offen, bis der Starter mit
+`Board::begin` die Partie eröffnet; `Board::leave` entscheidet, ob sie ohne jemanden
+weitergeht. Braucht es Zufall, bekommt es ihn mit jedem Zug vom ausrichtenden Rechner
+(`die` in `Board::play`) und nie aus dem übertragenen Stand.
 
 ### Wie Echtzeitspiele laufen
 

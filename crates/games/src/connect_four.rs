@@ -60,7 +60,7 @@ impl ConnectFour {
         self.record.columns.len() as u16
     }
 
-    pub(crate) fn status(&self) -> Status {
+    pub fn status(&self) -> Status {
         // Gewonnen hat immer, wer zuletzt gezogen hat.
         if self.winning.is_some() {
             Status::Won(self.side_to_move().other())
@@ -196,19 +196,21 @@ mod tests {
     fn illegal_moves_change_nothing() {
         let mut board = Board::new(BoardKind::ConnectFour, Side::Two);
         let drop = |column| Move::ConnectFour { column };
-        assert_eq!(board.play(Side::One, drop(0)), Err(IllegalMove::NotYourTurn));
+        // Mitspieler 0 ist die erste Partei, und der Würfel spielt keine Rolle.
+        let (one, two, die) = (0, 1, 1);
+        assert_eq!(board.play(one, drop(0), die), Err(IllegalMove::NotYourTurn));
         for turn in 0..6 {
-            let side = if turn % 2 == 0 { Side::Two } else { Side::One };
-            board.play(side, drop(0)).unwrap();
+            let player = if turn % 2 == 0 { two } else { one };
+            board.play(player, drop(0), die).unwrap();
         }
         let before = board.clone();
-        assert_eq!(board.play(Side::Two, drop(0)), Err(IllegalMove::NotAllowed));
-        assert_eq!(board.play(Side::Two, drop(COLUMNS)), Err(IllegalMove::NotAllowed));
-        assert_eq!(board.play(Side::Two, drop(u8::MAX)), Err(IllegalMove::NotAllowed));
+        assert_eq!(board.play(two, drop(0), die), Err(IllegalMove::NotAllowed));
+        assert_eq!(board.play(two, drop(COLUMNS), die), Err(IllegalMove::NotAllowed));
+        assert_eq!(board.play(two, drop(u8::MAX), die), Err(IllegalMove::NotAllowed));
         assert_eq!(board, before);
 
         let mut won = Board::ConnectFour(play(&[0, 0, 1, 1, 2, 2, 3]));
-        assert_eq!(won.play(Side::Two, drop(4)), Err(IllegalMove::GameOver));
+        assert_eq!(won.play(two, drop(4), die), Err(IllegalMove::GameOver));
     }
 
     #[test]

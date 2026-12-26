@@ -7,5 +7,6 @@
 pub(crate) mod arena;
 pub(crate) mod chess;
 pub(crate) mod connect_four;
+pub(crate) mod ludo;
 mod realtime;
 pub(crate) mod scrapyard;

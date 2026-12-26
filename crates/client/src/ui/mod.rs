@@ -169,6 +169,13 @@ impl Ui {
         self.focus.borrow_mut().scene(name);
     }
 
+    /// Lässt den Fokus von vorn beginnen, beim ersten Element der Ansicht. Für den
+    /// Beginn einer neuen Partie: Sonst bliebe er auf der Schaltfläche liegen, die sie
+    /// ausgelöst hat, oder auf der, die an ihre Stelle tritt.
+    pub(crate) fn refocus(&self) {
+        self.focus.borrow_mut().restart();
+    }
+
     /// Ob gerade mit der Tastatur bedient wird.
     pub(crate) fn by_keyboard(&self) -> bool {
         self.focus.borrow().is_visible()

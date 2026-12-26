@@ -170,6 +170,32 @@ impl Shape {
         shape
     }
 
+    /// Drehkörper aus seinem Umriss von oben nach unten, als (Abstand von der Achse,
+    /// Höhe). Die Normalen ergeben sich aus dem Verlauf: weich, außer wo ein Punkt
+    /// zweimal hintereinander steht. Dort entsteht eine scharfe Kante, an der die
+    /// Flächen davor und danach je ihre eigene Richtung behalten.
+    pub(crate) fn turned(outline: &[Vec2], segments: u16) -> Self {
+        // Nach außen zeigt, was beim Weg nach unten links liegt.
+        let facing = |from: Vec2, to: Vec2| (to - from).perp().normalize_or_zero();
+        let rings: Vec<_> = outline
+            .iter()
+            .enumerate()
+            .map(|(index, &point)| {
+                let before = index.checked_sub(1).and_then(|before| outline.get(before));
+                let after = outline.get(index + 1);
+                let normal = if point.x <= 0.0 {
+                    vec2(0.0, if index == 0 { 1.0 } else { -1.0 })
+                } else {
+                    let before = before.map_or(Vec2::ZERO, |&before| facing(before, point));
+                    let after = after.map_or(Vec2::ZERO, |&after| facing(point, after));
+                    (before + after).normalize_or_zero()
+                };
+                Ring::new(point.x, point.y, normal)
+            })
+            .collect();
+        Self::lathe(&rings, segments)
+    }
+
     /// Stehender Zylinder um den Ursprung mit gebrochenen Rändern; flach ergibt er
     /// einen Spielstein, hoch eine Säule.
     pub(crate) fn cylinder(radius: f32, height: f32, bevel: f32, segments: u16) -> Self {

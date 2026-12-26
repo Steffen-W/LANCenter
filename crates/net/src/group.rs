@@ -164,6 +164,7 @@ pub(crate) enum Command {
     LeaveMatch,
     Play(Move),
     Rematch,
+    Begin,
     AddBot(Level),
     RemoveBot,
     Forget(MemberId),
@@ -215,6 +216,12 @@ impl Group {
 
     pub fn rematch(&self) {
         self.command(Command::Rematch);
+    }
+
+    /// Beginnt die Partie eines selbst gestarteten Brettspiels, das auf seine Mitspieler
+    /// wartet, mit denen, die Platz genommen haben. Von anderen bleibt das ohne Wirkung.
+    pub fn begin_match(&self) {
+        self.command(Command::Begin);
     }
 
     /// Setzt einen Bot in die selbst gestartete Bombenarena. Von anderen bleibt das ohne Wirkung.

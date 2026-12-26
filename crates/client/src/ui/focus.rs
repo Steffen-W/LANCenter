@@ -112,9 +112,14 @@ impl Focus {
     pub(crate) fn scene(&mut self, name: &'static str) {
         if self.scene != name {
             self.scene = name;
-            self.current = None;
-            self.activate = false;
+            self.restart();
         }
+    }
+
+    /// Der Fokus beginnt von vorn: beim ersten Element.
+    pub(crate) fn restart(&mut self) {
+        self.current = None;
+        self.activate = false;
     }
 
     /// Meldet ein benutzbares Element an.

@@ -241,6 +241,8 @@ impl ChessScreen {
         if !next {
             self.fresh = None;
             self.cursor = None;
+            // Wer „Nochmal“ gedrückt hat, stünde sonst auf „Aufgeben“ an derselben Stelle.
+            ui.refocus();
         }
         self.deselect();
         self.choosing = None;

@@ -756,6 +756,7 @@ impl Actor {
                 }
             }
             Command::Rematch => self.request(Request::Rematch),
+            Command::Begin => self.request(Request::Begin),
             Command::AddBot(level) => self.request(Request::AddBot(level)),
             Command::RemoveBot => self.request(Request::RemoveBot),
             Command::Forget(member) => {

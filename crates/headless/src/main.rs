@@ -4,6 +4,7 @@
 
 mod arena;
 mod chess;
+mod ludo;
 mod scrapyard;
 
 use std::{
@@ -15,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lancenter_games::{Board, BoardKind, COLUMNS, Move, Status};
+use lancenter_games::{Board, BoardKind, COLUMNS, Move, Side, Status};
 use lancenter_net::{
     Entry, GameKind, Group, GroupConfig, GroupStatus, GroupView, Identity, Invite, MatchId,
     MatchInfo, Net, NetworkMode, PlayerName, Presence, Stage,
@@ -35,6 +36,7 @@ Aufruf:
   --scrapyard   selbst Schrottwache starten
   --four        selbst „Vier gewinnt“ starten
   --chess       selbst Schach starten
+  --ludo        selbst das Würfelrennen starten und beginnen, sobald jemand mitspielt
   --moves=ZÜGE  Schach: zuerst diese eigenen Züge spielen, etwa e7e5,g8f6,e7e8q
   --name=NAME   Name des Testspielers";
 
@@ -80,6 +82,7 @@ fn run() -> Result<(), String> {
             "--scrapyard" => options.start = Some(GameKind::Scrapyard),
             "--four" => options.start = Some(GameKind::Board(BoardKind::ConnectFour)),
             "--chess" => options.start = Some(GameKind::Board(BoardKind::Chess)),
+            "--ludo" => options.start = Some(GameKind::Board(BoardKind::Ludo)),
             option if option.starts_with("--name=") => {
                 options.name = option.trim_start_matches("--name=").into();
             }
@@ -135,6 +138,7 @@ struct Bot {
     group: Group,
     start: Option<GameKind>,
     script: chess::Script,
+    gathering: ludo::Gathering,
     arena: Option<Session<arena::Pilot, lancenter_arena::Predictor>>,
     scrapyard: Option<Session<scrapyard::Pilot, lancenter_scrapyard::Predictor>>,
 }
@@ -168,7 +172,14 @@ impl<Pilot: Default, Predictor: Default> Session<Pilot, Predictor> {
 
 impl Bot {
     fn new(group: Group, start: Option<GameKind>, script: chess::Script) -> Self {
-        Self { group, start, script, arena: None, scrapyard: None }
+        Self {
+            group,
+            start,
+            script,
+            gathering: ludo::Gathering::default(),
+            arena: None,
+            scrapyard: None,
+        }
     }
 
     fn run(mut self) -> Result<(), String> {
@@ -216,14 +227,19 @@ impl Bot {
             Stage::Scrapyard => self.guard(view, info, tick),
             // Vier Züge pro Sekunde, damit man zusehen kann.
             Stage::Board(board) if tick.is_multiple_of(TICK_RATE / 4) => {
-                let mine = info.side(view.me);
-                match board.status() {
-                    Status::Turn(side) if Some(side) == mine && info.is_full() => {
-                        if let Some(action) = choose(board, &mut self.script, tick) {
-                            self.group.play(action);
-                        }
+                let Some(player) = info.seat(view.me).map(|seat| usize::from(seat.id.0)) else {
+                    return;
+                };
+                if matches!(board, Board::Ludo(None)) {
+                    if self.gathering.is_complete(view, info, tick) {
+                        self.group.begin_match();
                     }
-                    _ => {}
+                } else if matches!(board, Board::Ludo(_)) && !tick.is_multiple_of(ludo::PACE) {
+                    // Würfel und Figuren brauchen länger, bis man gesehen hat, was geschah.
+                } else if info.is_full()
+                    && let Some(action) = choose(board, player, &mut self.script, tick)
+                {
+                    self.group.play(action);
                 }
             }
             Stage::Board(_) => {}
@@ -285,6 +301,7 @@ impl Bot {
         let game =
             view.playing.and_then(|key| view.match_info(key)).map(|info| match &info.stage {
                 Stage::Board(Board::Chess(game)) => chess::status(game),
+                Stage::Board(Board::Ludo(game)) => ludo::status(game.as_ref(), info),
                 Stage::Board(board) => format!("Zug {}, {:?}", board.turn(), board.status()),
                 Stage::Arena => {
                     let status = self.arena.as_mut().map(|session| {
@@ -305,17 +322,27 @@ impl Bot {
     }
 }
 
-/// Irgendein erlaubter Zug, abhängig vom Zeitpunkt.
-fn choose(board: &Board, script: &mut chess::Script, tick: u32) -> Option<Move> {
+/// Ein erlaubter Zug des Mitspielers mit dieser Nummer, wenn er am Zug ist; wo die
+/// Regeln nichts vorschlagen, irgendeiner, abhängig vom Zeitpunkt.
+fn choose(board: &Board, player: usize, script: &mut chess::Script, tick: u32) -> Option<Move> {
+    let on_turn = |side: Side| usize::from(side == Side::Two) == player;
     match board {
         Board::ConnectFour(game) => {
+            let Status::Turn(side) = game.status() else { return None };
+            if !on_turn(side) {
+                return None;
+            }
             let start = (tick / 7 % u32::from(COLUMNS)) as u8;
             (0..COLUMNS)
                 .map(|offset| (start + offset) % COLUMNS)
                 .find(|&column| game.landing_row(column).is_some())
                 .map(|column| Move::ConnectFour { column })
         }
-        Board::Chess(game) => script.next(game, tick).map(Move::Chess),
+        Board::Chess(game) => {
+            let Status::Turn(side) = game.status() else { return None };
+            on_turn(side).then(|| script.next(game, tick).map(Move::Chess))?
+        }
+        Board::Ludo(game) => ludo::choose(game.as_ref()?, player),
     }
 }
 

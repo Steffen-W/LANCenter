@@ -40,16 +40,17 @@ pub enum GameKind {
 }
 
 impl GameKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Board(BoardKind::ConnectFour),
         Self::Board(BoardKind::Chess),
+        Self::Board(BoardKind::Ludo),
         Self::Arena,
         Self::Scrapyard,
     ];
 
     pub fn max_players(self) -> usize {
         match self {
-            Self::Board(_) => 2,
+            Self::Board(kind) => kind.max_players(),
             Self::Arena => arena::MAX_PLAYERS,
             Self::Scrapyard => scrapyard::MAX_PLAYERS,
         }
@@ -92,7 +93,8 @@ impl Seat {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
-    /// Platz 0 spielt [`Side::One`], Platz 1 [`Side::Two`].
+    /// Die Nummer des Platzes ist die des Mitspielers am Brett: Platz 0 spielt zu
+    /// zweit [`Side::One`], Platz 1 [`Side::Two`].
     Board(Board),
     /// Der Zustand kommt getrennt davon als Folge von Snapshots.
     Arena,
@@ -125,9 +127,12 @@ impl MatchInfo {
         }
     }
 
-    /// Ob kein Mitglied mehr dazukommen kann. Bots zählen nicht: Sie machen Platz.
+    /// Ob kein Mitglied mehr dazukommen kann: Jeder Platz ist vergeben, oder die Partie
+    /// läuft schon ohne die übrigen. Bots zählen nicht: Sie machen Platz.
     pub fn is_full(&self) -> bool {
-        self.players.iter().filter(|seat| seat.bot().is_none()).count() >= self.kind().max_players()
+        let closed = matches!(&self.stage, Stage::Board(board) if !board.is_open());
+        let members = self.players.iter().filter(|seat| seat.bot().is_none()).count();
+        closed || members >= self.kind().max_players()
     }
 
     /// Ob jeder Platz besetzt ist, sei es von einem Bot.
@@ -212,11 +217,26 @@ impl Hosted {
         match request {
             Request::Join => self.join(from, name.clone()),
             Request::Leave => self.leave(from),
+            Request::Begin => {
+                let players = self.info.players.len();
+                let hosts = self.info.starter() == Some(from);
+                if hosts && self.board().is_some_and(|board| board.begin(players)) {
+                    Outcome::Changed
+                } else {
+                    Outcome::Unchanged
+                }
+            }
             Request::Play { turn, action } => {
                 let ready = self.info.is_full();
-                let Some(side) = self.info.side(from) else { return Outcome::Unchanged };
-                let Stage::Board(board) = &mut self.info.stage else { return Outcome::Unchanged };
-                if ready && board.turn() == turn && board.play(side, action).is_ok() {
+                let Some(player) = self.info.seat(from).map(|seat| seat.id) else {
+                    return Outcome::Unchanged;
+                };
+                let Some(board) = self.board() else { return Outcome::Unchanged };
+                // Der Würfel fällt hier, bei jedem Auftrag neu: Wer spielt, kann ihn weder
+                // wählen noch aus dem Stand vorhersehen.
+                let die = rand::random_range(1..=6);
+                if ready && board.turn() == turn && board.play(player.0.into(), action, die).is_ok()
+                {
                     Outcome::Changed
                 } else {
                     Outcome::Unchanged
@@ -225,16 +245,16 @@ impl Hosted {
             Request::AddBot(level) => self.add_bot(from, level),
             Request::RemoveBot => self.remove_bot(from),
             Request::Rematch => {
-                if self.info.side(from).is_none() {
+                if self.info.seat(from).is_none() {
                     return Outcome::Unchanged;
                 }
-                match &mut self.info.stage {
-                    Stage::Board(board) if board.is_over() => {
-                        // Beim nächsten Mal beginnt der andere.
-                        *board = Board::new(board.kind(), board.first().other());
-                        Outcome::Changed
-                    }
-                    _ => Outcome::Unchanged,
+                let players = self.info.players.len();
+                // Beim nächsten Mal beginnt der Nächste.
+                if self.board().is_some_and(|board| board.rematch(players)) {
+                    self.number_seats();
+                    Outcome::Changed
+                } else {
+                    Outcome::Unchanged
                 }
             }
         }
@@ -301,10 +321,34 @@ impl Hosted {
         let Some(id) = self.info.seat(member).map(|seat| seat.id) else {
             return Outcome::Unchanged;
         };
-        let Some(realtime) = &mut self.realtime else { return Outcome::Ended };
-        realtime.leave(id);
+        let hosts = self.info.starter() == Some(member);
+        if let Some(realtime) = &mut self.realtime {
+            realtime.leave(id);
+        } else if hosts || !self.board().is_some_and(|board| board.leave(id.0.into())) {
+            // Ohne den Starter gibt es das Spiel nicht, und nicht jedes Brettspiel geht
+            // mit einem Platz weniger weiter.
+            return Outcome::Ended;
+        }
         self.info.players.retain(|seat| seat.member() != Some(member));
+        if self.board().is_some_and(|board| board.is_open()) {
+            self.number_seats();
+        }
         Outcome::Changed
+    }
+
+    fn board(&mut self) -> Option<&mut Board> {
+        match &mut self.info.stage {
+            Stage::Board(board) => Some(board),
+            Stage::Arena | Stage::Scrapyard => None,
+        }
+    }
+
+    /// Nummeriert die Plätze am Brett fortlaufend, nachdem jemand gegangen ist. Nur
+    /// zwischen den Partien: In einer laufenden behält jeder seine Nummer.
+    fn number_seats(&mut self) {
+        for (number, seat) in (0..).zip(&mut self.info.players) {
+            seat.id = PlayerId(number);
+        }
     }
 
     /// Die Verbindung zum Mitspieler ist abgebrochen, vielleicht nur kurz. Am
@@ -454,11 +498,12 @@ impl<W: World> Simulation<W> {
 mod tests {
     use iroh::SecretKey;
     use lancenter_arena::{FUSE_TICKS, Input, Level, Phase};
-    use lancenter_games::{Move, Status, chess};
+    use lancenter_games::{Ludo, Move, Status, chess, ludo};
 
     use super::*;
 
     const CONNECT_FOUR: GameKind = GameKind::Board(BoardKind::ConnectFour);
+    const LUDO: GameKind = GameKind::Board(BoardKind::Ludo);
 
     fn member() -> MemberId {
         SecretKey::generate().public()
@@ -528,10 +573,10 @@ mod tests {
         }
         assert_eq!(ask(&mut hosted, b, Request::Rematch), Outcome::Unchanged);
         ask(&mut hosted, a, drop_disc(6, 0));
-        assert_eq!(board(&hosted).status(), Status::Won(Side::One));
+        assert_eq!(board(&hosted).status(), Some(Status::Won(Side::One)));
         assert_eq!(ask(&mut hosted, member(), Request::Rematch), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, Request::Rematch), Outcome::Changed);
-        assert_eq!(board(&hosted).status(), Status::Turn(Side::Two));
+        assert_eq!(board(&hosted).status(), Some(Status::Turn(Side::Two)));
     }
 
     #[test]
@@ -556,19 +601,20 @@ mod tests {
         assert_eq!(ask(&mut hosted, a, step(0, e2, e4)), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, step(0, e7, e5)), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, step(1, e7, e5)), Outcome::Changed);
-        assert_eq!(board(&hosted).status(), Status::Turn(Side::One));
+        assert_eq!(board(&hosted).status(), Some(Status::Turn(Side::One)));
 
         assert_eq!(ask(&mut hosted, member(), resign(2)), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, resign(1)), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, Request::Rematch), Outcome::Unchanged);
         // B gibt auf, obwohl A am Zug ist.
         assert_eq!(ask(&mut hosted, b, resign(2)), Outcome::Changed);
-        assert_eq!(board(&hosted).status(), Status::Won(Side::One));
+        assert_eq!(board(&hosted).status(), Some(Status::Won(Side::One)));
         assert_eq!(ask(&mut hosted, a, resign(3)), Outcome::Unchanged);
 
         // In der Revanche spielt B Weiß.
         assert_eq!(ask(&mut hosted, a, Request::Rematch), Outcome::Changed);
-        assert_eq!((board(&hosted).first(), board(&hosted).turn()), (Side::Two, 0));
+        assert_eq!(board(&hosted).status(), Some(Status::Turn(Side::Two)));
+        assert_eq!(board(&hosted).turn(), 0);
         assert_eq!(ask(&mut hosted, a, step(0, e2, e4)), Outcome::Unchanged);
         assert_eq!(ask(&mut hosted, b, step(0, e2, e4)), Outcome::Changed);
     }
@@ -581,6 +627,185 @@ mod tests {
         assert_eq!(hosted.lost(b), Outcome::Unchanged);
         assert!(hosted.info.seat(b).is_some());
         assert_eq!(ask(&mut hosted, b, Request::Leave), Outcome::Ended);
+    }
+
+    /// Die laufende Partie des Würfelrennens.
+    fn race(hosted: &Hosted) -> &Ludo {
+        match board(hosted) {
+            Board::Ludo(Some(game)) => game,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Würfelrennen, das `members[0]` gestartet und mit allen begonnen hat.
+    fn racing(members: &[MemberId]) -> Hosted {
+        let mut hosted = Hosted::new(LUDO, members[0], "A".into());
+        for &member in &members[1..] {
+            assert_eq!(ask(&mut hosted, member, Request::Join), Outcome::Changed);
+        }
+        assert_eq!(ask(&mut hosted, members[0], Request::Begin), Outcome::Changed);
+        hosted
+    }
+
+    fn act(hosted: &Hosted, action: ludo::Action) -> Request {
+        Request::Play { turn: race(hosted).step(), action: Move::Ludo(action) }
+    }
+
+    /// Mitglied auf einem Platz des Würfelrennens.
+    fn seated(hosted: &Hosted, seat: ludo::Seat) -> MemberId {
+        let player = race(hosted).player(seat).unwrap();
+        let taken = hosted.info.players.iter().find(|taken| usize::from(taken.id.0) == player);
+        taken.unwrap().member().unwrap()
+    }
+
+    /// Wer am Zug ist, tut, was die Regeln vorschlagen, bis die Partie endet oder die
+    /// Bedingung gilt.
+    fn race_until(hosted: &mut Hosted, done: impl Fn(&Ludo) -> bool) {
+        for _ in 0..100_000 {
+            let game = race(hosted);
+            let (Some(seat), false) = (game.to_move(), done(game)) else { return };
+            let request = act(hosted, game.suggest().unwrap());
+            let member = seated(hosted, seat);
+            assert_eq!(ask(hosted, member, request), Outcome::Changed);
+        }
+        panic!("die Partie endet nicht");
+    }
+
+    #[test]
+    fn ludo_gathers_players_until_the_starter_begins() {
+        let [a, b, c, d, late] = std::array::from_fn(|_| member());
+        let mut hosted = Hosted::new(LUDO, a, "A".into());
+        let roll = Request::Play { turn: 0, action: Move::Ludo(ludo::Action::Roll) };
+        // Allein beginnt niemand, und vor dem Beginn wird nicht gewürfelt.
+        assert_eq!(ask(&mut hosted, a, Request::Begin), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Changed);
+        assert_eq!(ask(&mut hosted, a, roll), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, Request::Begin), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, c, Request::Join), Outcome::Changed);
+        assert_eq!(ask(&mut hosted, d, Request::Join), Outcome::Changed);
+        assert!(hosted.info.is_full());
+        assert_eq!(ask(&mut hosted, late, Request::Join), Outcome::Refused);
+
+        // Wer vorher geht, macht seinen Platz frei; die anderen rücken auf.
+        assert_eq!(ask(&mut hosted, c, Request::Leave), Outcome::Changed);
+        assert_eq!(ask(&mut hosted, late, Request::Join), Outcome::Changed);
+        let ids = |hosted: &Hosted| {
+            let seat = |member| hosted.info.seat(member).map(|seat| seat.id.0);
+            [a, b, c, d, late].map(seat)
+        };
+        assert_eq!(ids(&hosted), [Some(0), Some(1), None, Some(2), Some(3)]);
+        assert_eq!(*board(&hosted), Board::Ludo(None));
+        assert!(hosted.info.is_plausible(a));
+
+        assert_eq!(ask(&mut hosted, a, Request::Begin), Outcome::Changed);
+        assert_eq!(race(&hosted).seats().count(), 4);
+        assert_eq!(race(&hosted).to_move(), Some(ludo::Seat::One));
+        assert_eq!(ask(&mut hosted, a, Request::Begin), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, roll), Outcome::Changed);
+    }
+
+    #[test]
+    fn ludo_seats_two_players_opposite_and_lets_latecomers_only_watch() {
+        let (a, b, late) = (member(), member(), member());
+        let mut hosted = racing(&[a, b]);
+        assert_eq!(race(&hosted).seats().collect::<Vec<_>>(), [ludo::Seat::One, ludo::Seat::Three]);
+        assert_eq!(seated(&hosted, ludo::Seat::Three), b);
+        // Zwei Plätze sind frei, aber die Partie läuft schon.
+        assert!(hosted.info.is_full() && !hosted.info.is_crowded());
+        assert_eq!(ask(&mut hosted, late, Request::Join), Outcome::Refused);
+        let roll = act(&hosted, ludo::Action::Roll);
+        assert_eq!(ask(&mut hosted, late, roll), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, late, Request::Rematch), Outcome::Unchanged);
+        assert_eq!(race(&hosted).step(), 0);
+    }
+
+    #[test]
+    fn ludo_rolls_on_the_host_and_drops_late_requests() {
+        let (a, b) = (member(), member());
+        let mut hosted = racing(&[a, b]);
+        let roll = act(&hosted, ludo::Action::Roll);
+        let step = act(&hosted, ludo::Action::Move { token: 0 });
+        assert_eq!(ask(&mut hosted, b, roll), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, step), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, roll), Outcome::Changed);
+        // Doppelklick: Der Stand, auf den sich der Wurf bezieht, ist vorbei.
+        assert_eq!(ask(&mut hosted, a, roll), Outcome::Unchanged);
+        assert_eq!(race(&hosted).step(), 1);
+        assert_eq!(race(&hosted).last_roll().map(|roll| roll.seat), Some(ludo::Seat::One));
+
+        // Die Augenzahl steht in keiner Anfrage: Sie fällt hier, jedes Mal neu.
+        let mut seen = [false; 6];
+        for _ in 0..200 {
+            let before = race(&hosted).step();
+            race_until(&mut hosted, |game| game.step() != before);
+            if race(&hosted).last_change() == ludo::Change::Roll {
+                let value = race(&hosted).last_roll().unwrap().value;
+                seen[usize::from(value) - 1] = true;
+            }
+        }
+        assert_eq!(seen, [true; 6]);
+    }
+
+    #[test]
+    fn ludo_goes_on_without_a_player_and_ranks_everyone() {
+        use ludo::Seat::{One, Three, Two};
+        let (a, b, c) = (member(), member(), member());
+        let mut hosted = racing(&[a, b, c]);
+        race_until(&mut hosted, |game| game.step() >= 40);
+        // Eine Unterbrechung kostet den Platz noch nicht.
+        assert_eq!(hosted.lost(b), Outcome::Unchanged);
+        assert_eq!(race(&hosted).state(Two), ludo::SeatState::Playing);
+
+        assert_eq!(ask(&mut hosted, b, Request::Leave), Outcome::Changed);
+        assert_eq!(race(&hosted).state(Two), ludo::SeatState::Retired);
+        assert_eq!(hosted.info.seat(b), None);
+        assert_eq!(ask(&mut hosted, b, Request::Leave), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Refused);
+        // Die anderen behalten ihre Plätze und spielen weiter.
+        assert_eq!((seated(&hosted, One), seated(&hosted, Three)), (a, c));
+        assert!(!race(&hosted).is_over());
+        let before = race(&hosted).step();
+        race_until(&mut hosted, |game| game.step() >= before + 20);
+        assert_eq!(ask(&mut hosted, a, Request::Rematch), Outcome::Unchanged);
+
+        // Zu zweit gewinnt, wer bleibt.
+        assert_eq!(ask(&mut hosted, c, Request::Leave), Outcome::Changed);
+        assert!(race(&hosted).is_over());
+        assert_eq!(race(&hosted).ranking(), [One, Three, Two]);
+        // Allein gibt es keine Revanche, und ohne den Starter kein Spiel.
+        assert_eq!(ask(&mut hosted, a, Request::Rematch), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, a, Request::Leave), Outcome::Ended);
+    }
+
+    #[test]
+    fn ludo_is_played_to_the_end_and_repeated_by_those_who_stayed() {
+        use ludo::Seat::{One, Three, Two};
+        let (a, b, c) = (member(), member(), member());
+        let mut hosted = racing(&[a, b, c]);
+        assert_eq!(ask(&mut hosted, b, Request::Rematch), Outcome::Unchanged);
+        race_until(&mut hosted, |_| false);
+        let game = race(&hosted).clone();
+        assert!(game.is_over());
+        let mut ranking = game.ranking();
+        assert_eq!(game.place(ranking[0]), Some(1));
+        ranking.sort_by_key(|seat| seat.index());
+        assert_eq!(ranking, [One, Two, Three]);
+        let roll = act(&hosted, ludo::Action::Roll);
+        assert_eq!(ask(&mut hosted, a, roll), Outcome::Unchanged);
+
+        // In der Revanche beginnt der Nächste.
+        assert_eq!(ask(&mut hosted, member(), Request::Rematch), Outcome::Unchanged);
+        assert_eq!(ask(&mut hosted, c, Request::Rematch), Outcome::Changed);
+        assert_eq!((race(&hosted).step(), race(&hosted).to_move()), (0, Some(Two)));
+        race_until(&mut hosted, |_| false);
+
+        // Wer nach dem Ende geht, fehlt in der nächsten Partie; die anderen rücken auf.
+        assert_eq!(ask(&mut hosted, b, Request::Leave), Outcome::Changed);
+        assert_eq!(race(&hosted).ranking().len(), 3);
+        assert_eq!(ask(&mut hosted, a, Request::Rematch), Outcome::Changed);
+        assert_eq!(race(&hosted).seats().collect::<Vec<_>>(), [One, Three]);
+        assert_eq!((seated(&hosted, One), seated(&hosted, Three)), (a, c));
+        assert!(hosted.info.is_plausible(a));
     }
 
     #[test]

@@ -160,6 +160,9 @@ pub(crate) enum Request {
         action: Move,
     },
     Rematch,
+    /// Nur vom Starter: Die Partie beginnt mit denen, die Platz genommen haben. Für
+    /// Brettspiele, die ihre Mitspieler vorher kennen müssen.
+    Begin,
     /// Nur vom Starter: ein Bot dieser Stufe kommt in die Arena.
     AddBot(Level),
     /// Nur vom Starter: der zuletzt gekommene Bot geht.

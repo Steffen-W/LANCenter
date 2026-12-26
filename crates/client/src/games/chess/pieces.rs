@@ -9,7 +9,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use lancenter_games::chess::PieceKind;
 use macroquad::prelude::*;
 
-use crate::scene::{Ring, Shape};
+use crate::scene::Shape;
 
 /// Ecken je Breitenkreis der gedrechselten Teile.
 const SEGMENTS: u16 = 20;
@@ -156,26 +156,7 @@ impl Profile {
     }
 
     fn turn(&self) -> Shape {
-        let points = &self.0;
-        // Nach außen zeigt, was beim Weg nach unten links liegt.
-        let facing = |from: Vec2, to: Vec2| (to - from).perp().normalize_or_zero();
-        let rings: Vec<_> = points
-            .iter()
-            .enumerate()
-            .map(|(index, &point)| {
-                let before = index.checked_sub(1).and_then(|before| points.get(before));
-                let after = points.get(index + 1);
-                let normal = if point.x <= 0.0 {
-                    vec2(0.0, if index == 0 { 1.0 } else { -1.0 })
-                } else {
-                    let before = before.map_or(Vec2::ZERO, |&before| facing(before, point));
-                    let after = after.map_or(Vec2::ZERO, |&after| facing(point, after));
-                    (before + after).normalize_or_zero()
-                };
-                Ring::new(point.x, point.y, normal)
-            })
-            .collect();
-        Shape::lathe(&rings, SEGMENTS)
+        Shape::turned(&self.0, SEGMENTS)
     }
 }
 
