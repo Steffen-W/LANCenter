@@ -125,6 +125,12 @@ impl<S, const TICKS_PER_SNAPSHOT: u32> Playback<S, TICKS_PER_SNAPSHOT> {
         }
     }
 
+    /// Um so viele Schritte liegt das Gezeigte hinter dem neuesten Zustand zurück.
+    pub fn lag(&self) -> f32 {
+        let newest = self.snapshots.back().map_or(self.now, |&(tick, _)| f64::from(tick));
+        (newest - self.now).max(0.0) as f32
+    }
+
     /// `None` vor dem ersten Zustand.
     pub fn frame(&self) -> Option<Frame<'_, S>> {
         let first = self.snapshots.front()?;

@@ -820,12 +820,16 @@ impl Actor {
 
     fn packet(&mut self, from: MemberId, packet: Packet, driver: &Driver) {
         match &packet {
-            Packet::ArenaInput { .. } | Packet::ScrapyardInput { .. } => {
+            Packet::ArenaInput { .. }
+            | Packet::ScrapyardInput { .. }
+            | Packet::DerbyInput { .. } => {
                 if let Some(hosted) = &mut self.hosted {
                     hosted.input(from, &packet);
                 }
             }
-            Packet::ArenaSnapshot { id, .. } | Packet::ScrapyardSnapshot { id, .. } => {
+            Packet::ArenaSnapshot { id, .. }
+            | Packet::ScrapyardSnapshot { id, .. }
+            | Packet::DerbySnapshot { id, .. } => {
                 if self.playing == Some(MatchKey { starter: from, id: *id }) {
                     show(packet, driver);
                 }
@@ -893,7 +897,10 @@ fn show(packet: Packet, driver: &Driver) {
         Packet::ScrapyardSnapshot { id, snapshot } => {
             driver.scrapyard_snapshots.try_send((id, snapshot)).ok();
         }
-        Packet::ArenaInput { .. } | Packet::ScrapyardInput { .. } => {}
+        Packet::DerbySnapshot { id, snapshot } => {
+            driver.derby_snapshots.try_send((id, snapshot)).ok();
+        }
+        Packet::ArenaInput { .. } | Packet::ScrapyardInput { .. } | Packet::DerbyInput { .. } => {}
     }
 }
 

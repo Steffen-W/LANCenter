@@ -13,10 +13,10 @@ use super::{
     render::Scenery,
 };
 use crate::{
-    games::realtime::{FIELD_MIDDLE, SIDEBAR, connection},
+    games::realtime::{FIELD_MIDDLE, SIDEBAR, bar, connection, health_color},
     scene::{
         Stage, ease_out,
-        palette::{self, ACCENT, EMBER, FIELD, GOOD, MUTED, TEXT, WARNING},
+        palette::{self, ACCENT, EMBER, FIELD, MUTED, TEXT, WARNING},
     },
     ui::{Align, Ui},
 };
@@ -171,24 +171,6 @@ fn equipment(ui: &Ui, mine: &PlayerState, selected: Weapon, top: f32) {
     ui.text(&grenades, left, top + 164.0, 13.0, tone, Align::Left);
     if mine.turret {
         ui.text("Geschütz bereit: E", right, top + 164.0, 13.0, WARNING, Align::Right);
-    }
-}
-
-fn bar(ui: &Ui, area: Rect, share: f32, color: Color) {
-    ui.panel(area, FIELD);
-    let width = area.w * share.clamp(0.0, 1.0);
-    if width >= 1.0 {
-        ui.panel(Rect::new(area.x, area.y, width, area.h), color);
-    }
-}
-
-fn health_color(share: f32) -> Color {
-    if share > 0.6 {
-        GOOD
-    } else if share > 0.3 {
-        WARNING
-    } else {
-        EMBER
     }
 }
 

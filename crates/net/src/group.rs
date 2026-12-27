@@ -13,8 +13,10 @@ use std::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use lancenter_arena::{self as arena, Level};
+use lancenter_arena as arena;
+use lancenter_derby as derby;
 use lancenter_games::Move;
+use lancenter_realtime::Level;
 use lancenter_scrapyard as scrapyard;
 use lancenter_update::Version;
 use tokio::sync::{mpsc, watch};
@@ -181,6 +183,7 @@ pub struct Group {
     inputs: mpsc::Sender<Packet>,
     snapshots: mpsc::Receiver<(MatchId, arena::Snapshot)>,
     scrapyard_snapshots: mpsc::Receiver<(MatchId, scrapyard::Snapshot)>,
+    derby_snapshots: mpsc::Receiver<(MatchId, derby::Snapshot)>,
     leaving: Arc<AtomicBool>,
     _cancel_on_drop: DropGuard,
 }
@@ -224,7 +227,8 @@ impl Group {
         self.command(Command::Begin);
     }
 
-    /// Setzt einen Bot in die selbst gestartete Bombenarena. Von anderen bleibt das ohne Wirkung.
+    /// Setzt einen Bot in das selbst gestartete Spiel, sofern es Bots kennt. Von anderen bleibt
+    /// das ohne Wirkung.
     pub fn add_bot(&self, level: Level) {
         self.command(Command::AddBot(level));
     }
@@ -245,6 +249,11 @@ impl Group {
         self.inputs.try_send(Packet::ScrapyardInput { id, input }).ok();
     }
 
+    /// Wie [`Self::send_input`], für Blechschaden.
+    pub fn send_derby_input(&self, id: MatchId, input: derby::InputPacket) {
+        self.inputs.try_send(Packet::DerbyInput { id, input }).ok();
+    }
+
     /// Nächster eingetroffener Zustand der Bombenarena, ohne zu warten.
     pub fn poll_snapshot(&mut self) -> Option<(MatchId, arena::Snapshot)> {
         self.snapshots.try_recv().ok()
@@ -253,6 +262,11 @@ impl Group {
     /// Nächster eingetroffener Zustand von Schrottwache, ohne zu warten.
     pub fn poll_scrapyard_snapshot(&mut self) -> Option<(MatchId, scrapyard::Snapshot)> {
         self.scrapyard_snapshots.try_recv().ok()
+    }
+
+    /// Nächster eingetroffener Zustand von Blechschaden, ohne zu warten.
+    pub fn poll_derby_snapshot(&mut self) -> Option<(MatchId, derby::Snapshot)> {
+        self.derby_snapshots.try_recv().ok()
     }
 
     /// Entfernt ein Mitglied, das nicht mehr kommt, aus der eigenen Liste.
@@ -287,6 +301,7 @@ pub(crate) struct Driver {
     pub inputs: mpsc::Receiver<Packet>,
     pub snapshots: mpsc::Sender<(MatchId, arena::Snapshot)>,
     pub scrapyard_snapshots: mpsc::Sender<(MatchId, scrapyard::Snapshot)>,
+    pub derby_snapshots: mpsc::Sender<(MatchId, derby::Snapshot)>,
     pub leaving: Arc<AtomicBool>,
     pub cancel: CancellationToken,
 }
@@ -306,6 +321,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
     let (inputs, inputs_rx) = mpsc::channel(16);
     let (snapshots_tx, snapshots) = mpsc::channel(64);
     let (scrapyard_snapshots_tx, scrapyard_snapshots) = mpsc::channel(64);
+    let (derby_snapshots_tx, derby_snapshots) = mpsc::channel(64);
     let leaving = Arc::new(AtomicBool::new(false));
     let cancel = CancellationToken::new();
     let group = Group {
@@ -314,6 +330,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
         inputs,
         snapshots,
         scrapyard_snapshots,
+        derby_snapshots,
         leaving: leaving.clone(),
         _cancel_on_drop: cancel.clone().drop_guard(),
     };
@@ -323,6 +340,7 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
         inputs: inputs_rx,
         snapshots: snapshots_tx,
         scrapyard_snapshots: scrapyard_snapshots_tx,
+        derby_snapshots: derby_snapshots_tx,
         leaving,
         cancel,
     };

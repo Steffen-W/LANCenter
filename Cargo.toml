@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 lancenter-arena = { path = "crates/arena" }
+lancenter-derby = { path = "crates/derby" }
 lancenter-games = { path = "crates/games" }
 lancenter-net = { path = "crates/net" }
 lancenter-realtime = { path = "crates/realtime" }

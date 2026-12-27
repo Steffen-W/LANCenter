@@ -2,7 +2,7 @@
 
 use lancenter_realtime::Motion;
 
-use crate::{GRID_HEIGHT, GRID_WIDTH, Input, Obstacles, PlayerId, Position, State, step};
+use crate::{Input, Obstacles, PlayerId, Position, State, step};
 
 /// Hindernisse und Tempo der eigenen Figur.
 #[derive(Debug, Default)]
@@ -11,9 +11,10 @@ pub struct Course {
     speed: f32,
 }
 
-pub type Predictor = lancenter_realtime::Predictor<Course, GRID_WIDTH, GRID_HEIGHT>;
+pub type Predictor = lancenter_realtime::Predictor<Course>;
 
-impl Motion<GRID_WIDTH, GRID_HEIGHT> for Course {
+impl Motion for Course {
+    type Body = Position;
     type State = State;
     type Input = Input;
 

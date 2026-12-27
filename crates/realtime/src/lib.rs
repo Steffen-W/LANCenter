@@ -8,6 +8,7 @@
 //! `(x + 1, y + 1)`, `(0, 0)` liegt oben links.
 
 mod input;
+mod level;
 mod motion;
 mod playback;
 mod prediction;
@@ -19,9 +20,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use input::{Direction, InputPacket, InputQueue, MAX_INPUTS_PER_PACKET};
+pub use level::Level;
 pub use motion::{Position, slide, touches};
 pub use playback::{Frame, Playback};
-pub use prediction::{Motion, Predictor};
+pub use prediction::{Body, Motion, Predictor};
 pub use rng::Rng;
 pub use world::World;
 

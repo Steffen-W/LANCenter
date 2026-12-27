@@ -1,0 +1,339 @@
+//! Bewegliche Hindernisse: Aufstellung, Rollen, Zerbrechen und Explosionen.
+
+use std::f32::consts::TAU;
+
+use super::{
+    BODYWORK, World,
+    damage::{BLAME_TICKS, Echo, HARD_CRASH, NUDGE, strength},
+};
+use crate::{
+    Body, EventKind, GRID_HEIGHT, GRID_WIDTH, Layout, MAX_PLAYERS, MAX_PROPS, PlayerId, Position,
+    Prop, PropKind, Spot, TICK_SECONDS,
+    contact::{
+        Ease, between, clearance, collide, confine_round, moved, nearest_point, rounds_touch,
+        separate, shove, side_towards,
+    },
+};
+
+/// Freier Platz um jede Startstelle und zwischen Hindernis und Rand oder Pfeiler. Durch die
+/// Lücke passt ein Auto.
+const START_SPACE: f32 = 2.6;
+const EDGE_SPACE: f32 = 1.3;
+/// So weit stehen Fässer von der Mitte weg: Dort treffen sich nach dem Start alle auf einmal.
+const CENTER_SPACE: f32 = 5.0;
+/// So oft wird ein neuer Ort für eine Gruppe gesucht, bevor sie entfällt.
+const TRIES: usize = 60;
+
+/// Aufpralltempo, bei dem Kisten zerbrechen und Fässer hochgehen.
+const BREAKING: f32 = 3.0;
+const BURSTING: f32 = 5.5;
+/// Ab diesem Tempo ist ein Reifenstapel zu hören.
+const AUDIBLE: f32 = 3.5;
+const CRATE_NITRO: f32 = 5.0;
+
+/// Explosion: voll bis zum ersten, wirkungslos ab dem zweiten Abstand.
+const BLAST_CORE: f32 = 0.8;
+const BLAST_RADIUS: f32 = 3.0;
+const BLAST_DAMAGE: f32 = 26.0;
+/// Anteil, den jede weitere Explosion kurz nach der ersten noch kostet (1 s). Sonst wäre eine
+/// Kette ein Totalschaden für alle in der Nähe und entschiede die Runde.
+const REPEATED_BLAST: f32 = 0.25;
+const SINGED_TICKS: u8 = 60;
+const BLAST_PUSH: f32 = 8.0;
+/// Hindernisse sind leicht und fliegen trotzdem nicht weiter als Autos.
+const BLAST_THROW: f32 = 7.0;
+/// Schritte, bis ein getroffenes Fass der Kette folgt. So läuft sie sichtbar weiter.
+const CHAIN_TICKS: u8 = 6;
+const CHAIN_SPREAD: u32 = 6;
+/// Wer so kurz vorher gerammt wurde, ist nicht selbst in das Fass gefahren (0,75 s).
+const SHOVED_TICKS: u16 = 45;
+
+/// Hindernis mit allem, was Mitspieler nicht wissen müssen.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Item {
+    pub id: u8,
+    pub kind: PropKind,
+    pub body: Body,
+    /// Zerbrochen oder dabei hochzugehen; stößt mit nichts mehr zusammen.
+    pub spent: bool,
+    /// Schritte bis zur Explosion.
+    fuse: Option<u8>,
+    /// Wer es zuletzt angestoßen hat.
+    by: Option<PlayerId>,
+}
+
+impl Item {
+    pub(super) fn new(id: u8, kind: PropKind, position: Position) -> Self {
+        let body = Body::resting(position, 0.0);
+        Self { id, kind, body, spent: false, fuse: None, by: None }
+    }
+
+    pub(super) fn prop(&self) -> Prop {
+        Prop { id: self.id, kind: self.kind, spot: Spot::new(self.body.position) }
+    }
+
+    pub(super) fn ease(&self) -> Ease {
+        Ease::round(match self.kind {
+            PropKind::Tyres => 0.4,
+            PropKind::Crate => 0.25,
+            PropKind::Barrel => 0.2,
+        })
+    }
+
+    /// Wie schnell es zur Ruhe kommt, in Kacheln pro Sekunde².
+    fn friction(&self) -> f32 {
+        match self.kind {
+            PropKind::Tyres => 9.0,
+            PropKind::Crate => 8.0,
+            PropKind::Barrel => 2.0,
+        }
+    }
+
+    pub(super) fn is_ruined_by(&self, speed: f32) -> bool {
+        match self.kind {
+            PropKind::Tyres => false,
+            PropKind::Crate => speed > BREAKING,
+            PropKind::Barrel => speed > BURSTING,
+        }
+    }
+}
+
+/// Ein Auto ist auf ein Hindernis getroffen.
+#[derive(Debug)]
+pub(super) struct Knock {
+    pub car: PlayerId,
+    pub item: u8,
+    pub speed: f32,
+    pub at: Position,
+}
+
+/// Gruppen je Aufbau: Art, Anzahl der Gruppen und Größe jeder Gruppe.
+fn groups(layout: Layout) -> [(PropKind, u8, u8); 3] {
+    use PropKind::{Barrel, Crate, Tyres};
+    match layout {
+        // Auf der offenen Fläche teilen Reifen das Feld auf.
+        Layout::Pit => [(Tyres, 4, 4), (Crate, 3, 3), (Barrel, 4, 2)],
+        Layout::Pillars => [(Barrel, 4, 2), (Crate, 4, 4), (Tyres, 3, 3)],
+        Layout::Ring => [(Crate, 5, 3), (Barrel, 6, 1), (Tyres, 5, 2)],
+    }
+}
+
+/// Ob an dieser Stelle nie ein Auto startet und kein Pfeiler oder Rand zu nah ist.
+fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
+    clearance(at) > radius + EDGE_SPACE
+        && (0..MAX_PLAYERS).all(|seat| Layout::start(seat).0.distance(at) > START_SPACE + radius)
+        && layout
+            .pillars()
+            .iter()
+            .all(|pillar| pillar.position.distance(at) > pillar.radius + radius + EDGE_SPACE)
+}
+
+impl World {
+    /// Stellt alle Hindernisse für eine neue Runde auf.
+    pub(super) fn set_up_items(&mut self) {
+        self.items.clear();
+        for (kind, count, size) in groups(self.layout) {
+            for _ in 0..count {
+                self.set_up_group(kind, size);
+            }
+        }
+    }
+
+    /// Zufällige Zahl von 0 bis `size`.
+    fn any(&mut self, size: f32) -> f32 {
+        self.rng.draw() as f32 / u32::MAX as f32 * size
+    }
+
+    fn set_up_group(&mut self, kind: PropKind, size: u8) {
+        let radius = kind.radius();
+        let center = Position { x: f32::from(GRID_WIDTH) / 2.0, y: f32::from(GRID_HEIGHT) / 2.0 };
+        let mut start = None;
+        for _ in 0..TRIES {
+            let x = self.any(f32::from(GRID_WIDTH));
+            let at = Position { x, y: self.any(f32::from(GRID_HEIGHT)) };
+            // Etwas Abstand zu anderen Gruppen, sonst entstünden Mauern.
+            let apart = self.items.iter().all(|item| item.body.position.distance(at) > 2.5);
+            let calm = kind != PropKind::Barrel || at.distance(center) > CENTER_SPACE;
+            if apart && calm && is_open(self.layout, at, radius) {
+                start = Some(at);
+                break;
+            }
+        }
+        let Some(start) = start else { return };
+        let (dy, dx) = self.any(TAU).sin_cos();
+        let gap = radius * 2.0 + 0.04;
+        for index in 0..size {
+            // Reifen stehen in einer Reihe, alles andere zu zweit nebeneinander.
+            let (along, across) = match kind {
+                PropKind::Tyres => (index, 0),
+                PropKind::Crate | PropKind::Barrel => (index / 2, index % 2),
+            };
+            let (along, across) = (f32::from(along) * gap, f32::from(across) * gap);
+            let at = moved(start, (dx * along - dy * across, dy * along + dx * across), 1.0);
+            let free = self
+                .items
+                .iter()
+                .all(|item| item.body.position.distance(at) > item.kind.radius() + radius);
+            if free && is_open(self.layout, at, radius) && self.items.len() < MAX_PROPS {
+                self.items.push(Item::new(self.items.len() as u8, kind, at));
+            }
+        }
+    }
+
+    /// Bewegt die Hindernisse; Reibung bringt sie zur Ruhe.
+    pub(super) fn roll_items(&mut self) {
+        let layout = self.layout;
+        for item in &mut self.items {
+            let speed = item.body.speed();
+            if speed == 0.0 {
+                continue;
+            }
+            let kept = (speed - item.friction() * TICK_SECONDS).max(0.0) / speed;
+            item.body.velocity = (item.body.velocity.0 * kept, item.body.velocity.1 * kept);
+            item.body = item.body.coasting(1.0);
+            let Body { position, velocity, .. } = &mut item.body;
+            let impact = confine_round(position, velocity, item.kind.radius(), layout);
+            if item.is_ruined_by(impact) {
+                item.spent = true;
+            }
+        }
+    }
+
+    /// Ein Durchgang aller Berührungen der Hindernisse untereinander und mit dem Rand.
+    pub(super) fn collide_items(&mut self) {
+        for index in 1..self.items.len() {
+            let (before, others) = self.items.split_at_mut(index);
+            let Some(a) = before.last_mut().filter(|item| !item.spent) else { continue };
+            for b in others.iter_mut().filter(|item| !item.spent) {
+                let (place_a, place_b) = (a.body.position, b.body.position);
+                let round_b = (place_b, b.kind.radius());
+                let Some(touch) = rounds_touch((place_a, a.kind.radius()), round_b) else {
+                    continue;
+                };
+                let (ease_a, ease_b) = (a.ease(), b.ease());
+                let speed = collide((&mut a.body, ease_a), (&mut b.body, ease_b), &touch, BODYWORK);
+                let (Body { position: at_a, .. }, Body { position: at_b, .. }) =
+                    (&mut a.body, &mut b.body);
+                separate((at_a, ease_a), (at_b, ease_b), &touch);
+                // Wer das eine anstößt, ist auch schuld am anderen.
+                if speed > 0.0 {
+                    let by = a.by.or(b.by);
+                    (a.by, b.by) = (a.by.or(by), b.by.or(by));
+                }
+                a.spent |= a.is_ruined_by(speed);
+                b.spent |= b.is_ruined_by(speed);
+                if a.spent {
+                    break;
+                }
+            }
+        }
+        for item in &mut self.items {
+            let Body { position, velocity, .. } = &mut item.body;
+            confine_round(position, velocity, item.kind.radius(), self.layout);
+        }
+    }
+
+    /// Wertet den Stoß eines Autos gegen ein Hindernis.
+    pub(super) fn bowl(&mut self, knock: &Knock) {
+        let Some(player) = self.players.get_mut(&knock.car) else { return };
+        // Wer eben erst hineingestoßen wurde, kann nichts dafür.
+        let shoved =
+            player.blame.filter(|&(_, ticks)| ticks + SHOVED_TICKS > BLAME_TICKS).map(|(by, _)| by);
+        let Some(item) = self.items.iter_mut().find(|item| item.id == knock.item) else { return };
+        item.by = Some(shoved.unwrap_or(knock.car));
+        let is_loud = knock.speed > AUDIBLE && !player.echo.covers(knock.speed);
+        if item.kind == PropKind::Crate && item.spent {
+            player.fuel(CRATE_NITRO);
+        } else if item.kind == PropKind::Tyres && is_loud {
+            // Reifen federn ab; vor der Wand dahinter schützen sie nicht.
+            player.echo = Echo::of_crash(knock.speed.min(HARD_CRASH - NUDGE));
+            let strength = strength(knock.speed / 2.0);
+            self.log.push(EventKind::Bump { at: Spot::new(knock.at), strength });
+        }
+    }
+
+    /// Räumt Zerbrochenes ab und lässt Fässer hochgehen, die an der Reihe sind.
+    pub(super) fn burn_fuses(&mut self) {
+        let mut due = Vec::new();
+        self.items.retain_mut(|item| {
+            let burnt = item.fuse == Some(0);
+            item.fuse = item.fuse.map(|ticks| ticks.saturating_sub(1));
+            let gone = item.spent || burnt;
+            if gone {
+                due.push(*item);
+            }
+            !gone
+        });
+        for item in due {
+            let at = Spot::new(item.body.position);
+            match item.kind {
+                PropKind::Barrel => self.explode(&item),
+                PropKind::Crate => self.log.push(EventKind::Broken { at }),
+                PropKind::Tyres => {}
+            }
+        }
+    }
+
+    /// Eine Explosion schleudert alles fort, zerbricht Kisten und zündet weitere Fässer. Der
+    /// Schaden an anderen gehört dem, der sie ausgelöst hat.
+    fn explode(&mut self, barrel: &Item) {
+        let center = barrel.body.position;
+        self.log.push(EventKind::Explosion { at: Spot::new(center) });
+        // Richtung und Wucht an einer Stelle; im Zentrum selbst irgendwohin.
+        let blast = |at: Position| {
+            let (offset, distance) = (between(center, at), center.distance(at));
+            let force = ((BLAST_RADIUS - distance) / (BLAST_RADIUS - BLAST_CORE)).clamp(0.0, 1.0);
+            let direction = if distance > 1e-3 {
+                (offset.0 / distance, offset.1 / distance)
+            } else {
+                (1.0, 0.0)
+            };
+            (direction, force)
+        };
+        let mut burnt = Vec::new();
+        for player in self.players.values_mut().filter(|player| player.car.present) {
+            let ease = Ease::car(player.mass());
+            let body = &mut player.car.body;
+            let at = nearest_point(body, center);
+            let ((x, y), force) = blast(at);
+            if force > 0.0 {
+                let side = side_towards(body, (-x, -y));
+                shove(body, ease, at, (x * BLAST_PUSH * force, y * BLAST_PUSH * force));
+                *body = body.limited();
+                let share = if player.singed > 0 { REPEATED_BLAST } else { 1.0 };
+                player.singed = SINGED_TICKS;
+                burnt.push((player.car.id, side, BLAST_DAMAGE * force * share));
+            }
+        }
+        for item in &mut self.items {
+            let ((x, y), force) = blast(item.body.position);
+            if force <= 0.0 {
+                continue;
+            }
+            item.body.velocity.0 += x * BLAST_THROW * force;
+            item.body.velocity.1 += y * BLAST_THROW * force;
+            item.by = barrel.by;
+            match item.kind {
+                PropKind::Crate => item.spent = true,
+                PropKind::Barrel => {
+                    let delay = CHAIN_TICKS + (self.rng.draw() % CHAIN_SPREAD) as u8;
+                    item.fuse = Some(item.fuse.map_or(delay, |fuse| fuse.min(delay)));
+                }
+                PropKind::Tyres => {}
+            }
+        }
+        for &(id, side, cost) in &burnt {
+            self.hurt(id, side, cost, barrel.by);
+        }
+        for (id, ..) in burnt {
+            self.bury(id);
+        }
+    }
+
+    /// Vergisst, dass jemand Hindernisse angestoßen hat.
+    pub(super) fn disown_items(&mut self, id: PlayerId) {
+        for item in &mut self.items {
+            item.by = item.by.filter(|&by| by != id);
+        }
+    }
+}

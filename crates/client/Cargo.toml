@@ -8,9 +8,11 @@ publish.workspace = true
 
 [dependencies]
 lancenter-arena.workspace = true
+lancenter-derby.workspace = true
 lancenter-scrapyard.workspace = true
 lancenter-games.workspace = true
 lancenter-net.workspace = true
+lancenter-realtime.workspace = true
 lancenter-update.workspace = true
 arboard.workspace = true
 cpal.workspace = true

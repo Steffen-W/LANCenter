@@ -12,6 +12,7 @@ use crate::sound::MAX_VOLUME;
 const MAIN_FILE: &str = "settings.txt";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "voneinander unabhängige Schalter")]
 pub(crate) struct Settings {
     pub name: String,
     pub visible_in_lan: bool,
@@ -20,6 +21,8 @@ pub(crate) struct Settings {
     pub simple_graphics: bool,
     /// Von 0 bis [`MAX_VOLUME`].
     pub volume: u8,
+    /// Ob die Kamera in Blechschaden dem eigenen Auto folgt.
+    pub chase_camera: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +33,7 @@ impl Default for Settings {
             direct_only: false,
             simple_graphics: false,
             volume: MAX_VOLUME,
+            chase_camera: false,
         }
     }
 }
@@ -64,12 +68,13 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "name={}\nvisible_in_lan={}\ndirect_only={}\nsimple_graphics={}\nvolume={}\n",
+            "name={}\nvisible_in_lan={}\ndirect_only={}\nsimple_graphics={}\nvolume={}\nchase_camera={}\n",
             self.player_name(),
             self.visible_in_lan,
             self.direct_only,
             self.simple_graphics,
-            self.volume
+            self.volume,
+            self.chase_camera
         )
     }
 
@@ -91,6 +96,9 @@ impl Settings {
                 }
                 "volume" => {
                     settings.volume = value.parse().unwrap_or(settings.volume).min(MAX_VOLUME);
+                }
+                "chase_camera" => {
+                    settings.chase_camera = value.parse().unwrap_or(settings.chase_camera);
                 }
                 _ => {}
             }
@@ -117,6 +125,7 @@ mod tests {
             direct_only: true,
             simple_graphics: true,
             volume: 3,
+            chase_camera: true,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
     }

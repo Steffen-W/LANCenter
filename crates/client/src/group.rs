@@ -11,11 +11,12 @@ use macroquad::prelude::*;
 
 use crate::{
     games::{
-        arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen, ludo::LudoScreen,
-        scrapyard::Scrapyard,
+        arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen, derby::Derby,
+        ludo::LudoScreen, scrapyard::Scrapyard,
     },
     guide::guide,
     scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
+    settings::Settings,
     ui::{Align, Ui, presence_text, shortcut},
     version_label,
 };
@@ -46,6 +47,7 @@ pub(crate) struct GroupScreen {
     stored: bool,
     arena: Option<Arena>,
     scrapyard: Option<Scrapyard>,
+    derby: Option<Derby>,
     connect_four: ConnectFourScreen,
     chess: ChessScreen,
     ludo: LudoScreen,
@@ -74,6 +76,7 @@ impl GroupScreen {
             stored: !keep_previous,
             arena: None,
             scrapyard: None,
+            derby: None,
             connect_four: ConnectFourScreen::default(),
             chess: ChessScreen::default(),
             ludo: LudoScreen::default(),
@@ -106,6 +109,7 @@ impl GroupScreen {
     pub(crate) fn frame(
         &mut self,
         ui: &Ui,
+        settings: &mut Settings,
         clipboard: &mut Option<Clipboard>,
         profile: &Profile,
     ) -> Option<Outcome> {
@@ -129,11 +133,12 @@ impl GroupScreen {
         let unasked = newer.is_some_and(|(_, version)| version.updates_unasked(self.own));
         if let Some(key) = view.playing.or(watched).filter(|_| !unasked) {
             ui.scene("Spiel");
-            self.play(ui, &view, key);
+            self.play(ui, settings, &view, key);
             return None;
         }
         self.arena = None;
         self.scrapyard = None;
+        self.derby = None;
         self.escape_asked = None;
         if let Some(kind) = self.explained {
             if guide(kind).show(ui) {
@@ -160,7 +165,7 @@ impl GroupScreen {
 
     // ----- Laufendes Spiel -----
 
-    fn play(&mut self, ui: &Ui, view: &GroupView, key: MatchKey) {
+    fn play(&mut self, ui: &Ui, settings: &mut Settings, view: &GroupView, key: MatchKey) {
         if let Some(info) = view.match_info(key) {
             match &info.stage {
                 Stage::Arena => {
@@ -177,6 +182,15 @@ impl GroupScreen {
                     }
                     if let Some(yard) = &mut self.scrapyard {
                         yard.frame(ui, &mut self.group, view, (key, info));
+                    }
+                }
+                Stage::Derby => {
+                    if self.derby.as_ref().is_none_or(|derby| derby.id() != key.id) {
+                        self.derby = Some(Derby::new(key.id));
+                    }
+                    if let Some(derby) = &mut self.derby {
+                        let chase = &mut settings.chase_camera;
+                        derby.frame(ui, &mut self.group, view, (key, info), chase);
                     }
                 }
                 Stage::Board(board) => match board {
@@ -198,7 +212,7 @@ impl GroupScreen {
         let asked = self.escape_asked.is_some_and(recent);
         let running = view.playing.is_some()
             && view.match_info(key).is_some_and(|info| match &info.stage {
-                Stage::Arena | Stage::Scrapyard => true,
+                Stage::Arena | Stage::Scrapyard | Stage::Derby => true,
                 Stage::Board(board) => info.is_full() && !board.is_over(),
             });
         let mut back = false;
@@ -276,32 +290,32 @@ impl GroupScreen {
     }
 
     fn games(&mut self, ui: &Ui, view: &GroupView, top: f32) {
-        /// Unterkante der Tafel und Höhe eines laufenden Spiels, von denen immer
-        /// mindestens zwei zu sehen sind.
+        /// Unterkante der Tafel und Höhe eines laufenden Spiels. Auch unter einem Hinweis auf
+        /// ein Update bleibt Platz für zwei.
         const BOTTOM: f32 = 622.0;
         const MATCH: f32 = 46.0;
+        /// Die Spiele stehen in Spalten nebeneinander.
+        const COLUMNS: usize = 2;
+        const CELL: Vec2 = Vec2::new(360.0, 64.0);
+        const GAP: f32 = 10.0;
         ui.text("Spiel starten", 490.0, top + 34.0, 17.0, MUTED, Align::Left);
-        // Unter einem Hinweis auf ein Update rücken die Spiele zusammen.
-        let games = GameKind::ALL.len() as f32;
-        let space = BOTTOM - top - 48.0 - 40.0 - 2.0 * MATCH;
-        let pitch = (space / games).min(76.0);
-        let height = pitch - 10.0;
-        for (row, kind) in GameKind::ALL.into_iter().enumerate() {
-            let y = top + 48.0 + row as f32 * pitch;
+        for (index, kind) in GameKind::ALL.into_iter().enumerate() {
+            let x = 490.0 + (index % COLUMNS) as f32 * (CELL.x + GAP);
+            let y = top + 48.0 + (index / COLUMNS) as f32 * (CELL.y + GAP);
             let guide = guide(kind);
-            ui.panel(Rect::new(490.0, y, 730.0, height), FIELD);
-            ui.text(guide.name, 510.0, y + 0.42 * height, 20.0, TEXT, Align::Left);
-            ui.text(guide.summary, 510.0, y + 0.78 * height, 14.0, MUTED, Align::Left);
-            let button = |x| Rect::new(x, y + 0.18 * height, 124.0, 0.64 * height);
-            if ui.button(button(944.0), "Anleitung", true) {
+            ui.panel(Rect::new(x, y, CELL.x, CELL.y), FIELD);
+            ui.text(guide.name, x + 14.0, y + 27.0, 19.0, TEXT, Align::Left);
+            ui.text(guide.summary, x + 14.0, y + 51.0, 12.0, MUTED, Align::Left);
+            if ui.link(x + 172.0, y + 26.0, "Anleitung") {
                 self.explained = Some(kind);
             }
-            if ui.button(button(1080.0), "Starten", true) {
+            if ui.button(Rect::new(x + 252.0, y + 7.0, 100.0, 30.0), "Starten", true) {
                 self.group.start_match(kind);
             }
         }
 
-        let top = top + 48.0 + games * pitch;
+        let rows = GameKind::ALL.len().div_ceil(COLUMNS) as f32;
+        let top = top + 48.0 + rows * (CELL.y + GAP);
         ui.text("Laufende Spiele", 490.0, top + 28.0, 17.0, MUTED, Align::Left);
         if view.matches.is_empty() {
             ui.text("Gerade spielt niemand", 490.0, top + 62.0, 16.0, MUTED, Align::Left);
@@ -442,7 +456,7 @@ fn player_names(info: &MatchInfo) -> String {
             format!("{} und {} weitere", names.join(", "), info.players.len() - VISIBLE)
         }
         Stage::Board(_) => names.join(" gegen "),
-        Stage::Arena | Stage::Scrapyard => names.join(", "),
+        Stage::Arena | Stage::Scrapyard | Stage::Derby => names.join(", "),
     }
 }
 

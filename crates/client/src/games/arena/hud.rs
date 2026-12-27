@@ -1,8 +1,6 @@
 //! Tafeln und Texte über dem Spielfeld: Spielstand, Zeit, Ergebnis einer Runde.
 
-use lancenter_arena::{
-    ExtraKind, Level, PAUSE_TICKS, Phase, PlayerId, PlayerState, State, TICK_SECONDS,
-};
+use lancenter_arena::{ExtraKind, PAUSE_TICKS, Phase, PlayerId, PlayerState, State, TICK_SECONDS};
 use lancenter_net::{GroupView, MatchInfo, MatchKey};
 use macroquad::prelude::*;
 
@@ -11,7 +9,7 @@ use super::{
     render::Scenery,
 };
 use crate::{
-    games::realtime::{FIELD_MIDDLE, SIDEBAR, connection},
+    games::realtime::{BotControls, FIELD_MIDDLE, SIDEBAR, Wish, connection, level_name},
     scene::{
         Stage, ease_out,
         palette::{self, FIELD, GOOD, MUTED, TEXT, WARNING},
@@ -21,8 +19,6 @@ use crate::{
 
 /// Höhe einer Zeile des Spielstands. Acht Mitspieler passen so samt allem anderen in die Spalte.
 const ROW: f32 = 38.0;
-/// Höhe einer Zeile, mit der der Starter Bots holt oder wegschickt.
-const CONTROL: f32 = 26.0;
 /// Abstand zwischen den Tafeln und vom Rand einer Tafel zu ihrem Inhalt.
 const GAP: f32 = 12.0;
 const PADDING: f32 = 14.0;
@@ -47,21 +43,6 @@ impl Table<'_> {
 
     fn name(&self, id: PlayerId) -> &str {
         self.info.players.iter().find(|seat| seat.id == id).map_or("?", |seat| seat.name.as_str())
-    }
-}
-
-/// Was der Starter mit einem Klick an den Bots ändern will.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Wish {
-    AddBot(Level),
-    RemoveBot,
-}
-
-fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Easy => "leicht",
-        Level::Medium => "mittel",
-        Level::Hard => "schwer",
     }
 }
 
@@ -124,11 +105,8 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
 /// Spielstand und darunter, nur beim Starter, die Zeilen für Bots.
 fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     let rows = table.info.players.len() as f32;
-    let hosting = table.key.starter == table.view.me;
-    let add = hosting && !table.info.is_crowded();
-    let remove = hosting && table.info.players.iter().any(|seat| seat.bot().is_some());
-    let controls = f32::from(u8::from(add) + u8::from(remove)) * CONTROL;
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + controls);
+    let controls = BotControls::new(table.view, table.key, table.info);
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + controls.height());
     ui.card(area);
     ui.text("Spieler", area.x + PADDING, top + 27.0, 14.0, MUTED, Align::Left);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
@@ -175,22 +153,7 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
         }
     }
 
-    let mut wish = None;
-    let mut line = top + 40.0 + rows * ROW + 20.0;
-    if add {
-        ui.text("Bot hinzufügen:", area.x + PADDING, line, 12.0, MUTED, Align::Left);
-        // Ein Klick auf die Stufe holt ihn; so braucht die Wahl keinen eigenen Schalter.
-        for (level, x) in Level::ALL.into_iter().zip([113.0, 158.0, 206.0]) {
-            if ui.link(area.x + x, line, level_name(level)) {
-                wish = Some(Wish::AddBot(level));
-            }
-        }
-        line += CONTROL;
-    }
-    if remove && ui.link(area.x + PADDING, line, "Bot entfernen") {
-        wish = Some(Wish::RemoveBot);
-    }
-    (area.bottom(), wish)
+    (area.bottom(), controls.show(ui, top + 40.0 + rows * ROW))
 }
 
 /// Was die eigene Figur gesammelt hat, in den Farben der Extras auf dem Feld.

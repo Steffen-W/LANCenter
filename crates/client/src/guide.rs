@@ -26,6 +26,7 @@ pub(crate) fn guide(kind: GameKind) -> &'static Guide {
         GameKind::Board(BoardKind::Ludo) => &LUDO,
         GameKind::Arena => &ARENA,
         GameKind::Scrapyard => &SCRAPYARD,
+        GameKind::Derby => &DERBY,
     }
 }
 
@@ -93,7 +94,7 @@ const ARENA: Guide = Guide {
 
 const SCRAPYARD: Guide = Guide {
     name: "Schrottwache",
-    summary: "1 bis 8 Spieler gemeinsam gegen Wellen von Maschinen",
+    summary: "1 bis 8 Spieler gemeinsam gegen Maschinenwellen",
     goal: &[
         "Haltet den Hof, solange es geht. Abschüsse in schneller Folge ergeben eine Serie:",
         "Sie vervielfacht die Punkte und schaltet neue Waffen frei.",
@@ -110,6 +111,29 @@ const SCRAPYARD: Guide = Guide {
         "Grüne Kisten füllen Munition auf. Leuchtende Superkisten bringen ein Geschütz, einen",
         "Bombenregen oder die Atombombe, die alle Maschinen auf dem Hof zerstört.",
         "Jede fünfte Welle führt ein Schredder an. Raus aus den roten Markierungen!",
+    ],
+};
+
+const DERBY: Guide = Guide {
+    name: "Blechschaden",
+    summary: "Bis zu 8 Spieler rammen sich, auch mit Bots",
+    goal: &[
+        "Rammt die anderen, bis nur noch ein Auto fährt oder die Zeit um ist. Punkte gibt es",
+        "für angerichteten Schaden, für jeden Abschuss und für den Letzten, der noch fährt.",
+    ],
+    controls: &[
+        ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
+        ("Leertaste", "Handbremse: Das Heck bricht aus"),
+        ("Umschalt", "Nitro zünden"),
+        ("1 bis 3 oder Mausklick", "leichtes, mittleres oder schweres Auto für den nächsten Start"),
+        ("C", "zwischen Übersicht und mitfahrender Kamera wechseln"),
+    ],
+    tips: &[
+        "Triff die Seite oder das Heck der anderen. Deine Front hält am meisten aus.",
+        "Nitro gibt es fürs Rammen, Driften und Zerstören.",
+        "Fässer explodieren bei einem harten Treffer und reißen andere Fässer mit.",
+        "Wer zu lange niemanden rammt, wird gewarnt und verliert dann Zustand.",
+        "Bots holt rechts unter dem Spielstand, wer das Spiel gestartet hat.",
     ],
 };
 

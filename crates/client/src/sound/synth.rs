@@ -282,6 +282,81 @@ fn recipe(sound: Sound) -> (f32, Vec<Layer>) {
         Sound::Lost => (0.4, melody([392.0, 370.0, 349.0, 262.0], 0.19)),
         Sound::Drawn => (0.35, melody([440.0, 523.0, 440.0, 523.0], 0.16)),
         Sound::Choice => (0.2, vec![L::sine(1050.0, 1180.0, 0.07, 1.0)]),
+        // Der Stoß, darüber das verstimmte Nachklingen des Blechs und ein loses Teil.
+        Sound::Crash => (
+            0.65,
+            vec![
+                L::noise(3800.0, 250.0, 0.26, 1.0),
+                L::sine(120.0, 45.0, 0.3, 0.9),
+                L::sine(523.0, 505.0, 0.34, 0.3),
+                L::sine(847.0, 820.0, 0.28, 0.25),
+                L::sine(1390.0, 1350.0, 0.22, 0.2),
+                L::noise(5000.0, 1500.0, 0.09, 0.35).after(0.12),
+            ],
+        ),
+        Sound::Bump => {
+            (0.4, vec![L::sine(125.0, 62.0, 0.15, 1.0), L::noise(450.0, 120.0, 0.09, 0.6)])
+        }
+        // Bretter reißen nacheinander, dazwischen klappert Holz.
+        Sound::Splinter => {
+            let crack = |level| L::noise(6000.0, 1300.0, 0.045, level);
+            let knock = |pitch| L::sine(pitch, 0.75 * pitch, 0.06, 0.6);
+            (
+                0.45,
+                vec![
+                    crack(1.0),
+                    knock(430.0),
+                    crack(0.8).after(0.05),
+                    knock(690.0).after(0.07),
+                    crack(0.6).after(0.11),
+                    knock(560.0).after(0.16),
+                    crack(0.35).after(0.2),
+                ],
+            )
+        }
+        // Gummi federt zurück: Der Ton steigt, statt wie bei einem Schlag zu fallen.
+        Sound::TyreBounce => (
+            0.35,
+            vec![
+                L::sine(105.0, 210.0, 0.2, 1.0),
+                L::sine(230.0, 440.0, 0.13, 0.4),
+                L::noise(600.0, 200.0, 0.04, 0.4),
+            ],
+        ),
+        // Zündung, dann faucht die Düse auf.
+        Sound::Boost => (
+            0.4,
+            vec![
+                L::noise(1500.0, 300.0, 0.1, 0.7),
+                L::sine(85.0, 170.0, 0.5, 0.6).held(),
+                L::noise(500.0, 5000.0, 0.7, 1.0).held().after(0.04),
+            ],
+        ),
+        // Aufprall, der Motor stirbt ab, Teile fallen zu Boden.
+        Sound::CarWrecked => {
+            let clank = |pitch, level| L::sine(pitch, 0.95 * pitch, 0.16, level);
+            (
+                0.85,
+                vec![
+                    L::noise(3000.0, 150.0, 0.5, 1.0),
+                    L::sine(90.0, 30.0, 0.8, 1.0),
+                    L::noise(400.0, 80.0, 1.2, 0.4),
+                    L::saw(190.0, 38.0, 1.0, 0.45).held().after(0.1),
+                    clank(610.0, 0.3).after(0.3),
+                    clank(980.0, 0.25).after(0.47),
+                    clank(740.0, 0.2).after(0.72),
+                ],
+            )
+        }
+        Sound::Beep => (0.28, vec![L::sine(660.0, 660.0, 0.16, 1.0).held()]),
+        // Eine Oktave über dem Countdown und länger.
+        Sound::Go => (
+            0.36,
+            vec![
+                L::sine(1320.0, 1320.0, 0.55, 1.0).held(),
+                L::sine(660.0, 660.0, 0.55, 0.5).held(),
+            ],
+        ),
     }
 }
 
@@ -299,7 +374,7 @@ fn melody(pitches: [f32; 4], step: f32) -> Vec<Layer> {
 }
 
 /// Anteil des Neuen je Abtastwert für einen Tiefpass erster Ordnung.
-fn low_pass(cutoff: f32, rate: f32) -> f32 {
+pub(super) fn low_pass(cutoff: f32, rate: f32) -> f32 {
     1.0 - (-TAU * cutoff / rate).exp()
 }
 

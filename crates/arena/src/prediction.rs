@@ -1,8 +1,8 @@
 //! Vorhersage der eigenen Bewegung.
 
-use crate::{GRID_HEIGHT, GRID_WIDTH, Input, Obstacles, PlayerId, Position, State, step};
+use crate::{Input, Obstacles, PlayerId, Position, State, step};
 
-pub type Predictor = lancenter_realtime::Predictor<Motion, GRID_WIDTH, GRID_HEIGHT>;
+pub type Predictor = lancenter_realtime::Predictor<Motion>;
 
 /// Eigene Geschwindigkeit und Hindernisse aus dem letzten Zustand.
 #[derive(Debug, Default)]
@@ -11,7 +11,8 @@ pub struct Motion {
     obstacles: Obstacles,
 }
 
-impl lancenter_realtime::Motion<GRID_WIDTH, GRID_HEIGHT> for Motion {
+impl lancenter_realtime::Motion for Motion {
+    type Body = Position;
     type State = State;
     type Input = Input;
 

@@ -1,0 +1,70 @@
+//! Regeln und Echtzeitlogik von „Blechschaden“, bewusst ohne Netzwerk und Grafik.
+//!
+//! Autos rammen einander in einer Arena, bis eines übrig bleibt oder die Zeit um ist.
+//! Punkte gibt es für angerichteten Schaden. Aufbau wie bei der Bombenarena: Der
+//! ausrichtende Rechner simuliert verbindlich ([`World`]) und verschickt den Zustand
+//! ([`Snapshot`]). Jeder Mitspieler sagt sein eigenes Auto voraus ([`Predictor`]) und stellt
+//! alles andere geglättet dar ([`Interpolator`]). Zusammenstöße entscheidet allein der
+//! ausrichtende Rechner.
+//!
+//! Längen und Positionen zählen in Kacheln wie in den anderen Spielen, auch wenn Autos
+//! sich frei bewegen; `(0, 0)` liegt oben links. Winkel sind im Bogenmaß: 0 zeigt nach
+//! rechts (+x), ein Viertelkreis nach unten (+y).
+
+mod body;
+mod bot;
+mod class;
+mod contact;
+mod field;
+mod input;
+mod interpolation;
+mod prediction;
+mod state;
+mod world;
+
+pub(crate) use lancenter_realtime::TICK_RATE;
+pub use lancenter_realtime::{Level, MAX_INPUTS_PER_PACKET, PlayerId, TICK_SECONDS};
+
+pub use body::{Body, CAR_LENGTH, CAR_WIDTH, turn_between};
+pub use bot::Bot;
+pub use class::CarClass;
+pub use field::{CHAMFER, Layout, Pillar, Position};
+pub use input::{Input, InputPacket, InputQueue};
+pub use interpolation::Interpolator;
+pub use prediction::Predictor;
+pub use state::{
+    CarState, Dents, Event, EventKind, Phase, Prop, PropKind, Side, Snapshot, Spot, State,
+};
+pub use world::World;
+
+/// Jeder zweite Schritt wird verschickt, also 30 Zustände pro Sekunde.
+pub const TICKS_PER_SNAPSHOT: u32 = 2;
+
+pub const GRID_WIDTH: u8 = 32;
+pub const GRID_HEIGHT: u8 = 20;
+
+pub const MAX_PLAYERS: usize = 8;
+// Obergrenzen, damit ein Zustand in ein Datagramm von 1000 Bytes passt.
+pub const MAX_PROPS: usize = 40;
+pub const MAX_EVENTS: usize = 12;
+
+/// Zustand eines unbeschädigten Autos und voller Nitrotank.
+pub const FULL_HEALTH: u8 = 100;
+pub const FULL_NITRO: u8 = 100;
+
+/// Vor dem Start stehen alle still (3 s).
+pub const COUNTDOWN_TICKS: u16 = 3 * TICK_RATE as u16;
+/// Zeitlimit einer Runde (2 min).
+pub const ROUND_TICKS: u16 = 120 * TICK_RATE as u16;
+/// Pause nach einer Runde, in der das Ergebnis zu sehen ist (5 s).
+pub const PAUSE_TICKS: u16 = 5 * TICK_RATE as u16;
+
+/// Zehntelsekunden, die jemand ohne Treffer bleiben darf, siehe [`CarState::patience`].
+pub const FULL_PATIENCE: u8 = 180;
+/// Ab diesem Rest wird gewarnt.
+pub const LOW_PATIENCE: u8 = 40;
+
+/// Punkte für einen Abschuss und für den, der als Letzter noch fährt. Dazu kommt ein Punkt
+/// je Prozent Schaden an anderen.
+pub const WRECK_POINTS: u16 = 25;
+pub const SURVIVOR_POINTS: u16 = 50;

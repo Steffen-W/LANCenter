@@ -29,7 +29,7 @@ fn connect<const N: usize>(devices: &[Device; N]) -> [Group; N] {
 fn board(info: &MatchInfo) -> &Board {
     match &info.stage {
         Stage::Board(board) => board,
-        Stage::Arena | Stage::Scrapyard => panic!("kein Brettspiel"),
+        Stage::Arena | Stage::Scrapyard | Stage::Derby => panic!("kein Brettspiel"),
     }
 }
 
@@ -412,6 +412,61 @@ fn scrapyard_moves_everyone_and_continues_after_an_interruption() {
 
     b.interrupt();
     wait_match(&a, "Platz frei", |info| info.players.len() == 1);
+    let me = id(&a);
+    newest(&mut b, key, me);
+    assert_eq!(b.view().playing, Some(key));
+}
+
+#[test]
+fn derby_moves_everyone_with_bots_and_continues_after_an_interruption() {
+    use lancenter_derby as derby;
+
+    /// Der neueste Zustand mit diesem Platz.
+    fn newest(group: &mut Group, key: MatchKey, id: PlayerId) -> derby::Snapshot {
+        wait_for("Zustand von Blechschaden", || {
+            std::iter::from_fn(|| group.poll_derby_snapshot())
+                .filter(|(match_id, _)| *match_id == key.id)
+                .map(|(_, snapshot)| snapshot)
+                .last()
+                .filter(|snapshot| snapshot.state.car(id).is_some())
+        })
+    }
+
+    let devices = ["A", "B"].map(Device::new);
+    let [mut a, mut b] = connect(&devices);
+    a.start_match(GameKind::Derby);
+    let (key, _) = wait_match(&b, "Blechschaden", |info| info.kind() == GameKind::Derby);
+    b.join_match(key);
+    let id = |group: &Group| {
+        let there = |info: &MatchInfo| info.seat(devices[1].id()).is_some();
+        let (_, info) = wait_match(group, "beide da", there);
+        info.seat(devices[1].id()).unwrap().id
+    };
+    let me = id(&b);
+    a.add_bot(Level::Easy);
+    let (_, info) = wait_match(&b, "Bot da", |info| info.players.len() == 3);
+    assert_eq!(info.players[2].bot(), Some(Level::Easy));
+    newest(&mut b, key, info.players[2].id);
+
+    // Vor dem Start steht das Auto, aber die Wahl des nächsten kommt schon an.
+    let class = |snapshot: &derby::Snapshot| snapshot.state.car(me).unwrap().next_class;
+    let before = class(&newest(&mut a, key, me));
+    let wish = derby::CarClass::ALL.into_iter().find(|&class| class != before).unwrap();
+    let input = derby::Input::default().with_class(wish);
+    for newest in 1..=12 {
+        b.send_derby_input(
+            key.id,
+            derby::InputPacket { newest, inputs: vec![input; newest as usize] },
+        );
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let seen = wait_for("Bestätigung", || {
+        Some(newest(&mut b, key, me)).filter(|snapshot| snapshot.acknowledged_input == 12)
+    });
+    assert_eq!((class(&seen), class(&newest(&mut a, key, me))), (wish, wish));
+
+    b.interrupt();
+    wait_match(&a, "Platz frei", |info| info.players.len() == 2);
     let me = id(&a);
     newest(&mut b, key, me);
     assert_eq!(b.view().playing, Some(key));

@@ -6,9 +6,10 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use lancenter_arena::{self as arena, Bot, Level};
+use lancenter_arena as arena;
+use lancenter_derby as derby;
 use lancenter_games::{Board, BoardKind, Side};
-use lancenter_realtime::{InputPacket, InputQueue, PlayerId, Snapshot, World};
+use lancenter_realtime::{InputPacket, InputQueue, Level, PlayerId, Snapshot, World};
 use lancenter_scrapyard as scrapyard;
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +22,13 @@ use crate::{
 /// So lange bleibt der Platz am Brett nach einem Verbindungsabbruch reserviert.
 pub(crate) const RESERVATION: Duration = Duration::from_secs(45);
 
-/// Namen der Bots, einer je Platz neben dem Starter. Die Vorsilbe verrät sie überall,
-/// wo Namen stehen.
+/// Namen der Bots, einer je Platz neben dem Starter; mehr Plätze hat kein Spiel mit Bots. Die
+/// Vorsilbe verrät sie überall, wo Namen stehen.
 const BOT_NAMES: [&str; arena::MAX_PLAYERS - 1] =
     ["Bot Ada", "Bot Ben", "Bot Cleo", "Bot Dirk", "Bot Eva", "Bot Finn", "Bot Gila"];
+
+// Sonst ließe sich dort nicht jeder Platz mit einem Bot füllen.
+const _: () = assert!(derby::MAX_PLAYERS <= arena::MAX_PLAYERS);
 
 /// Zufällige Nummer eines Spiels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,15 +41,18 @@ pub enum GameKind {
     Arena,
     /// Echtzeitspiel aus `lancenter-scrapyard`.
     Scrapyard,
+    /// Echtzeitspiel aus `lancenter-derby`.
+    Derby,
 }
 
 impl GameKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Board(BoardKind::ConnectFour),
         Self::Board(BoardKind::Chess),
         Self::Board(BoardKind::Ludo),
         Self::Arena,
         Self::Scrapyard,
+        Self::Derby,
     ];
 
     pub fn max_players(self) -> usize {
@@ -53,6 +60,15 @@ impl GameKind {
             Self::Board(kind) => kind.max_players(),
             Self::Arena => arena::MAX_PLAYERS,
             Self::Scrapyard => scrapyard::MAX_PLAYERS,
+            Self::Derby => derby::MAX_PLAYERS,
+        }
+    }
+
+    /// Ob der Starter freie Plätze mit Bots füllen kann.
+    pub fn has_bots(self) -> bool {
+        match self {
+            Self::Board(_) | Self::Scrapyard => false,
+            Self::Arena | Self::Derby => true,
         }
     }
 }
@@ -100,6 +116,8 @@ pub enum Stage {
     Arena,
     /// Wie [`Self::Arena`].
     Scrapyard,
+    /// Wie [`Self::Arena`].
+    Derby,
 }
 
 /// Öffentlicher Stand eines Spiels. Damit kann jedes Mitglied auch zusehen.
@@ -116,6 +134,7 @@ impl MatchInfo {
             Stage::Board(board) => GameKind::Board(board.kind()),
             Stage::Arena => GameKind::Arena,
             Stage::Scrapyard => GameKind::Scrapyard,
+            Stage::Derby => GameKind::Derby,
         }
     }
 
@@ -123,7 +142,7 @@ impl MatchInfo {
     pub fn turn(&self) -> Option<u16> {
         match &self.stage {
             Stage::Board(board) => Some(board.turn()),
-            Stage::Arena | Stage::Scrapyard => None,
+            Stage::Arena | Stage::Scrapyard | Stage::Derby => None,
         }
     }
 
@@ -169,7 +188,7 @@ impl MatchInfo {
         let bots = self.players.iter().any(|seat| seat.bot().is_some());
         self.players.len() <= self.kind().max_players()
             && self.starter() == Some(starter)
-            && (self.kind() == GameKind::Arena || !bots)
+            && (self.kind().has_bots() || !bots)
     }
 }
 
@@ -189,21 +208,20 @@ pub(crate) struct Hosted {
     pub info: MatchInfo,
     /// `None` am Brett.
     realtime: Option<Realtime>,
-    /// Bots der Bombenarena. Sie rechnen hier mit und brauchen kein Netz.
-    bots: BTreeMap<PlayerId, Bot>,
 }
 
 impl Hosted {
     pub(crate) fn new(kind: GameKind, starter: MemberId, name: PlayerName) -> Self {
         let (stage, realtime) = match kind {
             GameKind::Board(kind) => (Stage::Board(Board::new(kind, Side::One)), None),
-            GameKind::Arena => (Stage::Arena, Some(Realtime::Arena(Simulation::new()))),
+            GameKind::Arena => (Stage::Arena, Some(Realtime::Arena(Staffed::new()))),
             GameKind::Scrapyard => {
                 (Stage::Scrapyard, Some(Realtime::Scrapyard(Box::new(Simulation::new()))))
             }
+            GameKind::Derby => (Stage::Derby, Some(Realtime::Derby(Staffed::new()))),
         };
         let info = MatchInfo { id: MatchId(rand::random()), players: Vec::new(), stage };
-        let mut hosted = Self { info, realtime, bots: BTreeMap::new() };
+        let mut hosted = Self { info, realtime };
         hosted.join(starter, name);
         hosted
     }
@@ -280,7 +298,7 @@ impl Hosted {
         Outcome::Changed
     }
 
-    /// Bots setzt nur der Starter ein, und nur in der Arena.
+    /// Bots setzt nur der Starter ein, und nur in Spielen, die sie kennen.
     fn add_bot(&mut self, from: MemberId, level: Level) -> Outcome {
         if self.info.starter() != Some(from) || self.info.is_crowded() {
             return Outcome::Unchanged;
@@ -288,9 +306,9 @@ impl Hosted {
         // Nur unter Bots: Ein Mensch, der sich so nennt, nimmt keinem den Namen weg.
         let bots = || self.info.players.iter().filter(|seat| seat.bot().is_some());
         let name = BOT_NAMES.iter().find(|&&name| bots().all(|seat| seat.name.as_str() != name));
-        let Some(Realtime::Arena(arena)) = &mut self.realtime else { return Outcome::Unchanged };
-        let (Some(&name), Some(id)) = (name, arena.seat()) else { return Outcome::Unchanged };
-        self.bots.insert(id, Bot::new(level, rand::random()));
+        let Some(&name) = name else { return Outcome::Unchanged };
+        let id = self.realtime.as_mut().and_then(|realtime| realtime.add_bot(level));
+        let Some(id) = id else { return Outcome::Unchanged };
         self.info.players.push(Seat { id, occupant: Occupant::Bot(level), name: name.into() });
         Outcome::Changed
     }
@@ -312,7 +330,6 @@ impl Hosted {
         if let Some(realtime) = &mut self.realtime {
             realtime.leave(seat.id);
         }
-        self.bots.remove(&seat.id);
         true
     }
 
@@ -339,7 +356,7 @@ impl Hosted {
     fn board(&mut self) -> Option<&mut Board> {
         match &mut self.info.stage {
             Stage::Board(board) => Some(board),
-            Stage::Arena | Stage::Scrapyard => None,
+            Stage::Arena | Stage::Scrapyard | Stage::Derby => None,
         }
     }
 
@@ -369,10 +386,13 @@ impl Hosted {
         let Some(id) = self.info.seat(from).map(|seat| seat.id) else { return };
         match (&mut self.realtime, packet) {
             (Some(Realtime::Arena(arena)), Packet::ArenaInput { input, .. }) => {
-                arena.input(id, input);
+                arena.simulation.input(id, input);
             }
             (Some(Realtime::Scrapyard(yard)), Packet::ScrapyardInput { input, .. }) => {
                 yard.input(id, input);
+            }
+            (Some(Realtime::Derby(derby)), Packet::DerbyInput { input, .. }) => {
+                derby.simulation.input(id, input);
             }
             _ => {}
         }
@@ -384,20 +404,10 @@ impl Hosted {
         let packets = match &mut self.realtime {
             None => Vec::new(),
             Some(Realtime::Arena(arena)) => {
-                let bots = &mut self.bots;
-                // Jeder Bot sieht denselben Stand und gibt wie ein Mensch eine Eingabe je Schritt.
-                let steer = |world: &mut arena::World| {
-                    if bots.is_empty() {
-                        return;
-                    }
-                    let state = world.state();
-                    for (&id, bot) in bots {
-                        if let Some(player) = state.player(id) {
-                            world.apply(id, bot.step(&state, id, player.position));
-                        }
-                    }
-                };
-                arena.tick(steer, |snapshot| Packet::ArenaSnapshot { id, snapshot })
+                arena.tick(|snapshot| Packet::ArenaSnapshot { id, snapshot })
+            }
+            Some(Realtime::Derby(derby)) => {
+                derby.tick(|snapshot| Packet::DerbySnapshot { id, snapshot })
             }
             Some(Realtime::Scrapyard(yard)) => {
                 yard.tick(|_| {}, |snapshot| Packet::ScrapyardSnapshot { id, snapshot })
@@ -410,15 +420,17 @@ impl Hosted {
 
 /// Verbindliche Simulation eines Echtzeitspiels.
 enum Realtime {
-    Arena(Simulation<arena::World>),
+    Arena(Staffed<arena::World, arena::Bot>),
     Scrapyard(Box<Simulation<scrapyard::World>>),
+    Derby(Staffed<derby::World, derby::Bot>),
 }
 
 impl Realtime {
     fn join(&mut self) -> Option<PlayerId> {
         match self {
-            Self::Arena(arena) => arena.join(),
+            Self::Arena(arena) => arena.simulation.join(),
             Self::Scrapyard(yard) => yard.join(),
+            Self::Derby(derby) => derby.simulation.join(),
         }
     }
 
@@ -426,7 +438,85 @@ impl Realtime {
         match self {
             Self::Arena(arena) => arena.leave(id),
             Self::Scrapyard(yard) => yard.leave(id),
+            Self::Derby(derby) => derby.leave(id),
         }
+    }
+
+    /// `None`, wenn das Spiel keine Bots kennt oder voll ist.
+    fn add_bot(&mut self, level: Level) -> Option<PlayerId> {
+        match self {
+            Self::Arena(arena) => arena.add_bot(level),
+            Self::Scrapyard(_) => None,
+            Self::Derby(derby) => derby.add_bot(level),
+        }
+    }
+}
+
+/// Computergegner eines Spiels.
+trait Robot<W: World> {
+    fn new(level: Level, seed: u64) -> Self;
+
+    /// Eingabe für den nächsten Schritt; `None`, wenn der Bot im Spiel nicht vorkommt.
+    fn steer(&mut self, state: &W::State, me: PlayerId) -> Option<W::Input>;
+}
+
+impl Robot<arena::World> for arena::Bot {
+    fn new(level: Level, seed: u64) -> Self {
+        Self::new(level, seed)
+    }
+
+    fn steer(&mut self, state: &arena::State, me: PlayerId) -> Option<arena::Input> {
+        Some(self.step(state, me, state.player(me)?.position))
+    }
+}
+
+impl Robot<derby::World> for derby::Bot {
+    fn new(level: Level, seed: u64) -> Self {
+        Self::new(level, seed)
+    }
+
+    fn steer(&mut self, state: &derby::State, me: PlayerId) -> Option<derby::Input> {
+        Some(self.step(state, me, state.car(me)?.body))
+    }
+}
+
+/// Echtzeitspiel, in dem auch Bots sitzen. Sie rechnen hier mit und brauchen kein Netz.
+struct Staffed<W: World, B> {
+    simulation: Simulation<W>,
+    bots: BTreeMap<PlayerId, B>,
+}
+
+impl<W: World, B: Robot<W>> Staffed<W, B> {
+    fn new() -> Self {
+        Self { simulation: Simulation::new(), bots: BTreeMap::new() }
+    }
+
+    fn add_bot(&mut self, level: Level) -> Option<PlayerId> {
+        let id = self.simulation.seat()?;
+        self.bots.insert(id, B::new(level, rand::random()));
+        Some(id)
+    }
+
+    fn leave(&mut self, id: PlayerId) {
+        self.simulation.leave(id);
+        self.bots.remove(&id);
+    }
+
+    fn tick(&mut self, pack: impl Fn(Snapshot<W::State>) -> Packet) -> Vec<(PlayerId, Packet)> {
+        let bots = &mut self.bots;
+        // Jeder Bot sieht denselben Stand und gibt wie ein Mensch eine Eingabe je Schritt.
+        let steer = |world: &mut W| {
+            if bots.is_empty() {
+                return;
+            }
+            let state = world.state();
+            for (&id, bot) in bots {
+                if let Some(input) = bot.steer(&state, id) {
+                    world.apply(id, input);
+                }
+            }
+        };
+        self.simulation.tick(steer, pack)
     }
 }
 
@@ -497,7 +587,7 @@ impl<W: World> Simulation<W> {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use lancenter_arena::{FUSE_TICKS, Input, Level, Phase};
+    use lancenter_arena::{FUSE_TICKS, Input, Phase};
     use lancenter_games::{Ludo, Move, Status, chess, ludo};
 
     use super::*;
@@ -520,7 +610,7 @@ mod tests {
     fn board(hosted: &Hosted) -> &Board {
         match &hosted.info.stage {
             Stage::Board(board) => board,
-            Stage::Arena | Stage::Scrapyard => panic!("kein Brettspiel"),
+            Stage::Arena | Stage::Scrapyard | Stage::Derby => panic!("kein Brettspiel"),
         }
     }
 
@@ -531,6 +621,16 @@ mod tests {
             other => panic!("{other:?}"),
         };
         hosted.tick().into_iter().map(unpack).collect()
+    }
+
+    /// Rechnet bis zum nächsten verschickten Zustand von Blechschaden.
+    fn derby_states(hosted: &mut Hosted) -> Vec<(MemberId, derby::Snapshot)> {
+        let unpack = |(member, packet)| match packet {
+            Packet::DerbySnapshot { snapshot, .. } => (member, snapshot),
+            other => panic!("{other:?}"),
+        };
+        let packets = std::iter::repeat_with(|| hosted.tick()).find(|sent| !sent.is_empty());
+        packets.unwrap().into_iter().map(unpack).collect()
     }
 
     /// Rechnet bis zum nächsten verschickten Zustand von Schrottwache.
@@ -864,66 +964,79 @@ mod tests {
         hosted.info.players.iter().filter_map(Seat::bot).collect()
     }
 
+    /// Echtzeitspiele, in denen Bots freie Plätze füllen.
+    const STAFFED: [GameKind; 2] = [GameKind::Arena, GameKind::Derby];
+
     #[test]
-    fn only_the_starter_sets_bots_and_only_in_the_arena() {
-        let (a, b) = (member(), member());
-        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
-        ask(&mut hosted, b, Request::Join);
-        assert_eq!(ask(&mut hosted, b, Request::AddBot(Level::Hard)), Outcome::Unchanged);
-        assert_eq!(ask(&mut hosted, member(), Request::AddBot(Level::Hard)), Outcome::Unchanged);
-        assert_eq!(bots(&hosted), []);
-        for level in Level::ALL {
-            assert_eq!(ask(&mut hosted, a, Request::AddBot(level)), Outcome::Changed);
-        }
-        assert_eq!(bots(&hosted), Level::ALL);
-        let names: Vec<_> = hosted.info.players.iter().map(|seat| seat.name.as_str()).collect();
-        assert_eq!(names, ["A", "X", "Bot Ada", "Bot Ben", "Bot Cleo"]);
-        assert!(hosted.info.is_plausible(a));
+    fn only_the_starter_sets_bots() {
+        for kind in STAFFED {
+            let (a, b) = (member(), member());
+            let mut hosted = Hosted::new(kind, a, "A".into());
+            ask(&mut hosted, b, Request::Join);
+            for stranger in [b, member()] {
+                let refused = ask(&mut hosted, stranger, Request::AddBot(Level::Hard));
+                assert_eq!(refused, Outcome::Unchanged);
+            }
+            assert_eq!(bots(&hosted), []);
+            for level in Level::ALL {
+                assert_eq!(ask(&mut hosted, a, Request::AddBot(level)), Outcome::Changed);
+            }
+            assert_eq!(bots(&hosted), Level::ALL);
+            let names: Vec<_> = hosted.info.players.iter().map(|seat| seat.name.as_str()).collect();
+            assert_eq!(names, ["A", "X", "Bot Ada", "Bot Ben", "Bot Cleo"]);
+            assert!(hosted.info.is_plausible(a));
 
-        assert_eq!(ask(&mut hosted, b, Request::RemoveBot), Outcome::Unchanged);
-        assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Changed);
-        // Der zuletzt gekommene geht; sein Name ist danach wieder frei.
-        assert_eq!(bots(&hosted), [Level::Easy, Level::Medium]);
-        assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Easy)), Outcome::Changed);
-        assert_eq!(hosted.info.players[4].name.as_str(), "Bot Cleo");
-        for _ in 0..3 {
+            assert_eq!(ask(&mut hosted, b, Request::RemoveBot), Outcome::Unchanged);
             assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Changed);
+            // Der zuletzt gekommene geht; sein Name ist danach wieder frei.
+            assert_eq!(bots(&hosted), [Level::Easy, Level::Medium]);
+            assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Easy)), Outcome::Changed);
+            assert_eq!(hosted.info.players[4].name.as_str(), "Bot Cleo");
+            for _ in 0..3 {
+                assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Changed);
+            }
+            assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Unchanged);
+            assert_eq!(hosted.info.players.len(), 2);
         }
-        assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Unchanged);
-        assert_eq!(hosted.info.players.len(), 2);
+    }
 
-        let mut board = Hosted::new(CONNECT_FOUR, a, "A".into());
-        assert_eq!(ask(&mut board, a, Request::AddBot(Level::Easy)), Outcome::Unchanged);
-        assert_eq!(board.info.players.len(), 1);
+    #[test]
+    fn other_games_know_no_bots() {
+        for kind in GameKind::ALL.into_iter().filter(|kind| !STAFFED.contains(kind)) {
+            let a = member();
+            let mut hosted = Hosted::new(kind, a, "A".into());
+            let refused = ask(&mut hosted, a, Request::AddBot(Level::Easy));
+            assert_eq!(refused, Outcome::Unchanged, "{kind:?}");
+            assert_eq!(hosted.info.players.len(), 1);
+        }
     }
 
     #[test]
     fn a_bot_makes_room_for_a_human() {
-        let a = member();
-        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
-        for _ in 1..arena::MAX_PLAYERS {
-            assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Changed);
-        }
-        assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Unchanged);
-        assert!(hosted.info.is_crowded() && !hosted.info.is_full());
+        for kind in STAFFED {
+            let (a, seats) = (member(), kind.max_players());
+            let mut hosted = Hosted::new(kind, a, "A".into());
+            for _ in 1..seats {
+                assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Changed);
+            }
+            assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Medium)), Outcome::Unchanged);
+            assert!(hosted.info.is_crowded() && !hosted.info.is_full());
 
-        for left in (0..arena::MAX_PLAYERS - 1).rev() {
-            let human = member();
-            assert_eq!(ask(&mut hosted, human, Request::Join), Outcome::Changed);
-            assert!(hosted.info.seat(human).is_some());
-            assert_eq!(
-                (bots(&hosted).len(), hosted.info.players.len()),
-                (left, arena::MAX_PLAYERS)
-            );
-            assert!(hosted.info.is_plausible(a));
+            for left in (0..seats - 1).rev() {
+                let human = member();
+                assert_eq!(ask(&mut hosted, human, Request::Join), Outcome::Changed);
+                assert!(hosted.info.seat(human).is_some());
+                assert_eq!((bots(&hosted).len(), hosted.info.players.len()), (left, seats));
+                assert!(hosted.info.is_plausible(a));
+            }
+            // Jeder Platz hat eine eigene Figur.
+            let mut ids: Vec<_> = hosted.info.players.iter().map(|seat| seat.id).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), seats);
+            assert!(hosted.info.is_full());
+            assert_eq!(ask(&mut hosted, member(), Request::Join), Outcome::Refused);
         }
-        // Jeder Platz hat eine eigene Figur.
-        let mut ids: Vec<_> = hosted.info.players.iter().map(|seat| seat.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), arena::MAX_PLAYERS);
-        assert!(hosted.info.is_full());
-        assert_eq!(ask(&mut hosted, member(), Request::Join), Outcome::Refused);
     }
 
     #[test]
@@ -964,6 +1077,67 @@ mod tests {
     }
 
     #[test]
+    fn derby_tells_everyone_the_same_and_goes_on_without_a_player() {
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Derby, a, "A".into());
+        assert_eq!(derby_states(&mut hosted)[0].1.state.phase, derby::Phase::Free);
+        assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Changed);
+        assert!(hosted.is_realtime());
+        let sent = (0..60).filter(|_| !hosted.tick().is_empty()).count();
+        assert_eq!(sent as u32, 60 / derby::TICKS_PER_SNAPSHOT);
+
+        let id = hosted.info.id;
+        let input = InputPacket { newest: 1, inputs: vec![derby::Input::new(1.0, 0.0)] };
+        // Eingaben eines anderen Spiels und der falschen Art zählen nicht.
+        let old = MatchId(id.0.wrapping_add(1));
+        hosted.input(b, &Packet::DerbyInput { id: old, input: input.clone() });
+        let arena = InputPacket { newest: 1, inputs: vec![Input::default()] };
+        hosted.input(b, &Packet::ArenaInput { id, input: arena });
+        assert_eq!(derby_states(&mut hosted)[1].1.acknowledged_input, 0);
+        hosted.input(b, &Packet::DerbyInput { id, input });
+        let states = derby_states(&mut hosted);
+        assert_eq!(states.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a, b]);
+        assert!(Arc::ptr_eq(&states[0].1.state, &states[1].1.state));
+        assert_eq!((states[0].1.acknowledged_input, states[1].1.acknowledged_input), (0, 1));
+        assert_eq!(states[0].1.state.cars.len(), 2);
+        assert_ne!(states[0].1.state.phase, derby::Phase::Free);
+
+        assert_eq!(hosted.lost(b), Outcome::Changed);
+        let states = derby_states(&mut hosted);
+        assert_eq!((states.len(), states[0].1.state.cars.len()), (1, 1));
+        assert_eq!(hosted.info.players.len(), 1);
+    }
+
+    #[test]
+    fn derby_bots_drive_and_stay_when_humans_come_and_go() {
+        let (a, b) = (member(), member());
+        let mut hosted = Hosted::new(GameKind::Derby, a, "A".into());
+        ask(&mut hosted, a, Request::AddBot(Level::Hard));
+        ask(&mut hosted, a, Request::AddBot(Level::Easy));
+        ask(&mut hosted, b, Request::Join);
+        let first = derby_states(&mut hosted);
+        // Zustände gehen nur an Menschen.
+        assert_eq!(first.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a, b]);
+        let first = first[0].1.state.clone();
+        assert_eq!(first.cars.len(), 4);
+        assert!(matches!(first.phase, derby::Phase::Countdown { .. }));
+
+        assert_eq!(hosted.lost(b), Outcome::Changed);
+        assert_eq!(bots(&hosted), [Level::Hard, Level::Easy]);
+        // Vor dem Start stehen alle, kurz danach fahren die Bots.
+        let start = u32::from(derby::COUNTDOWN_TICKS);
+        let later = std::iter::repeat_with(|| derby_states(&mut hosted))
+            .nth((start * 4 / 3 / derby::TICKS_PER_SNAPSHOT) as usize)
+            .unwrap();
+        assert_eq!(later.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a]);
+        let place = |state: &derby::State, id| state.car(PlayerId(id)).unwrap().body.position;
+        for bot in [1, 2] {
+            let driven = place(&later[0].1.state, bot).distance(place(&first, bot));
+            assert!(driven > 0.5, "Bot {bot} fuhr nur {driven} Kacheln");
+        }
+    }
+
+    #[test]
     fn scrapyard_tells_everyone_the_same_and_goes_on_without_a_player() {
         let (a, b) = (member(), member());
         let mut hosted = Hosted::new(GameKind::Scrapyard, a, "A".into());
@@ -996,7 +1170,7 @@ mod tests {
 
     #[test]
     fn realtime_games_refuse_players_until_a_seat_is_free() {
-        for kind in [GameKind::Arena, GameKind::Scrapyard] {
+        for kind in [GameKind::Arena, GameKind::Scrapyard, GameKind::Derby] {
             let guest = member();
             let mut hosted = Hosted::new(kind, member(), "A".into());
             assert_eq!(ask(&mut hosted, guest, Request::Join), Outcome::Changed);
@@ -1030,21 +1204,24 @@ mod tests {
             occupant: Occupant::Bot(Level::Hard),
             name: "Bot Ada".into(),
         };
-        // Am Brett sitzt nie ein Bot.
-        let mut board = Hosted::new(CONNECT_FOUR, a, "A".into()).info;
-        board.players.push(bot(1));
-        assert!(!board.is_plausible(a));
-
-        let mut arena = Hosted::new(GameKind::Arena, a, "A".into()).info;
-        arena.players.push(bot(1));
-        assert!(arena.is_plausible(a));
-        // Ein Spiel gehört dem, der es ausrichtet, auch wenn darin nur Bots sitzen.
-        assert!(!arena.is_plausible(b));
-        arena.players.remove(0);
-        assert!(!arena.is_plausible(a));
-        // Mehr Plätze als Figuren gibt es auch mit Bots nicht.
-        let mut crowd = Hosted::new(GameKind::Arena, a, "A".into()).info;
-        crowd.players.extend((1..=arena::MAX_PLAYERS as u8).map(bot));
-        assert!(!crowd.is_plausible(a));
+        // Am Brett und in Schrottwache sitzt nie ein Bot.
+        for kind in GameKind::ALL.into_iter().filter(|kind| !STAFFED.contains(kind)) {
+            let mut info = Hosted::new(kind, a, "A".into()).info;
+            info.players.push(bot(1));
+            assert!(!info.is_plausible(a), "{kind:?}");
+        }
+        for kind in STAFFED {
+            let mut info = Hosted::new(kind, a, "A".into()).info;
+            info.players.push(bot(1));
+            assert!(info.is_plausible(a));
+            // Ein Spiel gehört dem, der es ausrichtet, auch wenn darin nur Bots sitzen.
+            assert!(!info.is_plausible(b));
+            info.players.remove(0);
+            assert!(!info.is_plausible(a));
+            // Mehr Plätze als Figuren gibt es auch mit Bots nicht.
+            let mut crowd = Hosted::new(kind, a, "A".into()).info;
+            crowd.players.extend((1..=kind.max_players() as u8).map(bot));
+            assert!(!crowd.is_plausible(a));
+        }
     }
 }

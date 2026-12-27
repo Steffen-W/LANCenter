@@ -19,9 +19,9 @@ mod prediction;
 mod state;
 mod world;
 
-pub use bot::{Bot, Level};
+pub use bot::Bot;
 pub use lancenter_realtime::{
-    MAX_INPUTS_PER_PACKET, PLAYER_SIZE, PlayerId, TICK_RATE, TICK_SECONDS,
+    Level, MAX_INPUTS_PER_PACKET, PLAYER_SIZE, PlayerId, TICK_RATE, TICK_SECONDS,
 };
 
 pub use field::{Obstacles, Position, Tile, TileKind, TileSet, blast, step};

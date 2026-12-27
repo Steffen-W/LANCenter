@@ -11,21 +11,12 @@
 
 use std::{cmp::Reverse, collections::VecDeque};
 
-use lancenter_realtime::Rng;
-use serde::{Deserialize, Serialize};
+use lancenter_realtime::{Level, Rng};
 
 use crate::{
     Bomb, FLAME_TICKS, FUSE_TICKS, Input, PLAYER_SIZE, PlayerId, PlayerState, Position, State,
     TICK_SECONDS, Tile, TileKind, TileSet, blast,
 };
-
-/// Spielstärke eines Bots.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Level {
-    Easy,
-    Medium,
-    Hard,
-}
 
 /// Worin sich die Stufen unterscheiden. Der Ablauf ist für alle derselbe.
 #[derive(Debug, Clone, Copy)]
@@ -48,12 +39,10 @@ struct Tuning {
     appetite: i8,
 }
 
-impl Level {
-    pub const ALL: [Self; 3] = [Self::Easy, Self::Medium, Self::Hard];
-
-    const fn tuning(self) -> Tuning {
-        match self {
-            Self::Easy => Tuning {
+impl Tuning {
+    const fn of(level: Level) -> Self {
+        match level {
+            Level::Easy => Tuning {
                 reaction: 20,
                 foresight: 70,
                 chains: false,
@@ -62,7 +51,7 @@ impl Level {
                 hunt: -6,
                 appetite: 1,
             },
-            Self::Medium => Tuning {
+            Level::Medium => Tuning {
                 reaction: 8,
                 foresight: 110,
                 chains: false,
@@ -71,7 +60,7 @@ impl Level {
                 hunt: 0,
                 appetite: 4,
             },
-            Self::Hard => Tuning {
+            Level::Hard => Tuning {
                 reaction: 0,
                 foresight: u8::MAX,
                 chains: true,
@@ -118,7 +107,7 @@ impl Bot {
     pub fn new(level: Level, seed: u64) -> Self {
         let mut rng = Rng::new(seed);
         Self {
-            tuning: level.tuning(),
+            tuning: Tuning::of(level),
             taste: rng.draw(),
             rng,
             target: None,

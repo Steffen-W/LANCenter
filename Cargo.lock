@@ -1768,8 +1768,10 @@ dependencies = [
  "cpal",
  "directories",
  "lancenter-arena",
+ "lancenter-derby",
  "lancenter-games",
  "lancenter-net",
+ "lancenter-realtime",
  "lancenter-scrapyard",
  "lancenter-update",
  "macroquad",
@@ -1781,6 +1783,14 @@ dependencies = [
 
 [[package]]
 name = "lancenter-arena"
+version = "0.2.0"
+dependencies = [
+ "lancenter-realtime",
+ "serde",
+]
+
+[[package]]
+name = "lancenter-derby"
 version = "0.2.0"
 dependencies = [
  "lancenter-realtime",
@@ -1801,6 +1811,7 @@ name = "lancenter-headless"
 version = "0.2.0"
 dependencies = [
  "lancenter-arena",
+ "lancenter-derby",
  "lancenter-games",
  "lancenter-net",
  "lancenter-realtime",
@@ -1820,6 +1831,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "iroh-tickets",
  "lancenter-arena",
+ "lancenter-derby",
  "lancenter-games",
  "lancenter-net",
  "lancenter-realtime",

@@ -1,6 +1,7 @@
 //! Klänge des Programms. Sie entstehen beim Start im Code, ohne Klangdateien.
 
 mod mixer;
+mod motor;
 mod synth;
 
 use std::sync::{
@@ -14,12 +15,17 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
-use self::mixer::Mixer;
+use self::{
+    mixer::Mixer,
+    motor::{Controls, Ramp},
+};
 
 /// Höchste Stufe der Lautstärke; 0 ist stumm.
 pub(crate) const MAX_VOLUME: u8 = 10;
 /// So viele Klänge können auf den Tonthread warten; weitere entfallen.
 const QUEUE: usize = 64;
+/// Sekunden von stumm bis zur vollen Lautstärke. Ein Sprung würde im Dauerton knacken.
+const VOLUME_FADE: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sound {
@@ -58,11 +64,19 @@ pub(crate) enum Sound {
     Lost,
     Drawn,
     Choice,
+    Crash,
+    Bump,
+    Splinter,
+    TyreBounce,
+    Boost,
+    CarWrecked,
+    Beep,
+    Go,
 }
 
 impl Sound {
     /// In der Reihenfolge der Varianten.
-    const ALL: [Self; Self::Choice as usize + 1] = [
+    const ALL: [Self; Self::Go as usize + 1] = [
         Self::Rivet,
         Self::RapidRivet,
         Self::Scatter,
@@ -98,6 +112,14 @@ impl Sound {
         Self::Lost,
         Self::Drawn,
         Self::Choice,
+        Self::Crash,
+        Self::Bump,
+        Self::Splinter,
+        Self::TyreBounce,
+        Self::Boost,
+        Self::CarWrecked,
+        Self::Beep,
+        Self::Go,
     ];
 
     /// Klang zum Ende einer Partie: `winner` ist `None` bei Unentschieden, `me` bei
@@ -111,6 +133,17 @@ impl Sound {
     }
 }
 
+/// Dauerton des eigenen Autos. Alle Werte reichen von 0 bis 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Motor {
+    /// Drehzahl; bestimmt die Tonhöhe.
+    pub revs: f32,
+    /// Wie sehr der Motor gerade arbeitet.
+    pub load: f32,
+    /// Lautstärke quietschender Reifen.
+    pub skid: f32,
+}
+
 /// Ein Klang mit seiner Lautstärke von 0 bis 1.
 type Request = (Sound, f32);
 
@@ -118,6 +151,7 @@ type Request = (Sound, f32);
 pub(crate) struct Speaker {
     volume: Arc<AtomicU8>,
     requests: SyncSender<Request>,
+    controls: Arc<Controls>,
     /// Die Ausgabe läuft, solange der Strom besteht.
     _stream: Option<Stream>,
 }
@@ -127,15 +161,22 @@ impl Speaker {
     pub(crate) fn new(volume: u8) -> Self {
         let volume = Arc::new(AtomicU8::new(volume));
         let (requests, waiting) = sync_channel(QUEUE);
-        let stream = open(Arc::clone(&volume), waiting)
+        let controls = Arc::default();
+        let stream = open(Arc::clone(&volume), Arc::clone(&controls), waiting)
             .inspect_err(|error| tracing::warn!(%error, "Keine Tonausgabe"))
             .ok();
-        Self { volume, requests, _stream: stream }
+        Self { volume, requests, controls, _stream: stream }
     }
 
     /// Stellt die Lautstärke von 0 bis [`MAX_VOLUME`] ein, auch für laufende Klänge.
     pub(crate) fn set_volume(&self, volume: u8) {
         self.volume.store(volume, Ordering::Relaxed);
+    }
+
+    /// Lässt den Motor laufen. Wer damit aufhört, muss nichts abstellen: Wird der Ton nicht in
+    /// jedem Bild aufgefrischt, verklingt er von selbst.
+    pub(crate) fn motor(&self, motor: Motor) {
+        self.controls.set(motor);
     }
 
     /// Spielt `sound`, im Verhältnis zu den anderen mit `volume` von 0 bis 1.
@@ -145,7 +186,11 @@ impl Speaker {
     }
 }
 
-fn open(volume: Arc<AtomicU8>, waiting: Receiver<Request>) -> Result<Stream, Error> {
+fn open(
+    volume: Arc<AtomicU8>,
+    controls: Arc<Controls>,
+    waiting: Receiver<Request>,
+) -> Result<Stream, Error> {
     let device =
         cpal::default_host().default_output_device().ok_or(ErrorKind::DeviceNotAvailable)?;
     let supported = device.default_output_config()?;
@@ -164,24 +209,28 @@ fn open(volume: Arc<AtomicU8>, waiting: Receiver<Request>) -> Result<Stream, Err
         SampleFormat::F64 => start::<f64>,
         _ => return Err(ErrorKind::UnsupportedConfig.into()),
     };
-    start(&device, supported.config(), volume, waiting)
+    start(&device, supported.config(), volume, controls, waiting)
 }
 
 fn start<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
     volume: Arc<AtomicU8>,
+    controls: Arc<Controls>,
     waiting: Receiver<Request>,
 ) -> Result<Stream, Error> {
     let mut mixer = Mixer::new(config.sample_rate);
+    let start = gain(volume.load(Ordering::Relaxed));
+    let mut fade = Ramp::new(start, VOLUME_FADE, config.sample_rate as f32);
     let channels = usize::from(config.channels);
     let fill = move |data: &mut [T], _: &_| {
         for (sound, volume) in waiting.try_iter() {
             mixer.start(sound, volume);
         }
+        mixer.control(controls.get());
         let gain = gain(volume.load(Ordering::Relaxed));
         for frame in data.chunks_mut(channels) {
-            frame.fill(T::from_sample(gain * mixer.next_sample()));
+            frame.fill(T::from_sample(fade.toward(gain) * mixer.next_sample()));
         }
     };
     // Manche Fehler wiederholen sich mit jedem Puffer.
@@ -222,9 +271,11 @@ mod tests {
     #[test]
     fn a_speaker_without_a_device_ignores_everything() {
         let (requests, _) = sync_channel(QUEUE);
-        let speaker = Speaker { volume: Arc::default(), requests, _stream: None };
+        let speaker =
+            Speaker { volume: Arc::default(), requests, controls: Arc::default(), _stream: None };
         speaker.set_volume(MAX_VOLUME);
         speaker.play(Sound::Nuke, 1.0);
+        speaker.motor(Motor { revs: f32::NAN, load: 2.0, skid: -1.0 });
         speaker.set_volume(0);
     }
 

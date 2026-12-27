@@ -160,16 +160,18 @@ impl App {
                 }
                 Following::Stay
             }
-            Screen::Group(group) => match group.frame(ui, &mut self.clipboard, &self.profile) {
-                None => Following::Stay,
-                Some(Outcome::Left) => Following::Leave,
-                Some(Outcome::Ended(reason)) => {
-                    Following::Show(menu(net, &self.profile, Some(reason.to_string())))
+            Screen::Group(group) => {
+                match group.frame(ui, &mut self.settings, &mut self.clipboard, &self.profile) {
+                    None => Following::Stay,
+                    Some(Outcome::Left) => Following::Leave,
+                    Some(Outcome::Ended(reason)) => {
+                        Following::Show(menu(net, &self.profile, Some(reason.to_string())))
+                    }
+                    Some(Outcome::Install(update, group)) => Following::Show(Screen::Installing(
+                        Installation::start(update, self.release.clone(), group),
+                    )),
                 }
-                Some(Outcome::Install(update, group)) => Following::Show(Screen::Installing(
-                    Installation::start(update, self.release.clone(), group),
-                )),
-            },
+            }
             Screen::Installing(installation) => {
                 ui.text("Update wird installiert …", 640.0, 360.0, 24.0, TEXT, Align::Center);
                 match installation.poll() {

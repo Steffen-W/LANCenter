@@ -4,6 +4,7 @@
 
 mod arena;
 mod chess;
+mod derby;
 mod ludo;
 mod scrapyard;
 
@@ -34,6 +35,7 @@ Aufruf:
   --hidden      nicht im LAN anzeigen
   --arena       selbst die Bombenarena starten
   --scrapyard   selbst Schrottwache starten
+  --derby       selbst Blechschaden starten
   --four        selbst „Vier gewinnt“ starten
   --chess       selbst Schach starten
   --ludo        selbst das Würfelrennen starten und beginnen, sobald jemand mitspielt
@@ -80,6 +82,7 @@ fn run() -> Result<(), String> {
             "--hidden" => options.visible = false,
             "--arena" => options.start = Some(GameKind::Arena),
             "--scrapyard" => options.start = Some(GameKind::Scrapyard),
+            "--derby" => options.start = Some(GameKind::Derby),
             "--four" => options.start = Some(GameKind::Board(BoardKind::ConnectFour)),
             "--chess" => options.start = Some(GameKind::Board(BoardKind::Chess)),
             "--ludo" => options.start = Some(GameKind::Board(BoardKind::Ludo)),
@@ -141,6 +144,7 @@ struct Bot {
     gathering: ludo::Gathering,
     arena: Option<Session<arena::Pilot, lancenter_arena::Predictor>>,
     scrapyard: Option<Session<scrapyard::Pilot, lancenter_scrapyard::Predictor>>,
+    derby: Option<Session<derby::Pilot, lancenter_derby::Predictor>>,
 }
 
 /// Laufendes Echtzeitspiel.
@@ -179,6 +183,7 @@ impl Bot {
             gathering: ludo::Gathering::default(),
             arena: None,
             scrapyard: None,
+            derby: None,
         }
     }
 
@@ -225,6 +230,7 @@ impl Bot {
         match &info.stage {
             Stage::Arena => self.walk(view, info),
             Stage::Scrapyard => self.guard(view, info, tick),
+            Stage::Derby => self.ram(view, info),
             // Vier Züge pro Sekunde, damit man zusehen kann.
             Stage::Board(board) if tick.is_multiple_of(TICK_RATE / 4) => {
                 let Some(player) = info.seat(view.me).map(|seat| usize::from(seat.id.0)) else {
@@ -282,6 +288,24 @@ impl Bot {
         self.group.send_scrapyard_input(info.id, session.predictor.advance(input, 0.0));
     }
 
+    /// Spielt in Blechschaden mit.
+    fn ram(&mut self, view: &GroupView, info: &MatchInfo) {
+        let session = Session::enter(&mut self.derby, view, info);
+        while let Some((id, snapshot)) = self.group.poll_derby_snapshot() {
+            if id != info.id {
+                continue;
+            }
+            session.snapshots += 1;
+            if let Some(me) = session.me {
+                session.predictor.reconcile(me, &snapshot);
+            }
+            session.pilot.observe(snapshot.state);
+        }
+        let Some(me) = session.me else { return };
+        let input = session.pilot.steer(me, session.predictor.position(0.0));
+        self.group.send_derby_input(info.id, session.predictor.advance(input, 0.0));
+    }
+
     fn report(&mut self, view: &GroupView) {
         let members: Vec<_> = view
             .members
@@ -316,6 +340,13 @@ impl Bot {
                         format!("{}, {snapshots} Zustände/s", session.pilot.report(session.me))
                     });
                     format!("Schrottwache, {}", status.unwrap_or_default())
+                }
+                Stage::Derby => {
+                    let status = self.derby.as_mut().map(|session| {
+                        let snapshots = std::mem::take(&mut session.snapshots);
+                        format!("{}, {snapshots} Zustände/s", session.pilot.status(session.me))
+                    });
+                    format!("Blechschaden, {}", status.unwrap_or_default())
                 }
             });
         println!("{:?} | {} | {}", view.status, members.join(" "), game.unwrap_or_default());

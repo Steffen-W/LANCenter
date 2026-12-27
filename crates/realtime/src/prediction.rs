@@ -1,49 +1,122 @@
 //! Vorhersage der eigenen Bewegung.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, fmt::Debug};
 
 use crate::{InputPacket, MAX_INPUTS_PER_PACKET, PlayerId, Position, Snapshot};
 
+/// Was vorhergesagt wird: bei Figuren die Stelle, bei Fahrzeugen auch Richtung und Tempo.
+pub trait Body: Copy + Debug {
+    /// Sichtbarer Abstand zweier Körper, etwa entlang beider Achsen.
+    type Offset: Copy + Debug + Default;
+
+    /// Macht ungültige Werte aus dem Netz harmlos.
+    fn clamped(self) -> Self;
+
+    fn lerp(self, other: Self, t: f32) -> Self;
+
+    /// Abstand von `other` zu diesem Körper; [`Self::shifted`] macht ihn rückgängig.
+    fn offset(self, other: Self) -> Self::Offset;
+
+    fn shifted(self, offset: Self::Offset) -> Self;
+
+    /// Beide Abstände zusammen.
+    fn sum(a: Self::Offset, b: Self::Offset) -> Self::Offset;
+
+    fn scaled(offset: Self::Offset, factor: f32) -> Self::Offset;
+
+    /// Ob der Abstand ein Sprung ist, etwa die Rückkehr an den Start. Dann wird sofort statt
+    /// weich korrigiert.
+    fn is_leap(offset: Self::Offset) -> bool;
+}
+
+impl<const W: u8, const H: u8> Body for Position<W, H> {
+    type Offset = (f32, f32);
+
+    fn clamped(self) -> Self {
+        self.clamped()
+    }
+
+    fn lerp(self, other: Self, t: f32) -> Self {
+        self.lerp(other, t)
+    }
+
+    fn offset(self, other: Self) -> (f32, f32) {
+        (self.x - other.x, self.y - other.y)
+    }
+
+    fn shifted(self, (dx, dy): (f32, f32)) -> Self {
+        Self { x: self.x + dx, y: self.y + dy }
+    }
+
+    fn sum(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+        (a.0 + b.0, a.1 + b.1)
+    }
+
+    fn scaled((dx, dy): (f32, f32), factor: f32) -> (f32, f32) {
+        (dx * factor, dy * factor)
+    }
+
+    fn is_leap((dx, dy): (f32, f32)) -> bool {
+        const LEAP: f32 = 1.5;
+        dx.hypot(dy) > LEAP
+    }
+}
+
 /// Wie sich die eigene Figur bewegt, solange kein neuer Zustand da ist, etwa ihr Tempo
 /// und die Hindernisse aus dem letzten Zustand.
-pub trait Motion<const W: u8, const H: u8>: Default {
+pub trait Motion: Default {
+    type Body: Body;
     type State;
     type Input: Copy + Default;
 
-    /// Stelle und Bewegung des Spielers in diesem Zustand; `None`, wenn er unbekannt oder
+    /// Körper und Bewegung des Spielers in diesem Zustand; `None`, wenn er unbekannt oder
     /// ausgeschieden ist.
-    fn of(state: &Self::State, me: PlayerId) -> Option<(Position<W, H>, Self)>;
+    fn of(state: &Self::State, me: PlayerId) -> Option<(Self::Body, Self)>;
 
     /// Führt einen Simulationsschritt genauso aus wie der ausrichtende Rechner.
-    fn step(&self, position: Position<W, H>, input: Self::Input) -> Position<W, H>;
+    fn step(&self, body: Self::Body, input: Self::Input) -> Self::Body;
 }
+
+type Offset<M> = <<M as Motion>::Body as Body>::Offset;
 
 /// Sagt die eigene Bewegung voraus, damit die Steuerung trotz Ping sofort reagiert.
 ///
 /// Sobald der ausrichtende Rechner einen Zustand bestätigt, wird dieser übernommen und
 /// alle noch unbestätigten Eingaben werden erneut darauf angewendet. Alles außer der
 /// Bewegung kommt allein vom ausrichtenden Rechner.
-#[derive(Debug, Default)]
-pub struct Predictor<M: Motion<W, H>, const W: u8, const H: u8> {
+#[derive(Debug)]
+pub struct Predictor<M: Motion> {
     /// `None`, solange die eigene Figur unbekannt oder ausgeschieden ist.
-    current: Option<Position<W, H>>,
+    current: Option<M::Body>,
     /// Zuletzt ausgeführte Eingabe.
     input: M::Input,
     pending: VecDeque<(u32, M::Input)>,
     sequence: u32,
     /// Sichtbarer Rest einer Korrektur, der weich ausgeblendet wird.
-    correction: (f32, f32),
+    correction: Offset<M>,
     /// Schritt des letzten übernommenen Zustands; ältere kommen zu spät.
     confirmed: Option<u32>,
     motion: M,
 }
 
-impl<M: Motion<W, H>, const W: u8, const H: u8> Predictor<M, W, H> {
+// Von Hand, denn `derive` verlangte unnötig `M::Body: Default`.
+impl<M: Motion> Default for Predictor<M> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            input: M::Input::default(),
+            pending: VecDeque::new(),
+            sequence: 0,
+            correction: Offset::<M>::default(),
+            confirmed: None,
+            motion: M::default(),
+        }
+    }
+}
+
+impl<M: Motion> Predictor<M> {
     /// Zwei Sekunden; länger ohne Bestätigung lohnt keine Vorhersage.
     const MAX_PENDING: usize = 120;
-    /// Größere Abweichungen werden sofort statt weich korrigiert, etwa die Rückkehr
-    /// an den Start.
-    const SNAP_DISTANCE: f32 = 1.5;
     const CORRECTION_KEPT_PER_TICK: f32 = 0.85;
 
     /// Führt eine Eingabe lokal aus und liefert das Paket für den ausrichtenden Rechner.
@@ -62,13 +135,11 @@ impl<M: Motion<W, H>, const W: u8, const H: u8> Predictor<M, W, H> {
         if let Some(current) = self.current {
             let (old, new) =
                 (self.ahead(current, self.input, alpha), self.ahead(current, input, alpha));
-            self.correction.0 += old.x - new.x;
-            self.correction.1 += old.y - new.y;
+            self.correction = M::Body::sum(self.correction, old.offset(new));
             self.current = Some(self.motion.step(current, input));
         }
         self.input = input;
-        self.correction.0 *= Self::CORRECTION_KEPT_PER_TICK;
-        self.correction.1 *= Self::CORRECTION_KEPT_PER_TICK;
+        self.correction = M::Body::scaled(self.correction, Self::CORRECTION_KEPT_PER_TICK);
 
         let skip = self.pending.len().saturating_sub(MAX_INPUTS_PER_PACKET);
         InputPacket {
@@ -88,44 +159,51 @@ impl<M: Motion<W, H>, const W: u8, const H: u8> Predictor<M, W, H> {
         while self.pending.front().is_some_and(|&(sequence, _)| sequence <= acknowledged) {
             self.pending.pop_front();
         }
-        let Some((position, motion)) = M::of(&snapshot.state, me) else {
-            (self.current, self.correction) = (None, (0.0, 0.0));
+        let Some((body, motion)) = M::of(&snapshot.state, me) else {
+            (self.current, self.correction) = (None, Offset::<M>::default());
             return;
         };
         self.motion = motion;
         let corrected = self
             .pending
             .iter()
-            .fold(position.clamped(), |position, &(_, input)| self.motion.step(position, input));
+            .fold(body.clamped(), |body, &(_, input)| self.motion.step(body, input));
 
         if let Some(predicted) = self.current {
-            let (dx, dy) = (predicted.x - corrected.x, predicted.y - corrected.y);
-            if dx.hypot(dy) > Self::SNAP_DISTANCE {
-                self.correction = (0.0, 0.0);
+            let offset = predicted.offset(corrected);
+            self.correction = if M::Body::is_leap(offset) {
+                Offset::<M>::default()
             } else {
-                self.correction.0 += dx;
-                self.correction.1 += dy;
-            }
+                M::Body::sum(self.correction, offset)
+            };
         }
         self.current = Some(corrected);
     }
 
-    /// Darzustellende Position; `alpha` ist der Anteil des laufenden Schritts (0 bis 1).
-    /// Sie eilt dem letzten Schritt voraus, statt ihm hinterherzulaufen. So bewegt
+    /// Zeigt den Körper sofort dort, wo er ist, statt weich dorthin zu gleiten: nach einem
+    /// Neubeginn, der zu nah liegt, um als Sprung aufzufallen.
+    pub fn snap(&mut self) {
+        self.correction = Offset::<M>::default();
+    }
+
+    /// Darzustellender Körper; `alpha` ist der Anteil des laufenden Schritts (0 bis 1).
+    /// Er eilt dem letzten Schritt voraus, statt ihm hinterherzulaufen. So bewegt
     /// sich die Figur schon in dem Bild, in dem die Taste gedrückt wird.
     ///
     /// `None`, solange die eigene Figur unbekannt oder ausgeschieden ist.
-    pub fn position(&self, alpha: f32) -> Option<Position<W, H>> {
-        let position = self.ahead(self.current?, self.input, alpha);
-        Some(
-            Position { x: position.x + self.correction.0, y: position.y + self.correction.1 }
-                .clamped(),
-        )
+    pub fn position(&self, alpha: f32) -> Option<M::Body> {
+        let body = self.ahead(self.current?, self.input, alpha);
+        Some(body.shifted(self.correction).clamped())
     }
 
-    /// Position nach einem Teil des nächsten Schritts mit derselben Eingabe.
-    fn ahead(&self, position: Position<W, H>, input: M::Input, alpha: f32) -> Position<W, H> {
-        position.lerp(self.motion.step(position, input), alpha)
+    /// Um so viele Schritte ist die Vorhersage dem letzten übernommenen Zustand voraus.
+    pub fn lead(&self) -> f32 {
+        self.pending.len() as f32
+    }
+
+    /// Körper nach einem Teil des nächsten Schritts mit derselben Eingabe.
+    fn ahead(&self, body: M::Body, input: M::Input, alpha: f32) -> M::Body {
+        body.lerp(self.motion.step(body, input), alpha)
     }
 }
 
@@ -146,7 +224,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct Plain;
 
-    impl Motion<20, 10> for Plain {
+    impl Motion for Plain {
+        type Body = Place;
         type State = Option<Place>;
         type Input = f32;
 
@@ -163,7 +242,7 @@ mod tests {
         Snapshot { tick, acknowledged_input: 0, state: Arc::new(place) }
     }
 
-    fn predictor() -> Predictor<Plain, 20, 10> {
+    fn predictor() -> Predictor<Plain> {
         Predictor::default()
     }
 
@@ -190,6 +269,8 @@ mod tests {
         predictor.reconcile(ME, &snapshot(1, Some(START)));
         predictor.reconcile(ME, &snapshot(2, Some(Position { x: START.x + 0.3, ..START })));
         assert_eq!(predictor.position(1.0), Some(START));
+        predictor.snap();
+        assert_eq!(predictor.position(1.0), Some(Position { x: START.x + 0.3, ..START }));
         let far = Position { x: 10.5, y: 2.5 };
         predictor.reconcile(ME, &snapshot(3, Some(far)));
         assert_eq!(predictor.position(1.0), Some(far));

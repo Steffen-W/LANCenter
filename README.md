@@ -10,6 +10,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Würfelrennen (würfeln, schlagen und als Erster vier Figuren ins Ziel bringen) | 2 bis 4, alle anderen können zusehen |
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 | Schrottwache (gemeinsam einen Recyclinghof gegen Wellen von Maschinen halten) | 1 bis 8 |
+| Blechschaden (Autos rammen, bis nur noch eines fährt) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 
 ## Spielen
 
@@ -25,11 +26,11 @@ jemand mitten in der Partie, spielen die anderen sie zu Ende.
 
 Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
 
-In der Bombenarena füllt, wer sie gestartet hat, freie Plätze mit Bots: Unter dem
-Spielstand holt ein Klick auf **leicht**, **mittel** oder **schwer** hinter „Bot
-hinzufügen“ einen Bot dieser Stufe, **„Bot entfernen“** schickt den zuletzt gekommenen
-wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt und ein
-Mensch will mitspielen, macht ein Bot Platz.
+In der Bombenarena und in Blechschaden füllt, wer das Spiel gestartet hat, freie Plätze
+mit Bots: Unter dem Spielstand holt ein Klick auf **leicht**, **mittel** oder **schwer**
+hinter „Bot hinzufügen“ einen Bot dieser Stufe, **„Bot entfernen“** schickt den zuletzt
+gekommenen wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt
+und ein Mensch will mitspielen, macht ein Bot Platz.
 
 In der Gruppe sind alle gleichberechtigt. Geht jemand, bleibt sie für die anderen
 bestehen, auch wenn es der Ersteller war. Nur ein laufendes Spiel endet, wenn der geht,
@@ -171,6 +172,7 @@ cargo test --workspace
 | `realtime` | Gemeinsames der Echtzeitspiele: Eingabepuffer, Bewegung, Vorhersage, Glättung; ohne Netz und Grafik |
 | `arena` | Regeln und Bots der Bombenarena; ohne Netz und Grafik |
 | `scrapyard` | Regeln der Schrottwache; ohne Netz und Grafik |
+| `derby` | Fahrphysik, Regeln und Bots von Blechschaden; ohne Netz und Grafik |
 | `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |
@@ -180,7 +182,7 @@ cargo test --workspace
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 
 ```sh
-cargo run -p lancenter-headless -- create --four      # oder --chess, --ludo, --arena, --scrapyard
+cargo run -p lancenter-headless -- create --four      # oder --chess, --ludo, --arena, --scrapyard, --derby
 cargo run -p lancenter-headless -- join CODE
 ```
 
@@ -204,6 +206,19 @@ Würfelrennen, sobald jemand mitspielt und einige Sekunden lang niemand mehr daz
 
 Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.rs`, Kisten in
 `world/supplies.rs`.
+
+### Wie Blechschaden aufgebaut ist
+
+- **Fahren und Rammen sind getrennt:** Ein Schritt in `derby/src/body.rs` bewegt ein einzelnes
+  Auto über Boden, Rand und Pfeiler. Ihn benutzen Vorhersage und ausrichtender Rechner
+  gemeinsam. Zusammenstöße (`contact.rs`) rechnet nur der ausrichtende Rechner.
+- **Fremde Autos** werden bis zu 0,1 s vorausgezeichnet (`interpolation.rs`). Sonst sähe man das
+  eigene schon im anderen stecken, bevor der Treffer zählt.
+- **Autos:** Masse, Tempo, Haftung und Panzerung jeder Klasse stehen in `class.rs`.
+- **Kamera:** Übersicht oder mitfahrend (`client/src/games/derby/camera.rs`). Die Wahl gilt nur für
+  einen selbst und bleibt gespeichert.
+
+Regeln für Schaden, Hindernisse und den Ablauf der Runden liegen in `world/`.
 
 ### Ein Brettspiel hinzufügen
 
@@ -238,10 +253,10 @@ Figur bewegt sich nach Vorhersage sofort, alles andere erscheint geglättet und 
 verzögert.
 
 Ein weiteres Spiel ist eine eigene Crate auf der Grundlage von `realtime`, nach dem
-Vorbild von `scrapyard`. Dazu kommen Einträge in `GameKind`, `Stage` und `Realtime`
-(`net/src/matches.rs`), zwei Pakete in `net/src/protocol.rs`, ein Kanal in
-`net/src/group.rs`, die Anleitung in `client/src/guide.rs` und die Darstellung in
-`client/src/games`.
+Vorbild von `scrapyard`, mit Bots nach dem von `derby`. Dazu kommen Einträge in
+`GameKind`, `Stage` und `Realtime` (`net/src/matches.rs`), zwei Pakete in
+`net/src/protocol.rs`, ein Kanal in `net/src/group.rs`, die Anleitung in
+`client/src/guide.rs` und die Darstellung in `client/src/games`.
 
 ### Was stabil bleiben muss
 

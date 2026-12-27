@@ -1,9 +1,13 @@
-//! Was die Darstellung beider Echtzeitspiele teilt.
+//! Was die Darstellung der Echtzeitspiele teilt.
 
-use lancenter_net::{GroupView, MatchKey, Presence, Seat};
+use lancenter_net::{GroupView, MatchInfo, MatchKey, Presence, Seat};
+use lancenter_realtime::Level;
 use macroquad::prelude::*;
 
-use crate::ui::presence_text;
+use crate::{
+    scene::palette::{EMBER, FIELD, GOOD, MUTED, WARNING},
+    ui::{Align, Ui, presence_text},
+};
 
 /// Mitte des Felds auf der virtuellen Fläche. Rechts daneben stehen die Tafeln.
 pub(super) const FIELD_MIDDLE: f32 = 492.0;
@@ -49,6 +53,84 @@ impl Pace {
         let due = (shown + elapsed / step).min(MAX_STEPS_PER_FRAME);
         self.alpha = due.fract();
         (0..due as u32).map(move |number| if number == 0 { shown } else { 0.0 })
+    }
+}
+
+/// Was der Starter mit einem Klick an den Bots ändern will.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Wish {
+    AddBot(Level),
+    RemoveBot,
+}
+
+pub(super) fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Easy => "leicht",
+        Level::Medium => "mittel",
+        Level::Hard => "schwer",
+    }
+}
+
+/// Zeilen unter dem Spielstand, mit denen nur der Starter Bots holt oder wegschickt.
+pub(super) struct BotControls {
+    add: bool,
+    remove: bool,
+}
+
+impl BotControls {
+    const LINE: f32 = 26.0;
+
+    pub(super) fn new(view: &GroupView, key: MatchKey, info: &MatchInfo) -> Self {
+        let hosting = key.starter == view.me;
+        Self {
+            add: hosting && !info.is_crowded(),
+            remove: hosting && info.players.iter().any(|seat| seat.bot().is_some()),
+        }
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        f32::from(u8::from(self.add) + u8::from(self.remove)) * Self::LINE
+    }
+
+    /// Zeichnet die Zeilen in die [`SIDEBAR`], von `top` an abwärts.
+    pub(super) fn show(&self, ui: &Ui, top: f32) -> Option<Wish> {
+        let left = SIDEBAR.x + 14.0;
+        let mut line = top + 20.0;
+        let mut wish = None;
+        if self.add {
+            ui.text("Bot hinzufügen:", left, line, 12.0, MUTED, Align::Left);
+            // Ein Klick auf die Stufe holt ihn; so braucht die Wahl keinen eigenen Schalter.
+            for (level, x) in Level::ALL.into_iter().zip([99.0, 144.0, 192.0]) {
+                if ui.link(left + x, line, level_name(level)) {
+                    wish = Some(Wish::AddBot(level));
+                }
+            }
+            line += Self::LINE;
+        }
+        if self.remove && ui.link(left, line, "Bot entfernen") {
+            wish = Some(Wish::RemoveBot);
+        }
+        wish
+    }
+}
+
+/// Waagerechter Balken, gefüllt bis zum Anteil `share`.
+pub(super) fn bar(ui: &Ui, area: Rect, share: f32, color: Color) {
+    ui.panel(area, FIELD);
+    let width = area.w * share.clamp(0.0, 1.0);
+    if width >= 1.0 {
+        ui.panel(Rect::new(area.x, area.y, width, area.h), color);
+    }
+}
+
+/// Farbe für einen Anteil am vollen Zustand.
+pub(super) fn health_color(share: f32) -> Color {
+    if share > 0.6 {
+        GOOD
+    } else if share > 0.3 {
+        WARNING
+    } else {
+        EMBER
     }
 }
 

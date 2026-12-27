@@ -18,10 +18,14 @@ use macroquad::prelude::*;
 
 use self::{
     effects::Effects,
-    hud::{Table, Wish},
+    hud::Table,
     render::{Scenery, Shot},
 };
-use crate::{games::realtime::Pace, scene::Stage, ui::Ui};
+use crate::{
+    games::realtime::{Pace, Wish},
+    scene::Stage,
+    ui::Ui,
+};
 
 pub(crate) struct Arena {
     id: MatchId,

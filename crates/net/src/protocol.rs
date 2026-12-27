@@ -8,8 +8,10 @@ use std::{fmt, io, time::Duration};
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
-use lancenter_arena::{self as arena, Level};
+use lancenter_arena as arena;
+use lancenter_derby as derby;
 use lancenter_games::Move;
+use lancenter_realtime::Level;
 use lancenter_scrapyard as scrapyard;
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -163,7 +165,7 @@ pub(crate) enum Request {
     /// Nur vom Starter: Die Partie beginnt mit denen, die Platz genommen haben. Für
     /// Brettspiele, die ihre Mitspieler vorher kennen müssen.
     Begin,
-    /// Nur vom Starter: ein Bot dieser Stufe kommt in die Arena.
+    /// Nur vom Starter: ein Bot dieser Stufe kommt ins Spiel.
     AddBot(Level),
     /// Nur vom Starter: der zuletzt gekommene Bot geht.
     RemoveBot,
@@ -179,6 +181,8 @@ pub(crate) enum Packet {
     ArenaSnapshot { id: MatchId, snapshot: arena::Snapshot },
     ScrapyardInput { id: MatchId, input: scrapyard::InputPacket },
     ScrapyardSnapshot { id: MatchId, snapshot: scrapyard::Snapshot },
+    DerbyInput { id: MatchId, input: derby::InputPacket },
+    DerbySnapshot { id: MatchId, snapshot: derby::Snapshot },
 }
 
 impl Packet {
@@ -187,7 +191,9 @@ impl Packet {
             Self::ArenaInput { id, .. }
             | Self::ArenaSnapshot { id, .. }
             | Self::ScrapyardInput { id, .. }
-            | Self::ScrapyardSnapshot { id, .. } => *id,
+            | Self::ScrapyardSnapshot { id, .. }
+            | Self::DerbyInput { id, .. }
+            | Self::DerbySnapshot { id, .. } => *id,
         }
     }
 }
@@ -408,6 +414,66 @@ mod tests {
         let inputs = vec![input; scrapyard::MAX_INPUTS_PER_PACKET];
         let input = scrapyard::InputPacket { newest: u32::MAX, inputs };
         let fullest = postcard::to_stdvec(&Packet::ScrapyardInput { id, input }).unwrap();
+        assert!(fullest.len() <= MAX_PACKET / 10, "{}", fullest.len());
+    }
+
+    #[test]
+    fn even_the_fullest_derby_fits_into_a_datagram() {
+        use derby::{
+            Body, CarClass, CarState, Dents, Event, EventKind, Layout, MAX_EVENTS, MAX_PROPS,
+            Phase, Position, Prop, PropKind, Side, Spot, State,
+        };
+        // Jeder Wert so, dass er die meisten Bytes braucht.
+        let far = Position { x: f32::MAX, y: f32::MAX };
+        let car = |id| CarState {
+            id: PlayerId(id),
+            class: CarClass::Heavy,
+            next_class: CarClass::Heavy,
+            present: true,
+            body: Body { position: far, heading: 6.0, velocity: (-25.0, -25.0), spin: -20.0 },
+            health: u8::MAX,
+            nitro: u8::MAX,
+            boosting: true,
+            dents: Dents { front: u8::MAX, back: u8::MAX, left: u8::MAX, right: u8::MAX },
+            patience: u8::MAX,
+            points: u16::MAX,
+            wrecks: u8::MAX,
+            wins: u16::MAX,
+        };
+        let far = Spot::new(far);
+        let prop = |id| Prop { id, kind: PropKind::Barrel, spot: far };
+        let someone = PlayerId(u8::MAX);
+        let hit = EventKind::Hit {
+            by: someone,
+            victim: someone,
+            side: Side::Right,
+            damage: u8::MAX,
+            at: far,
+        };
+        let state = State {
+            round: u16::MAX,
+            layout: Layout::Ring,
+            phase: Phase::Over { winner: Some(someone), ticks_left: u16::MAX },
+            cars: (0..derby::MAX_PLAYERS as u8).map(car).collect(),
+            props: (0..MAX_PROPS as u8).map(prop).collect(),
+            events: vec![Event { number: u8::MAX, kind: hit }; MAX_EVENTS],
+        };
+        let snapshot = derby::Snapshot {
+            tick: u32::MAX,
+            acknowledged_input: u32::MAX,
+            state: Arc::new(state),
+        };
+        let id: MatchId = postcard::from_bytes(&[0xff, 0xff, 0xff, 0xff, 0x0f]).unwrap();
+        let fullest = postcard::to_stdvec(&Packet::DerbySnapshot { id, snapshot }).unwrap();
+        assert!(fullest.len() > MAX_PACKET / 3 && fullest.len() <= MAX_PACKET, "{}", fullest.len());
+
+        let input = derby::Input::new(-1.0, -1.0)
+            .with_handbrake(true)
+            .with_nitro(true)
+            .with_class(CarClass::Heavy);
+        let inputs = vec![input; derby::MAX_INPUTS_PER_PACKET];
+        let input = derby::InputPacket { newest: u32::MAX, inputs };
+        let fullest = postcard::to_stdvec(&Packet::DerbyInput { id, input }).unwrap();
         assert!(fullest.len() <= MAX_PACKET / 10, "{}", fullest.len());
     }
 
