@@ -124,7 +124,7 @@ impl Arena {
     }
 
     fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>) {
-        while let Some((id, snapshot)) = group.poll_snapshot() {
+        while let Some((id, snapshot)) = group.poll_arena_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
             if id != self.id || !self.interpolator.push(&snapshot) {
                 continue;
@@ -140,7 +140,7 @@ impl Arena {
             if me.is_some() {
                 // Nur die erste Eingabe nach dem Druck legt die Bombe.
                 let input = self.read_input().with_bomb(std::mem::take(&mut self.bomb_wanted));
-                group.send_input(self.id, self.predictor.advance(input, alpha));
+                group.send_arena_input(self.id, self.predictor.advance(input, alpha));
             }
         }
         self.interpolator.advance(elapsed);

@@ -240,22 +240,22 @@ impl Group {
 
     /// Schickt Eingaben für die Bombenarena. Bei Überlast entfallen sie; das nächste
     /// Paket enthält sie noch einmal.
-    pub fn send_input(&self, id: MatchId, input: arena::InputPacket) {
+    pub fn send_arena_input(&self, id: MatchId, input: arena::InputPacket) {
         self.inputs.try_send(Packet::ArenaInput { id, input }).ok();
     }
 
-    /// Wie [`Self::send_input`], für Schrottwache.
+    /// Wie [`Self::send_arena_input`], für Schrottwache.
     pub fn send_scrapyard_input(&self, id: MatchId, input: scrapyard::InputPacket) {
         self.inputs.try_send(Packet::ScrapyardInput { id, input }).ok();
     }
 
-    /// Wie [`Self::send_input`], für Blechschaden.
+    /// Wie [`Self::send_arena_input`], für Blechschaden.
     pub fn send_derby_input(&self, id: MatchId, input: derby::InputPacket) {
         self.inputs.try_send(Packet::DerbyInput { id, input }).ok();
     }
 
     /// Nächster eingetroffener Zustand der Bombenarena, ohne zu warten.
-    pub fn poll_snapshot(&mut self) -> Option<(MatchId, arena::Snapshot)> {
+    pub fn poll_arena_snapshot(&mut self) -> Option<(MatchId, arena::Snapshot)> {
         self.snapshots.try_recv().ok()
     }
 

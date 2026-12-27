@@ -304,7 +304,7 @@ fn opponent_leaving_ends_only_the_game() {
 
 fn position(group: &mut Group, key: MatchKey, id: PlayerId) -> (Position, u32) {
     wait_for("Spielfigur", || {
-        let (_, state) = std::iter::from_fn(|| group.poll_snapshot())
+        let (_, state) = std::iter::from_fn(|| group.poll_arena_snapshot())
             .filter(|(received, _)| *received == key.id)
             .last()?;
         let player = state.state.player(id)?;
@@ -328,7 +328,7 @@ fn arena_moves_everyone_and_continues_after_an_interruption() {
     // Platz 1 startet in der Ecke unten rechts; eine Kachel daneben ist immer frei.
     let left = Input::new(false, false, true, false);
     for newest in 1..=12 {
-        b.send_input(key.id, InputPacket { newest, inputs: vec![left; newest as usize] });
+        b.send_arena_input(key.id, InputPacket { newest, inputs: vec![left; newest as usize] });
         std::thread::sleep(Duration::from_millis(16));
     }
     wait_for("Bestätigung", || (position(&mut b, key, me).1 == 12).then_some(()));

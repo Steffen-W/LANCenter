@@ -255,7 +255,7 @@ impl Bot {
     /// Spielt in der Bombenarena mit.
     fn walk(&mut self, view: &GroupView, info: &MatchInfo) {
         let session = Session::enter(&mut self.arena, view, info);
-        while let Some((id, snapshot)) = self.group.poll_snapshot() {
+        while let Some((id, snapshot)) = self.group.poll_arena_snapshot() {
             if id != info.id {
                 continue;
             }
@@ -267,7 +267,7 @@ impl Bot {
         }
         let Some(me) = session.me else { return };
         let input = session.pilot.steer(me, session.predictor.position(0.0));
-        self.group.send_input(info.id, session.predictor.advance(input, 0.0));
+        self.group.send_arena_input(info.id, session.predictor.advance(input, 0.0));
     }
 
     /// Spielt in Schrottwache mit.
