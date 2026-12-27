@@ -192,11 +192,14 @@ impl App {
             Screen::Group(_) => Some(290.0),
             _ => Some(70.0),
         };
-        if logs_at.is_some_and(|x| ui.link(x, 687.0, "Protokolle öffnen")) {
-            log::show_folder(&self.logs);
+        // Im Spiel steht die Lautstärke im Menü.
+        if let Some(x) = logs_at {
+            if ui.link(x, 687.0, "Protokolle öffnen") {
+                log::show_folder(&self.logs);
+            }
+            let row = Rect::new(x + 146.0, 670.0, 278.0, 26.0);
+            ui.volume(row, "Ton", 14.0, &mut self.settings.volume);
         }
-        let sound_at = logs_at.map_or(vec2(990.0, 713.0), |x| vec2(x + 150.0, 687.0));
-        ui.volume(sound_at.x, sound_at.y, &mut self.settings.volume);
         match following {
             Following::Stay => {}
             Following::Show(screen) => self.screen = screen,

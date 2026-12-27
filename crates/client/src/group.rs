@@ -11,21 +11,24 @@ use macroquad::prelude::*;
 
 use crate::{
     games::{
-        arena::Arena, chess::ChessScreen, connect_four::ConnectFourScreen, derby::Derby,
-        ludo::LudoScreen, scrapyard::Scrapyard,
+        arena::Arena,
+        chess::ChessScreen,
+        connect_four::ConnectFourScreen,
+        derby::Derby,
+        ludo::LudoScreen,
+        pause::{Choice, Offer, Pause},
+        scrapyard::Scrapyard,
     },
     guide::guide,
     scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
     settings::Settings,
-    ui::{Align, Ui, presence_text, shortcut},
+    ui::{Align, CONFIRM_SECONDS, Ui, presence_text, shortcut},
     version_label,
 };
 
 const NOTICE_SECONDS: f64 = 8.0;
 const COPY_SECONDS: f64 = 4.0;
 const COPY_DELAY: f64 = 0.1;
-/// So lange wartet „Gruppe verlassen“ auf den zweiten Klick.
-const CONFIRM_SECONDS: f64 = 3.0;
 /// Pause, bevor ein gescheitertes Update ohne Nachfrage erneut beginnt.
 const RETRY_SECONDS: f64 = 5.0;
 
@@ -51,6 +54,7 @@ pub(crate) struct GroupScreen {
     connect_four: ConnectFourScreen,
     chess: ChessScreen,
     ludo: LudoScreen,
+    pause: Pause,
     watching: Option<MatchKey>,
     /// Spiel, dessen Anleitung offen ist.
     explained: Option<GameKind>,
@@ -62,8 +66,6 @@ pub(crate) struct GroupScreen {
     copy_at: Option<f64>,
     notice: Option<(u32, f64)>,
     leave_asked: Option<f64>,
-    /// Wann Esc im laufenden Spiel zuerst gedrückt wurde.
-    escape_asked: Option<f64>,
 }
 
 impl GroupScreen {
@@ -80,6 +82,7 @@ impl GroupScreen {
             connect_four: ConnectFourScreen::default(),
             chess: ChessScreen::default(),
             ludo: LudoScreen::default(),
+            pause: Pause::default(),
             watching: None,
             explained: None,
             transfer: None,
@@ -88,7 +91,6 @@ impl GroupScreen {
             copy_at: None,
             notice: None,
             leave_asked: None,
-            escape_asked: None,
         }
     }
 
@@ -120,7 +122,7 @@ impl GroupScreen {
                 ui.scene("Verbindungsaufbau");
                 ui.text("Verbindung wird aufgebaut …", 640.0, 360.0, 24.0, TEXT, Align::Center);
                 let cancel = ui.button(Rect::new(540.0, 420.0, 200.0, 44.0), "Abbrechen", true)
-                    || is_key_pressed(KeyCode::Escape);
+                    || ui.key_pressed(KeyCode::Escape);
                 return cancel.then_some(Outcome::Left);
             }
             GroupStatus::Active => self.save(&view, profile),
@@ -132,14 +134,13 @@ impl GroupScreen {
         let newer = newest(&view.members, self.own);
         let unasked = newer.is_some_and(|(_, version)| version.updates_unasked(self.own));
         if let Some(key) = view.playing.or(watched).filter(|_| !unasked) {
-            ui.scene("Spiel");
             self.play(ui, settings, &view, key);
             return None;
         }
         self.arena = None;
         self.scrapyard = None;
         self.derby = None;
-        self.escape_asked = None;
+        self.pause = Pause::default();
         if let Some(kind) = self.explained {
             if guide(kind).show(ui) {
                 self.explained = None;
@@ -166,15 +167,18 @@ impl GroupScreen {
     // ----- Laufendes Spiel -----
 
     fn play(&mut self, ui: &Ui, settings: &mut Settings, view: &GroupView, key: MatchKey) {
+        self.pause.begin(ui);
+        let mut offer = Offer::default();
         if let Some(info) = view.match_info(key) {
-            match &info.stage {
+            let running = match &info.stage {
                 Stage::Arena => {
                     if self.arena.as_ref().is_none_or(|arena| arena.id() != key.id) {
                         self.arena = Some(Arena::new(key.id));
                     }
-                    if let Some(arena) = &mut self.arena {
+                    self.arena.as_mut().is_some_and(|arena| {
                         arena.frame(ui, &mut self.group, view, (key, info));
-                    }
+                        arena.in_round()
+                    })
                 }
                 Stage::Scrapyard => {
                     if self.scrapyard.as_ref().is_none_or(|yard| yard.id() != key.id) {
@@ -183,47 +187,45 @@ impl GroupScreen {
                     if let Some(yard) = &mut self.scrapyard {
                         yard.frame(ui, &mut self.group, view, (key, info));
                     }
+                    true
                 }
                 Stage::Derby | Stage::Race => {
                     if self.derby.as_ref().is_none_or(|derby| derby.id() != key.id) {
                         self.derby = Some(Derby::new(key.id));
                     }
-                    if let Some(derby) = &mut self.derby {
+                    self.derby.as_mut().is_some_and(|derby| {
                         let chase = &mut settings.chase_camera;
                         derby.frame(ui, &mut self.group, view, (key, info), chase);
-                    }
+                        derby.in_round()
+                    })
                 }
-                Stage::Board(board) => match board {
-                    Board::ConnectFour(game) => {
-                        let state = (game, game.status());
-                        self.connect_four.frame(ui, &self.group, view, info, state);
+                Stage::Board(board) => {
+                    match board {
+                        Board::ConnectFour(game) => {
+                            let state = (game, game.status());
+                            self.connect_four.frame(ui, &self.group, view, info, state);
+                        }
+                        Board::Chess(game) => self.chess.frame(ui, &self.group, view, info, game),
+                        Board::Ludo(game) => {
+                            self.ludo.frame(ui, &self.group, view, info, game.as_ref());
+                        }
                     }
-                    Board::Chess(game) => self.chess.frame(ui, &self.group, view, info, game),
-                    Board::Ludo(game) => {
-                        self.ludo.frame(ui, &self.group, view, info, game.as_ref());
-                    }
-                },
-            }
+                    info.is_full() && !board.is_over()
+                }
+            };
+            let me = info.seat(view.me).map(|seat| seat.id);
+            offer = Offer::new(info.kind(), &info.stage, me, key.starter == view.me, running);
         } else {
             ui.text("Beitritt …", 640.0, 360.0, 24.0, TEXT, Align::Center);
         }
-        // Esc ist schnell aus Versehen gedrückt und fragt deshalb während des Spiels nach.
-        let recent = |since| get_time() - since < CONFIRM_SECONDS;
-        let asked = self.escape_asked.is_some_and(recent);
-        let running = view.playing.is_some()
-            && view.match_info(key).is_some_and(|info| match &info.stage {
-                Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => true,
-                Stage::Board(board) => info.is_full() && !board.is_over(),
-            });
-        let mut back = false;
-        if is_key_pressed(KeyCode::Escape) {
-            back = asked || !running;
-            self.escape_asked = Some(get_time());
-        }
-        let label = if asked { "Nochmal Esc: verlassen" } else { "Zurück zur Gruppe (Esc)" };
-        if ui.button(Rect::new(990.0, 654.0, 270.0, 40.0), label, true) || back {
-            self.watching = None;
-            self.group.leave_match();
+        match self.pause.show(ui, settings, &offer) {
+            Some(Choice::AbortRound) => self.group.abort_round(),
+            Some(Choice::Resign(action)) => self.group.play(action),
+            Some(Choice::Leave) => {
+                self.watching = None;
+                self.group.leave_match();
+            }
+            None => {}
         }
     }
 

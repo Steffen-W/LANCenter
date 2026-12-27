@@ -571,6 +571,10 @@ impl Stage {
         }
         self.batches.ghost.sort(&mut self.spare);
         self.batches.glow.sort(&mut self.spare);
+        // Ein unsichtbarer Fleck nach dem Text, der schon wartet: Wächst die Schrifttextur nach
+        // der Szene, während sie zuletzt benutzt wurde, bliebe wegen eines Fehlers in miniquad
+        // (`delete_texture` vergisst die Bindung nicht) aller Text dauerhaft schwarz.
+        draw_rectangle(-1.0, -1.0, 1.0, 1.0, BLANK);
         // Die virtuelle Fläche liegt mittig im Fenster; drumherum geht die Szene weiter.
         set_camera(&Lens(Mat4::from_scale(self.fit.extend(1.0)) * self.matrix));
         for material in [&self.solid, &self.decal, &self.ghost, &self.glow] {

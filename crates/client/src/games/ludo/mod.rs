@@ -29,15 +29,13 @@ use crate::{
     ui::{State, Ui},
 };
 
-/// So lange wartet „Aufgeben“ auf den zweiten Druck.
-const CONFIRM_SECONDS: f64 = 3.0;
 /// So lange gilt ein eigener Auftrag als unterwegs. Kommt bis dahin kein neuer Stand,
 /// war er verspätet, und der Spieler kann es noch einmal versuchen.
 const PENDING_SECONDS: f64 = 2.0;
 /// So lange bleibt ein Wurf liegen, mit dem niemand ziehen konnte, bevor der Würfel
 /// zum Nächsten wandert: Sonst sähe man nicht, warum jemand aussetzt.
 const HOLD_SECONDS: f64 = 2.1;
-/// Schaltfläche unten links: „Aufgeben“ oder „Nochmal“.
+/// „Nochmal“ unten links.
 const BUTTON: Rect = Rect::new(36.0, 660.0, 196.0, 44.0);
 
 /// Was der Spieler in diesem Bild auf dem Brett tun kann und tut.
@@ -72,7 +70,6 @@ pub(crate) struct LudoScreen {
     cursor: Option<u8>,
     /// Seit wann ein eigener Auftrag unterwegs ist.
     pending: Option<f64>,
-    retire_asked: Option<f64>,
 }
 
 impl LudoScreen {
@@ -97,7 +94,7 @@ impl LudoScreen {
             self.follow(ui, &mut stage, info, game, mine);
             let playing = mine.filter(|&seat| game.state(seat) == SeatState::Playing);
             // Auch beim Warten und nach dem Ende angemeldet: Sonst spränge der Fokus auf
-            // „Zurück“, und wer eben noch mit Eingabe zog, verließe damit das Spiel.
+            // „Esc: Menü“, und wer eben noch mit Eingabe zog, öffnete damit das Menü.
             if mine.is_some() {
                 let board = ui.canvas("Spielbrett", layout::board_area(&stage));
                 if let Some(seat) = playing.filter(|_| !game.is_over()) {
@@ -141,25 +138,10 @@ impl LudoScreen {
             self.pending = Some(now);
             group.play(Move::Ludo(action));
         }
-        let Some(seat) = mine else { return };
-        if game.is_over() {
-            // Allein gibt es keine Revanche.
-            if ui.button(BUTTON, "Nochmal", info.players.len() >= 2) {
-                group.rematch();
-            }
-            return;
-        }
-        if game.state(seat) != SeatState::Playing {
-            return;
-        }
-        // Wie Esc fragt auch das Aufgeben nach: Es ist schnell aus Versehen gedrückt.
-        let asked = self.retire_asked.is_some_and(|since| now - since < CONFIRM_SECONDS);
-        let label = if asked { "Wirklich aufgeben?" } else { "Aufgeben" };
-        if ui.button(BUTTON, label, true) {
-            if asked {
-                group.play(Move::Ludo(Action::Retire));
-            }
-            self.retire_asked = (!asked).then_some(now);
+        // Allein gibt es keine Revanche.
+        let enough = info.players.len() >= 2;
+        if mine.is_some() && game.is_over() && ui.button(BUTTON, "Nochmal", enough) {
+            group.rematch();
         }
     }
 
@@ -187,7 +169,6 @@ impl LudoScreen {
         let before = self.before.replace(game.clone());
         self.shown = Some(current);
         self.pending = None;
-        self.retire_asked = None;
         self.cursor = None;
         // Was noch lief, steht jetzt an seinem Platz.
         self.travel = None;
@@ -197,8 +178,6 @@ impl LudoScreen {
 
         if !same {
             self.names = Default::default();
-            // Wer „Nochmal“ gedrückt hat, stünde sonst auf „Aufgeben“ an derselben Stelle.
-            ui.refocus();
         }
         for seat in game.seats() {
             if let (Some(player), Some(name)) =
@@ -274,7 +253,7 @@ impl LudoScreen {
                 // Würfeln lässt sich nichts Falsches: Die Taste wirkt deshalb sofort, auch
                 // wenn der Fokus bis eben nicht zu sehen war.
                 let keys = [KeyCode::Space, KeyCode::Enter, KeyCode::KpEnter];
-                let pressed = board.focused && keys.into_iter().any(is_key_pressed);
+                let pressed = board.focused && keys.into_iter().any(|key| ui.key_pressed(key));
                 if ui.clicked(area) || pressed {
                     turn.wish = Some(Action::Roll);
                 }
@@ -288,7 +267,7 @@ impl LudoScreen {
                 };
                 if keyboard {
                     if board.focused {
-                        turn.chosen = self.step_cursor(stage, &turn.moves, bottom);
+                        turn.chosen = self.step_cursor(ui, stage, &turn.moves, bottom);
                         turn.cursor = turn.chosen.is_some();
                     }
                     turn.chosen = turn.chosen.or(only);
@@ -300,7 +279,7 @@ impl LudoScreen {
                     let aimed = ray.and_then(|ray| self.scenery.aimed(ray, &turn.moves, bottom));
                     turn.chosen = aimed.or(only);
                     let anywhere = only.filter(|_| ui.hovered(layout::board_area(stage)));
-                    if is_mouse_button_pressed(MouseButton::Left) {
+                    if ui.mouse_pressed(MouseButton::Left) {
                         turn.wish =
                             aimed.or(anywhere).map(|chosen| Action::Move { token: chosen.token });
                     }
@@ -314,6 +293,7 @@ impl LudoScreen {
     /// nach rechts, so wie man sie sieht.
     fn step_cursor(
         &mut self,
+        ui: &Ui,
         stage: &Stage,
         moves: &[LegalMove],
         bottom: Seat,
@@ -328,8 +308,8 @@ impl LudoScreen {
             self.cursor.and_then(|token| order.iter().position(|legal| legal.token == token));
         // Die Taste, die den Rahmen erst erscheinen lässt, bewegt ihn noch nicht.
         let place = match place {
-            Some(place) if is_key_pressed(KeyCode::Right) => (place + 1) % order.len(),
-            Some(place) if is_key_pressed(KeyCode::Left) => (place + order.len() - 1) % order.len(),
+            Some(place) if ui.key_pressed(KeyCode::Right) => (place + 1) % order.len(),
+            Some(place) if ui.key_pressed(KeyCode::Left) => (place + order.len() - 1) % order.len(),
             Some(place) => place,
             None => 0,
         };

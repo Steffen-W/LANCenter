@@ -59,6 +59,11 @@ impl Arena {
         self.id
     }
 
+    /// Ob gerade eine Runde läuft.
+    pub(crate) fn in_round(&self) -> bool {
+        self.interpolator.state().is_some_and(hud::in_round)
+    }
+
     pub(crate) fn frame(
         &mut self,
         ui: &Ui,
@@ -73,7 +78,7 @@ impl Arena {
         // Pfeiltasten und Leertaste steuern hier die Figur und nicht den Fokus.
         ui.arcade("Arena", layout::field_area(&stage));
         self.read_controls(ui, &stage, me);
-        self.simulate(group, me);
+        self.simulate(ui, group, me);
 
         let world = self.interpolator.state();
         if let Some(world) = world {
@@ -113,17 +118,16 @@ impl Arena {
             (self.bomb_wanted, self.goal) = (false, None);
             return;
         }
-        self.bomb_wanted |=
-            is_key_pressed(KeyCode::Space) || is_mouse_button_pressed(MouseButton::Right);
+        self.bomb_wanted |= ui.key_pressed(KeyCode::Space) || ui.mouse_pressed(MouseButton::Right);
         // Ein Klick auf die Tafeln daneben gilt den Schaltflächen dort.
-        self.goal = (is_mouse_button_down(MouseButton::Left)
+        self.goal = (ui.mouse_down(MouseButton::Left)
             && layout::field_area(stage).contains(ui.pointer()))
         .then(|| stage.pick_ground(ui.pointer()))
         .flatten()
         .map(layout::position);
     }
 
-    fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>) {
+    fn simulate(&mut self, ui: &Ui, group: &mut Group, me: Option<PlayerId>) {
         while let Some((id, snapshot)) = group.poll_arena_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
             if id != self.id || !self.interpolator.push(&snapshot) {
@@ -139,7 +143,7 @@ impl Arena {
         for alpha in self.pace.steps(elapsed, TICK_SECONDS) {
             if me.is_some() {
                 // Nur die erste Eingabe nach dem Druck legt die Bombe.
-                let input = self.read_input().with_bomb(std::mem::take(&mut self.bomb_wanted));
+                let input = self.read_input(ui).with_bomb(std::mem::take(&mut self.bomb_wanted));
                 group.send_arena_input(self.id, self.predictor.advance(input, alpha));
             }
         }
@@ -148,8 +152,8 @@ impl Arena {
 
     /// Tasten haben Vorrang. Sonst läuft die Figur zum Mauszeiger, solange die linke
     /// Maustaste gedrückt ist.
-    fn read_input(&self) -> Input {
-        let down = |a, b| is_key_down(a) || is_key_down(b);
+    fn read_input(&self, ui: &Ui) -> Input {
+        let down = |a, b| ui.key_down(a) || ui.key_down(b);
         let keys = Input::new(
             down(KeyCode::W, KeyCode::Up),
             down(KeyCode::S, KeyCode::Down),

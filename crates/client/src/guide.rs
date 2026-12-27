@@ -89,7 +89,7 @@ const ARENA: Guide = Guide {
     ],
     tips: &[
         "Extras aus Kisten geben mehr Bomben, größere Reichweite oder höheres Tempo.",
-        "Bots holt rechts unter dem Spielstand, wer das Spiel gestartet hat.",
+        "Bots holt, wer das Spiel gestartet hat: rechts, solange keine Runde läuft.",
     ],
 };
 
@@ -128,7 +128,7 @@ const DERBY: Guide = Guide {
         ("Umschalt", "Nitro zünden"),
         ("Q und E", "Auto wählen, vor dem Start auch mit ← und →"),
         ("B", "bereit: Die Runde beginnt, sobald es alle sind"),
-        ("C, M", "Kamera wechseln; Menü rechts zeigen oder ausblenden"),
+        ("C", "Kamera wechseln"),
     ],
     tips: &[
         "Triff die Seite oder das Heck der anderen. Deine Front hält am meisten aus.",
@@ -136,7 +136,7 @@ const DERBY: Guide = Guide {
         "Harte Treffer in die Seite können Autos umwerfen. Sie drehen sich von selbst zurück.",
         "Fässer explodieren bei einem harten Treffer und reißen andere Fässer mit.",
         "Wer zu lange niemanden rammt, wird gewarnt und verliert dann Zustand.",
-        "Wer das Spiel gestartet hat, wählt rechts die Arena und holt Bots.",
+        "Zwischen den Runden wählt rechts die Arena und holt Bots, wer das Spiel gestartet hat.",
     ],
 };
 
@@ -153,10 +153,10 @@ const RACE: Guide = Guide {
         ("R halten", "Auto zurück ans letzte Tor setzen; der Schaden bleibt"),
         ("Q und E", "Auto wählen, vor dem Start auch mit ← und →"),
         ("B", "bereit: Die Runde beginnt, sobald es alle sind"),
-        ("C, M", "Kamera wechseln; Menü rechts zeigen oder ausblenden"),
+        ("C", "Kamera wechseln"),
     ],
     tips: &[
-        "Fünf Strecken wechseln sich ab. Wer das Spiel gestartet hat, kann rechts oben wählen.",
+        "Fünf Strecken wechseln sich ab. Zwischen den Rennen wählt rechts, wer das Spiel gestartet hat.",
         "Neben offenen Strecken kommt man nur langsam voran.",
         "Nach einem Totalschaden geht es nach zwei Sekunden am letzten Tor weiter.",
         "Der Düsenrenner ist der Schnellste, aber nur, wer vor den Kurven bremst, gewinnt mit ihm.",
@@ -166,7 +166,7 @@ const RACE: Guide = Guide {
 };
 
 impl Guide {
-    /// Zeigt die Anleitung bildfüllend; `true`, sobald man sie schließt.
+    /// Zeigt die Anleitung über dem, was schon zu sehen ist; `true`, sobald man sie schließt.
     pub(crate) fn show(&self, ui: &Ui) -> bool {
         const LEFT: f32 = 240.0;
         const LINE: f32 = 25.0;
@@ -192,6 +192,6 @@ impl Guide {
             y += LINE;
         }
         ui.button(Rect::new(540.0, 606.0, 200.0, 40.0), "Schließen", true)
-            || is_key_pressed(KeyCode::Escape)
+            || ui.key_pressed(KeyCode::Escape)
     }
 }

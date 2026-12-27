@@ -47,6 +47,9 @@ const ACTIVE_SECONDS: f64 = 1.0;
 /// und X11 weckt es das Fenster nur bei Eingaben, nicht bei Nachrichten aus dem Netz.
 const IDLE_PAUSE: Duration = Duration::from_millis(25);
 
+/// So lange wartet eine Rückfrage auf den zweiten Druck.
+pub(crate) const CONFIRM_SECONDS: f64 = 3.0;
+
 const FONT: &[u8] = include_bytes!("../../assets/DejaVuSans.ttf");
 
 pub(crate) struct Ui {
@@ -62,6 +65,8 @@ pub(crate) struct Ui {
     /// Dreiecke der Fläche, die gerade gezeichnet wird; behält ihren Speicher.
     mesh: RefCell<Mesh>,
     mouse: Vec2,
+    /// Wo der Zeiger für ein stummes Spiel steht, siehe [`Self::mute`].
+    muted: Cell<Option<Vec2>>,
     /// Eingegebene Zeichen dieses Bildes.
     typed: String,
     /// Wann eine gehaltene Rücktaste das nächste Zeichen löscht.
@@ -90,6 +95,7 @@ impl Ui {
             speaker: Speaker::new(settings.volume),
             mesh: RefCell::new(Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None }),
             mouse: mouse_position().into(),
+            muted: Cell::default(),
             typed: String::new(),
             next_erase: 0.0,
             erase: false,
@@ -150,20 +156,25 @@ impl Ui {
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         // Alt+Tab wechselt nur das Fenster.
         let tab = is_key_pressed(KeyCode::Tab) && !is_key_down(KeyCode::LeftAlt);
-        let step = [
-            (tab && shift, Step::Previous),
-            (tab, Step::Next),
-            (is_key_pressed(KeyCode::Left), Step::Left),
-            (is_key_pressed(KeyCode::Right), Step::Right),
-            (is_key_pressed(KeyCode::Up), Step::Up),
-            (is_key_pressed(KeyCode::Down), Step::Down),
-        ];
-        self.focus.get_mut().begin(Keys {
-            step: step.into_iter().find_map(|(pressed, step)| pressed.then_some(step)),
+        let tab = tab.then_some(if shift { Step::Previous } else { Step::Next });
+        let direction = |keys: [KeyCode; 4]| {
+            let steps = [Step::Left, Step::Right, Step::Up, Step::Down];
+            keys.into_iter().zip(steps).find_map(|(key, step)| is_key_pressed(key).then_some(step))
+        };
+        let arrows = [KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down];
+        let letters = [KeyCode::A, KeyCode::D, KeyCode::W, KeyCode::S];
+        let focus = self.focus.get_mut();
+        focus.begin(Keys {
+            step: tab.or(direction(arrows)),
+            letter: direction(letters),
             enter: is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter),
             space: is_key_pressed(KeyCode::Space),
             mouse: moved,
         });
+        // Esc öffnet und schließt Ansichten; wer es drückt, bedient sie auch mit Tasten.
+        if is_key_pressed(KeyCode::Escape) {
+            focus.show();
+        }
 
         // Immer abholen, sonst landen alte Zeichen später im Namensfeld.
         self.typed.clear();
@@ -194,46 +205,92 @@ impl Ui {
         self.focus.borrow_mut().scene(name);
     }
 
-    /// Lässt den Fokus von vorn beginnen, beim ersten Element der Ansicht. Für den
-    /// Beginn einer neuen Partie: Sonst bliebe er auf der Schaltfläche liegen, die sie
-    /// ausgelöst hat, oder auf der, die an ihre Stelle tritt.
-    pub(crate) fn refocus(&self) {
-        self.focus.borrow_mut().restart();
-    }
-
     /// Ob gerade mit der Tastatur bedient wird.
     pub(crate) fn by_keyboard(&self) -> bool {
         self.focus.borrow().is_visible()
     }
 
+    /// Macht alles stumm, was bis [`Self::unmute`] gezeichnet wird: Keine Taste gilt als
+    /// gedrückt, kein Element nimmt Fokus oder Klicks an, und der Zeiger ruht an der Stelle
+    /// `pointer`. So läuft ein Spiel hinter dem Menü weiter, ohne davon zu wissen. Dafür
+    /// fragen Spiele Tasten und Maus nur über [`Ui`] ab.
+    pub(crate) fn mute(&self, pointer: Vec2) {
+        self.muted.set(Some(pointer));
+    }
+
+    pub(crate) fn unmute(&self) {
+        self.muted.set(None);
+    }
+
+    fn hears(&self) -> bool {
+        self.muted.get().is_none()
+    }
+
+    pub(crate) fn key_pressed(&self, key: KeyCode) -> bool {
+        self.hears() && is_key_pressed(key)
+    }
+
+    pub(crate) fn key_down(&self, key: KeyCode) -> bool {
+        self.hears() && is_key_down(key)
+    }
+
+    pub(crate) fn mouse_pressed(&self, button: MouseButton) -> bool {
+        self.hears() && is_mouse_button_pressed(button)
+    }
+
+    pub(crate) fn mouse_down(&self, button: MouseButton) -> bool {
+        self.hears() && is_mouse_button_down(button)
+    }
+
+    /// Wie weit das Mausrad gedreht wurde.
+    pub(crate) fn wheel(&self) -> f32 {
+        if self.hears() { mouse_wheel().1 } else { 0.0 }
+    }
+
+    /// Meldet ein Element an, es sei denn, es ist gerade stumm.
+    fn add(&self, label: &str, area: Rect, kind: Kind) -> State {
+        if self.hears() {
+            self.focus.borrow_mut().add(label, area, kind)
+        } else {
+            State { focused: false, activated: false, change: 0 }
+        }
+    }
+
     /// Meldet eine Spielfläche an, die Pfeiltasten und Eingabetaste bekommt.
     pub(crate) fn canvas(&self, label: &str, area: Rect) -> State {
-        self.focus.borrow_mut().add(label, area, Kind::Canvas)
+        self.add(label, area, Kind::Canvas)
     }
 
     /// Meldet die Spielfläche eines Echtzeitspiels an. Sie bekommt die Pfeiltasten und
     /// behält die Leertaste für sich, egal wo der Fokus steht.
     pub(crate) fn arcade(&self, label: &str, area: Rect) {
-        self.focus.borrow_mut().add(label, area, Kind::Arcade);
+        self.add(label, area, Kind::Arcade);
     }
 
     /// Meldet ein Element an. Liefert, ob es hervorgehoben ist und ob es
     /// angeklickt oder mit der Tastatur ausgelöst wurde.
     fn interact(&self, label: &str, area: Rect) -> (bool, bool) {
-        let state = self.focus.borrow_mut().add(label, area, Kind::Button);
-        let clicked = self.clicked(area);
-        if clicked {
-            self.focus.borrow_mut().select_last();
-        }
+        let (state, clicked) = self.offer(label, area, Kind::Button);
         if self.by_keyboard() {
-            if state.focused {
-                let frame = Rect::new(area.x - 4.0, area.y - 4.0, area.w + 8.0, area.h + 8.0);
-                self.outline(frame, TEXT);
-            }
             (state.focused, state.activated)
         } else {
             (self.hovered(area), clicked)
         }
+    }
+
+    /// Meldet ein Element an und rahmt es ein, wenn die Tastatur darauf steht. Liefert dazu,
+    /// ob es angeklickt wurde.
+    fn offer(&self, label: &str, area: Rect, kind: Kind) -> (State, bool) {
+        let state = self.add(label, area, kind);
+        let clicked = self.clicked(area);
+        if clicked {
+            self.focus.borrow_mut().select_last();
+        }
+        if self.by_keyboard() && state.focused {
+            let frame = Rect::new(area.x - 4.0, area.y - 4.0, area.w + 8.0, area.h + 8.0);
+            self.outline(frame, TEXT);
+        }
+        (state, clicked)
     }
 
     /// Fläche mit runden Ecken und einem Hauch von Wölbung.
@@ -248,6 +305,15 @@ impl Ui {
         self.halo(area.offset(vec2(0.0, 5.0)), radius, 16.0, palette::with_alpha(SHADOW, 0.34));
         self.panel(area, PANEL);
         self.stroke(area, radius, 1.0, palette::with_alpha(TEXT, 0.055));
+    }
+
+    /// Dunkelt alles bisher Gezeichnete im ganzen Fenster ab.
+    pub(crate) fn dim(&self) {
+        // Mit den Rändern neben der virtuellen Fläche.
+        let margin = self.offset / self.scale + Vec2::ONE;
+        let size = SURFACE + 2.0 * margin;
+        let veil = palette::with_alpha(SHADOW, 0.62);
+        self.fill(Rect::new(-margin.x, -margin.y, size.x, size.y), 0.0, [veil; 2]);
     }
 
     pub(crate) fn outline(&self, area: Rect, color: Color) {
@@ -348,7 +414,7 @@ impl Ui {
     }
 
     pub(crate) fn clicked(&self, area: Rect) -> bool {
-        self.hovered(area) && is_mouse_button_pressed(MouseButton::Left)
+        self.hovered(area) && self.mouse_pressed(MouseButton::Left)
     }
 
     /// Unauffällige Schaltfläche als Text; `y` ist die Grundlinie.
@@ -369,34 +435,67 @@ impl Ui {
         pressed
     }
 
-    /// Regler für die Lautstärke von 0 bis [`MAX_VOLUME`]; `y` ist die Grundlinie.
-    pub(crate) fn volume(&self, x: f32, y: f32, value: &mut u8) {
-        const HEIGHT: f32 = 20.0;
+    /// Zeile mit einer Lautstärke von 0 bis [`MAX_VOLUME`]. Sie ist ein einziges Element: Mit
+    /// der Tastatur ändern ← und → den Wert, die Maus trifft „−“, „+“ oder eine Stufe.
+    pub(crate) fn volume(&self, area: Rect, label: &str, size: f32, value: &mut u8) {
         const STEP: f32 = 12.0;
-        let top = y - 15.0;
-        self.text("Ton", x, y, 14.0, MUTED, Align::Left);
-        if self.small_button(Rect::new(x + 32.0, top, HEIGHT, HEIGHT), "−") {
-            *value = value.saturating_sub(1);
+        const SIGN: f32 = 20.0;
+        /// Breite von „−“ bis zur Prozentzahl.
+        const WIDTH: f32 = 2.0 * SIGN + STEP * MAX_VOLUME as f32 + 60.0;
+        let (state, _) = self.offer(label, area, Kind::Value);
+        let mut change = state.change;
+        let (base, right) = self.row(area, label, size);
+        let mut left = right - WIDTH;
+        let sign = |text, x| {
+            let area = Rect::new(x, area.y, SIGN, area.h);
+            let color = if self.hovered(area) { TEXT } else { MUTED };
+            self.text(text, area.center().x, base + 1.0, 18.0, color, Align::Center);
+            self.clicked(area)
+        };
+        if sign("−", left) {
+            change = -1;
         }
-        let mut left = x + 58.0;
+        left += SIGN + 6.0;
         for level in 1..=MAX_VOLUME {
-            // Nur ein Klick zählt: In Spielen gleitet auch eine gehaltene Maustaste hierher.
-            if self.clicked(Rect::new(left, top, STEP, HEIGHT)) {
+            // Nur ein Klick zählt: Eine gehaltene Maustaste gleitet auch von anderswo hierher.
+            if self.clicked(Rect::new(left, area.y, STEP, area.h)) {
                 *value = level;
             }
             let height = 4.0 + f32::from(level);
-            let mark = Rect::new(left + 2.0, y - height, STEP - 4.0, height);
-            self.panel(mark, if level <= *value { ACCENT } else { FIELD });
+            let mark = Rect::new(left + 2.0, base - height, STEP - 4.0, height);
+            let empty = palette::shade(FIELD, 1.35);
+            self.panel(mark, if level <= *value { ACCENT } else { empty });
             left += STEP;
         }
-        if self.small_button(Rect::new(left + 6.0, top, HEIGHT, HEIGHT), "+") {
-            *value = (*value + 1).min(MAX_VOLUME);
+        if sign("+", left + 6.0) {
+            change = 1;
         }
+        *value = value.saturating_add_signed(change).min(MAX_VOLUME);
         let label = match *value {
             0 => "aus".into(),
             level => format!("{} %", u16::from(level) * 100 / u16::from(MAX_VOLUME)),
         };
-        self.text(&label, left + 34.0, y, 14.0, MUTED, Align::Left);
+        self.text(&label, right, base, 14.0, MUTED, Align::Right);
+    }
+
+    /// Zeile mit einer Einstellung, die zwischen zwei Werten wechselt; `shown` nennt den
+    /// jetzigen. Liefert, ob zu wechseln ist.
+    pub(crate) fn toggle(&self, area: Rect, label: &str, size: f32, shown: &str) -> bool {
+        let (state, clicked) = self.offer(label, area, Kind::Value);
+        let (base, right) = self.row(area, label, size);
+        let color = if self.hovered(area) { TEXT } else { MUTED };
+        self.text(&format!("◀  {shown}  ▶"), right, base, 14.0, color, Align::Right);
+        clicked || state.activated || state.change != 0
+    }
+
+    /// Hintergrund und Beschriftung einer Einstellung. Liefert Grundlinie und rechten Rand für
+    /// ihren Wert.
+    fn row(&self, area: Rect, label: &str, size: f32) -> (f32, f32) {
+        const PADDING: f32 = 14.0;
+        self.panel(area, FIELD);
+        let base = area.center().y + size * 0.36;
+        self.text(label, area.x + PADDING, base, size, TEXT, Align::Left);
+        (base, area.right() - PADDING)
     }
 
     pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {
@@ -518,7 +617,7 @@ impl Ui {
     }
 
     pub(crate) fn name_field(&self, area: Rect, value: &mut String) {
-        let mut state = self.focus.borrow_mut().add("Name", area, Kind::Field);
+        let mut state = self.add("Name", area, Kind::Field);
         if self.clicked(area) {
             self.focus.borrow_mut().select_last();
             state.focused = true;
@@ -544,11 +643,11 @@ impl Ui {
 
     /// Mauszeiger auf der virtuellen Fläche.
     pub(crate) fn pointer(&self) -> Vec2 {
-        (self.mouse - self.offset) / self.scale
+        self.muted.get().unwrap_or((self.mouse - self.offset) / self.scale)
     }
 
     pub(crate) fn hovered(&self, area: Rect) -> bool {
-        self.to_screen(area).contains(mouse_position().into())
+        self.hears() && self.to_screen(area).contains(mouse_position().into())
     }
 
     fn font_size(&self, size: f32) -> u16 {
@@ -606,6 +705,12 @@ fn bridge(indices: &mut Vec<u16>, inner: u16, outer: u16) {
         indices.extend([inner + point, outer + point, outer + next]);
         indices.extend([inner + point, outer + next, inner + next]);
     }
+}
+
+/// Ob gedrückt ist, womit sich Elemente auslösen lassen, auch solange [`Ui::mute`] gilt.
+pub(crate) fn is_confirming() -> bool {
+    is_mouse_button_down(MouseButton::Left)
+        || [KeyCode::Enter, KeyCode::KpEnter, KeyCode::Space].into_iter().any(is_key_down)
 }
 
 /// Ob die Taste zusammen mit Strg gedrückt wurde, auf dem Mac mit Cmd.

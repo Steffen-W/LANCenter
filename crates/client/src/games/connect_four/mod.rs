@@ -128,7 +128,7 @@ impl ConnectFourScreen {
 
         let mut stage = ui.stage();
         stage.begin(&VIEW);
-        // Auch beim Warten angemeldet, damit der Fokus nicht auf „Zurück“ springt.
+        // Auch beim Warten angemeldet, damit der Fokus nicht auf „Esc: Menü“ springt.
         let (selected, chosen) =
             if mine.is_some() && !over { self.choose(ui, &stage) } else { (None, false) };
         let fall = self.last.map_or(0.0, |(_, row)| drop_time(HOVER - center(0, row).y, GRAVITY));
@@ -190,15 +190,15 @@ impl ConnectFourScreen {
         let [low, high] = corners.map(|corner| stage.project(corner).unwrap_or_default());
         let area = Rect::new(low.x, high.y, high.x - low.x, low.y - high.y);
         let board = ui.canvas("Spielbrett", area);
-        if let Some((column, _)) = (0..COLUMNS).zip(COLUMN_KEYS).find(|&(_, k)| is_key_pressed(k)) {
+        if let Some((column, _)) = (0..COLUMNS).zip(COLUMN_KEYS).find(|&(_, k)| ui.key_pressed(k)) {
             self.column = column;
             return (Some(column), true);
         }
         if ui.by_keyboard() {
-            if board.focused && is_key_pressed(KeyCode::Left) {
+            if board.focused && ui.key_pressed(KeyCode::Left) {
                 self.column = self.column.saturating_sub(1);
             }
-            if board.focused && is_key_pressed(KeyCode::Right) {
+            if board.focused && ui.key_pressed(KeyCode::Right) {
                 self.column = (self.column + 1).min(COLUMNS - 1);
             }
             return (board.focused.then_some(self.column), board.activated);
@@ -211,7 +211,7 @@ impl ConnectFourScreen {
             .map(|point| (point.x + f32::from(COLUMNS) / 2.0).floor())
             .filter(|column| (0.0..f32::from(COLUMNS)).contains(column))
             .map(|column| column as u8);
-        (hovered, hovered.is_some() && is_mouse_button_pressed(MouseButton::Left))
+        (hovered, hovered.is_some() && ui.mouse_pressed(MouseButton::Left))
     }
 
     /// Lässt die Gewinnreihe Funken sprühen, sobald ihr letzter Stein liegt.

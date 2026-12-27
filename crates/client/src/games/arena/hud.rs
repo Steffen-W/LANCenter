@@ -46,6 +46,12 @@ impl Table<'_> {
     }
 }
 
+/// Ob eine Runde läuft. Jede Phase, die hier fehlt, ist eine Pause, in der der Starter Bots
+/// holen und wegschicken kann.
+pub(super) fn in_round(state: &State) -> bool {
+    matches!(state.phase, Phase::Playing { .. })
+}
+
 /// Die Spalte rechts neben dem Feld: Zeit, Spielstand, eigene Ausstattung.
 pub(super) fn sidebar(ui: &Ui, table: &Table) -> Option<Wish> {
     let mut top = SIDEBAR.y;
@@ -102,11 +108,13 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
     area.bottom()
 }
 
-/// Spielstand und darunter, nur beim Starter, die Zeilen für Bots.
+/// Spielstand und darunter, nur beim Starter und zwischen den Runden, die Zeilen für Bots.
 fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     let rows = table.info.players.len() as f32;
-    let controls = BotControls::new(table.view, table.key, table.info);
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + controls.height());
+    let controls = (!table.state.is_some_and(in_round))
+        .then(|| BotControls::new(table.view, table.key, table.info));
+    let extra = controls.as_ref().map_or(0.0, BotControls::height);
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + extra);
     ui.card(area);
     ui.text("Spieler", area.x + PADDING, top + 27.0, 14.0, MUTED, Align::Left);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
@@ -153,7 +161,8 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
         }
     }
 
-    (area.bottom(), controls.show(ui, top + 40.0 + rows * ROW))
+    let wish = controls.and_then(|controls| controls.show(ui, top + 40.0 + rows * ROW));
+    (area.bottom(), wish)
 }
 
 /// Was die eigene Figur gesammelt hat, in den Farben der Extras auf dem Feld.

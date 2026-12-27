@@ -31,8 +31,6 @@ use crate::{
     ui::{State, Ui},
 };
 
-/// So lange wartet „Aufgeben“ auf den zweiten Druck.
-const CONFIRM_SECONDS: f64 = 3.0;
 /// So lange bleibt ein eigener Zug stehen, bis der neue Stand da sein muss. Kommt
 /// keiner, war der Zug verspätet und die Figur kehrt zurück.
 const PENDING_SECONDS: f64 = 2.0;
@@ -42,7 +40,7 @@ const DRAG_DISTANCE: f32 = 6.0;
 /// König umstürzt.
 const APPEAR_SECONDS: f64 = 0.3;
 const TOPPLE_SECONDS: f64 = 0.55;
-/// Schaltfläche unten links: „Aufgeben“ oder „Nochmal“.
+/// „Nochmal“ unten links.
 const BUTTON: Rect = Rect::new(36.0, 660.0, 196.0, 44.0);
 
 /// Die Maustaste ist auf einer eigenen Figur gedrückt.
@@ -94,7 +92,6 @@ pub(crate) struct ChessScreen {
     fresh: Option<(Piece, f64)>,
     /// Farbe des Verlierers und wann sein König umstürzt.
     toppled: Option<(Color, f64)>,
-    resign_asked: Option<f64>,
     /// Klang zum neuen Stand, bis der Zug dorthin gelaufen ist.
     announcement: Option<Sound>,
 }
@@ -123,7 +120,7 @@ impl ChessScreen {
         let mut hovered = None;
         let mut slots = None;
         let mut cursor = None;
-        // Auch beim Warten angemeldet, damit der Fokus nicht auf „Zurück“ springt.
+        // Auch beim Warten angemeldet, damit der Fokus nicht auf „Esc: Menü“ springt.
         if mine.is_some() && !over {
             let board = ui.canvas("Spielbrett", layout::board_area(&stage));
             let keyboard = ui.by_keyboard().then_some(board);
@@ -186,23 +183,8 @@ impl ChessScreen {
             self.targets.clear();
             group.play(Move::Chess(Action::Move(pending.request)));
         }
-        if !ready || mine.is_none() {
-            return;
-        }
-        if over {
-            if ui.button(BUTTON, "Nochmal", true) {
-                group.rematch();
-            }
-            return;
-        }
-        // Wie Esc fragt auch das Aufgeben nach: Es ist schnell aus Versehen gedrückt.
-        let asked = self.resign_asked.is_some_and(|since| now - since < CONFIRM_SECONDS);
-        let label = if asked { "Wirklich aufgeben?" } else { "Aufgeben" };
-        if ui.button(BUTTON, label, true) {
-            if asked {
-                group.play(Move::Chess(Action::Resign));
-            }
-            self.resign_asked = (!asked).then_some(now);
+        if ready && mine.is_some() && over && ui.button(BUTTON, "Nochmal", true) {
+            group.rematch();
         }
     }
 
@@ -250,13 +232,10 @@ impl ChessScreen {
         if !next {
             self.fresh = None;
             self.cursor = None;
-            // Wer „Nochmal“ gedrückt hat, stünde sonst auf „Aufgeben“ an derselben Stelle.
-            ui.refocus();
         }
         self.deselect();
         self.choosing = None;
         self.pending = None;
-        self.resign_asked = None;
         self.shown = Some(state);
         ui.animate();
     }
@@ -329,7 +308,7 @@ impl ChessScreen {
                 (KeyCode::Down, (0, -1)),
             ];
             for (key, direction) in steps {
-                if is_key_pressed(key) {
+                if ui.key_pressed(key) {
                     cursor = layout::step(cursor, direction, bottom).unwrap_or(cursor);
                 }
             }
@@ -361,7 +340,7 @@ impl ChessScreen {
             self.scenery.aimed(ray, game, bottom).into_iter().find(useful)
         };
 
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if ui.mouse_pressed(MouseButton::Left) {
             match aimed {
                 Some(square) if self.is_target(square) => return (self.request(square), None),
                 Some(square) if movable(square) => {
@@ -373,7 +352,7 @@ impl ChessScreen {
             }
         }
         let Some(grab) = &mut self.grab else { return (None, aimed) };
-        if is_mouse_button_down(MouseButton::Left) {
+        if ui.mouse_down(MouseButton::Left) {
             grab.dragging |= pointer.distance(grab.origin) > DRAG_DISTANCE;
             return (None, aimed);
         }
@@ -404,17 +383,17 @@ impl ChessScreen {
         let confirmed = if let Some(board) = keyboard {
             let last = CHOICES - 1;
             let mut choice = choosing.choice.unwrap_or(0);
-            if board.focused && is_key_pressed(KeyCode::Up) {
+            if board.focused && ui.key_pressed(KeyCode::Up) {
                 choice = choice.saturating_sub(1);
             }
-            if board.focused && is_key_pressed(KeyCode::Down) {
+            if board.focused && ui.key_pressed(KeyCode::Down) {
                 choice = (choice + 1).min(last);
             }
             choosing.choice = Some(choice);
             board.activated
         } else {
             choosing.choice = slots.iter().position(|&slot| ui.hovered(slot));
-            is_mouse_button_pressed(MouseButton::Left)
+            ui.mouse_pressed(MouseButton::Left)
         };
         if !confirmed {
             return None;

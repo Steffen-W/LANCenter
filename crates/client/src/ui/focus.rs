@@ -11,6 +11,8 @@ use macroquad::math::Rect;
 pub(crate) enum Kind {
     /// Schaltfläche, Link oder Auswahlkästchen.
     Button,
+    /// Einstellung mit mehreren Werten. ← und → ändern sie, statt den Fokus zu bewegen.
+    Value,
     /// Eingabefeld. Es zeigt seinen Fokus immer, und die Leertaste ist Text.
     Field,
     /// Spielfläche. Pfeiltasten gehören dem Spiel, hinaus geht es mit Tab.
@@ -35,6 +37,8 @@ pub(crate) enum Step {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Keys {
     pub step: Option<Step>,
+    /// Dasselbe mit WASD. Es zählt nur, wo nichts steht, dem diese Buchstaben gehören.
+    pub letter: Option<Step>,
     pub enter: bool,
     pub space: bool,
     /// Die Maus wurde bewegt oder geklickt.
@@ -45,6 +49,8 @@ pub(crate) struct Keys {
 pub(crate) struct State {
     pub focused: bool,
     pub activated: bool,
+    /// Zum vorigen (−1) oder zum nächsten Wert (1), nur bei [`Kind::Value`].
+    pub change: i8,
 }
 
 /// Hash der Beschriftung und laufende Nummer unter gleich beschrifteten Elementen.
@@ -66,6 +72,7 @@ pub(crate) struct Focus {
     /// Ob gerade mit der Tastatur bedient wird und der Fokus sichtbar ist.
     keyboard: bool,
     activate: bool,
+    change: i8,
 }
 
 impl Focus {
@@ -74,6 +81,7 @@ impl Focus {
         let capacity = self.widgets.len();
         let widgets = std::mem::replace(&mut self.widgets, Vec::with_capacity(capacity));
         self.activate = false;
+        self.change = 0;
         if keys.mouse {
             self.keyboard = false;
         }
@@ -85,16 +93,23 @@ impl Focus {
         let Some(focused) = self.current.or(widgets.first().copied()) else { return };
 
         let keeps_arrows = matches!(focused.kind, Kind::Canvas | Kind::Arcade);
-        let step = match keys.step {
-            Some(Step::Next | Step::Previous) => keys.step,
-            Some(_) if !keeps_arrows => keys.step,
+        let plain = |widget: &Widget| matches!(widget.kind, Kind::Button | Kind::Value);
+        let wanted = keys.step.or(keys.letter.filter(|_| widgets.iter().all(plain)));
+        let change = match wanted {
+            Some(Step::Left) if focused.kind == Kind::Value => -1,
+            Some(Step::Right) if focused.kind == Kind::Value => 1,
+            _ => 0,
+        };
+        let step = match wanted {
+            Some(Step::Next | Step::Previous) => wanted,
+            Some(_) if !keeps_arrows && change == 0 => wanted,
             None if keys.enter && focused.kind == Kind::Field => Some(Step::Next),
             _ => None,
         };
         let space_is_taken =
             focused.kind == Kind::Field || widgets.iter().any(|widget| widget.kind == Kind::Arcade);
         let pressed = keys.enter || (keys.space && !space_is_taken);
-        if keys.step.is_none() && !pressed {
+        if wanted.is_none() && !pressed {
             return;
         }
         // Der erste Tastendruck zeigt nur, wo man ist. So löst niemand blind etwas aus.
@@ -106,20 +121,22 @@ impl Focus {
         }
         .or(Some(focused));
         self.activate = step.is_none() && pressed && was_visible;
+        self.change = if was_visible { change } else { 0 };
+    }
+
+    /// Zeigt den Fokus, ohne ihn zu bewegen.
+    pub(crate) fn show(&mut self) {
+        self.keyboard = true;
     }
 
     /// Nennt die aktuelle Ansicht. In einer neuen beginnt der Fokus von vorn.
     pub(crate) fn scene(&mut self, name: &'static str) {
         if self.scene != name {
             self.scene = name;
-            self.restart();
+            self.current = None;
+            self.activate = false;
+            self.change = 0;
         }
-    }
-
-    /// Der Fokus beginnt von vorn: beim ersten Element.
-    pub(crate) fn restart(&mut self) {
-        self.current = None;
-        self.activate = false;
     }
 
     /// Meldet ein benutzbares Element an.
@@ -134,7 +151,8 @@ impl Focus {
             None => self.widgets.is_empty(),
         };
         self.widgets.push(widget);
-        State { focused, activated: focused && self.activate }
+        let change = if focused { self.change } else { 0 };
+        State { focused, activated: focused && self.activate, change }
     }
 
     /// Das zuletzt angemeldete Element wurde angeklickt.
@@ -221,6 +239,10 @@ mod tests {
         Keys { step: Some(step), ..Keys::default() }
     }
 
+    fn letter(step: Step) -> Keys {
+        Keys { letter: Some(step), ..Keys::default() }
+    }
+
     fn enter() -> Keys {
         Keys { enter: true, ..Keys::default() }
     }
@@ -259,6 +281,46 @@ mod tests {
         frame(&mut focus, step(Step::Previous), "a", &MENU);
         // Die Taste gilt noch der alten Ansicht und darf hier nichts auslösen.
         assert_eq!(frame(&mut focus, enter(), "b", &[JOIN, NEARBY]), (Some("Code"), None));
+    }
+
+    #[test]
+    fn values_change_sideways_and_are_left_up_or_down() {
+        const VOLUME: (&str, Rect, Kind) = ("Ton", Rect::new(0.0, 90.0, 100.0, 20.0), Kind::Value);
+        const BESIDE: (&str, Rect, Kind) =
+            ("Daneben", Rect::new(200.0, 90.0, 100.0, 20.0), Kind::Button);
+        let mut focus = Focus::default();
+        let mut press = |keys| {
+            focus.begin(keys);
+            focus.scene("menü");
+            let states = [JOIN, VOLUME, BESIDE].map(|(label, area, kind)| {
+                let state = focus.add(label, area, kind);
+                (state.focused, state.change)
+            });
+            (states.iter().position(|state| state.0), states.map(|state| state.1))
+        };
+        press(Keys::default());
+        press(step(Step::Down));
+        assert_eq!(press(step(Step::Down)), (Some(1), [0; 3]));
+        assert_eq!(press(step(Step::Right)), (Some(1), [0, 1, 0]));
+        assert_eq!(press(letter(Step::Left)), (Some(1), [0, -1, 0]));
+        assert_eq!(press(Keys::default()), (Some(1), [0; 3]), "ein Druck zählt einmal");
+        assert_eq!(press(step(Step::Up)), (Some(0), [0; 3]));
+    }
+
+    #[test]
+    fn letters_move_the_focus_only_among_buttons() {
+        let mut focus = Focus::default();
+        let buttons = [CREATE, JOIN];
+        focus.show();
+        frame(&mut focus, Keys::default(), "a", &buttons);
+        assert_eq!(frame(&mut focus, letter(Step::Down), "a", &buttons).0, Some("Code"));
+        assert_eq!(frame(&mut focus, letter(Step::Up), "a", &buttons).0, Some("Neu"));
+        // Neben einem Eingabefeld oder einer Spielfläche gehören sie dieser.
+        for kind in [Kind::Field, Kind::Canvas, Kind::Arcade] {
+            let widgets = [CREATE, JOIN, ("Fläche", Rect::new(0.0, 90.0, 9.0, 9.0), kind)];
+            frame(&mut focus, Keys::default(), "b", &widgets);
+            assert_eq!(frame(&mut focus, letter(Step::Down), "b", &widgets).0, Some("Neu"));
+        }
     }
 
     #[test]

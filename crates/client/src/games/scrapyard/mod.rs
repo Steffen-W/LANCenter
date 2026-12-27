@@ -180,7 +180,7 @@ impl Scrapyard {
         // Pfeiltasten und Leertaste steuern hier den Roboter und nicht den Fokus.
         ui.arcade("Schrottwache", layout::field_area(&stage));
         self.read_controls(ui, &stage, me);
-        self.simulate(group, me);
+        self.simulate(ui, group, me);
         self.record(info, me);
 
         let world = self.interpolator.state();
@@ -250,13 +250,13 @@ impl Scrapyard {
             self.interpolator.state().is_some_and(|state| !state.offer(mine.id).is_empty());
         let pointer = ui.pointer();
         let clicked =
-            |button| is_mouse_button_pressed(button) && layout::field_area(stage).contains(pointer);
+            |button| ui.mouse_pressed(button) && layout::field_area(stage).contains(pointer);
         let (pulled, placed) = (clicked(MouseButton::Left), clicked(MouseButton::Right));
-        self.trigger = pulled || (self.trigger && is_mouse_button_down(MouseButton::Left));
+        self.trigger = pulled || (self.trigger && ui.mouse_down(MouseButton::Left));
         let selected = self.belt.selected;
         self.belt.check(&mine);
         for (index, (key, weapon)) in DIGITS.into_iter().zip(Weapon::ALL).enumerate() {
-            if !is_key_pressed(key) {
+            if !ui.key_pressed(key) {
                 continue;
             }
             if choosing && index < MAX_CARDS {
@@ -265,14 +265,14 @@ impl Scrapyard {
                 self.belt.select(weapon, mine.unlocked);
             }
         }
-        let (_, wheel) = mouse_wheel();
+        let wheel = ui.wheel();
         if wheel != 0.0 {
             self.belt.cycle(wheel < 0.0, mine.unlocked);
         }
         if self.belt.selected != selected {
             ui.speaker().play(Sound::WeaponSwitched, 1.0);
         }
-        if let Some(angle) = arrows() {
+        if let Some(angle) = arrows(ui) {
             self.aim = angle;
             self.resting_pointer = Some(pointer);
         } else if self.resting_pointer.is_some_and(|rest| rest.distance(pointer) > POINTER_SLACK)
@@ -293,13 +293,13 @@ impl Scrapyard {
             return;
         }
         self.fire |= self.trigger
-            || is_key_down(KeyCode::Space)
-            || is_key_pressed(KeyCode::Space)
-            || ARROWS.into_iter().any(|key| is_key_down(key) || is_key_pressed(key));
-        if placed || is_key_pressed(KeyCode::E) {
+            || ui.key_down(KeyCode::Space)
+            || ui.key_pressed(KeyCode::Space)
+            || ARROWS.into_iter().any(|key| ui.key_down(key) || ui.key_pressed(key));
+        if placed || ui.key_pressed(KeyCode::E) {
             self.placing = PLACE_STEPS;
         }
-        self.throw |= is_key_pressed(KeyCode::Q);
+        self.throw |= ui.key_pressed(KeyCode::Q);
         self.flash(&mine, ui.speaker());
     }
 
@@ -317,7 +317,7 @@ impl Scrapyard {
         }
     }
 
-    fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>) {
+    fn simulate(&mut self, ui: &Ui, group: &mut Group, me: Option<PlayerId>) {
         while let Some((id, snapshot)) = group.poll_scrapyard_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
             if id != self.id || !self.interpolator.push(&snapshot) {
@@ -334,7 +334,7 @@ impl Scrapyard {
         let mut sent = false;
         for alpha in self.pace.steps(elapsed, TICK_SECONDS) {
             if me.is_some() {
-                let input = self.read_input(me);
+                let input = self.read_input(ui, me);
                 let packet = self.predictor.advance(input, alpha);
                 group.send_scrapyard_input(self.id, packet);
             }
@@ -345,8 +345,9 @@ impl Scrapyard {
         self.interpolator.advance(elapsed);
     }
 
-    fn read_input(&mut self, me: Option<PlayerId>) -> Input {
-        let (x, y) = axes([KeyCode::A, KeyCode::D, KeyCode::W, KeyCode::S].map(is_key_down));
+    fn read_input(&mut self, ui: &Ui, me: Option<PlayerId>) -> Input {
+        let keys = [KeyCode::A, KeyCode::D, KeyCode::W, KeyCode::S];
+        let (x, y) = axes(keys.map(|key| ui.key_down(key)));
         let input = Input::towards(x, y).aiming(self.aim);
         if let Some(card) = self.choice.take() {
             return input.holding(self.belt.selected).acting(Action::Choose(card));
@@ -366,8 +367,8 @@ impl Scrapyard {
 }
 
 /// Richtung der gehaltenen Pfeiltasten im Bogenmaß wie in der Simulation.
-fn arrows() -> Option<f32> {
-    let (x, y) = axes(ARROWS.map(is_key_down));
+fn arrows(ui: &Ui) -> Option<f32> {
+    let (x, y) = axes(ARROWS.map(|key| ui.key_down(key)));
     (x != 0.0 || y != 0.0).then(|| y.atan2(x))
 }
 

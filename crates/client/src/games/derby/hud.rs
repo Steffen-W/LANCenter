@@ -54,8 +54,6 @@ pub(super) struct Table<'a> {
     pub class: Option<CarClass>,
     /// Ob man für die Runde bereit ist, wie zuletzt gedrückt.
     pub ready: bool,
-    /// Ob auch zu sehen ist, was man nur zwischen den Runden braucht.
-    pub menu: bool,
     /// Ob die Kamera mitfährt.
     pub chase: bool,
     pub laps: &'a Laps,
@@ -92,9 +90,10 @@ impl Table<'_> {
         self.key.starter == self.view.me
     }
 
-    fn can_abort(&self) -> bool {
-        let phase = self.state.map(|state| state.phase);
-        self.is_host() && matches!(phase, Some(Phase::Countdown { .. } | Phase::Playing { .. }))
+    /// Ob zu sehen ist, was man nur zwischen den Runden braucht: die Auswahl von Auto,
+    /// Schauplatz und Bots. Unterwegs zählt der Blick auf die Strecke.
+    fn is_choosing(&self) -> bool {
+        !self.state.is_some_and(in_round)
     }
 
     fn is_waiting(&self) -> bool {
@@ -104,6 +103,11 @@ impl Table<'_> {
     fn name(&self, id: PlayerId) -> &str {
         self.info.players.iter().find(|seat| seat.id == id).map_or("?", |seat| seat.name.as_str())
     }
+}
+
+/// Ob eine Runde läuft, der Countdown davor eingeschlossen.
+pub(super) fn in_round(state: &State) -> bool {
+    matches!(state.phase, Phase::Countdown { .. } | Phase::Playing { .. })
 }
 
 fn color(id: PlayerId) -> Color {
@@ -119,8 +123,6 @@ pub(super) struct Clicks {
     pub exhibits: Vec<Exhibit>,
     /// Arena oder Strecke, die der Starter will.
     pub venue: Option<Layout>,
-    /// Ob der Starter die Runde abbrechen will.
-    pub abort: bool,
 }
 
 /// Was vor dem Start gedrückt wurde.
@@ -144,23 +146,14 @@ pub(super) fn sidebar(ui: &Ui, table: &Table) -> Clicks {
             let middle = SIDEBAR.x + SIDEBAR.w / 2.0;
             ui.text("Du siehst zu", middle, top + 22.0, 15.0, MUTED, Align::Center);
         }
-        return Clicks { wish, class: None, exhibits: Vec::new(), venue, abort: false };
+        return Clicks { wish, class: None, exhibits: Vec::new(), venue };
     };
-    if !table.menu {
-        let area = condition(ui, mine, top, 66.0);
-        ui.text("M: Menü", area.x + PADDING, top + 55.0, 12.0, MUTED, Align::Left);
-        let abort = abort(ui, table, area.right() - PADDING, top + 55.0);
-        return Clicks { wish, class: None, exhibits: Vec::new(), venue, abort };
+    if !table.is_choosing() {
+        condition(ui, mine, top, 48.0);
+        return Clicks { wish, class: None, exhibits: Vec::new(), venue };
     }
     let (class, exhibits) = equipment(ui, table, mine, top);
-    let abort = abort(ui, table, SIDEBAR.right() - PADDING, top + 182.0);
-    Clicks { wish, class, exhibits, venue, abort }
-}
-
-/// Der Knopf, mit dem der Starter eine laufende Runde abbricht; `right` ist sein rechter Rand.
-fn abort(ui: &Ui, table: &Table, right: f32, y: f32) -> bool {
-    const LABEL: &str = "Abbrechen";
-    table.can_abort() && ui.link(right - ui.width(LABEL, 14.0), y, LABEL)
+    Clicks { wish, class, exhibits, venue }
 }
 
 /// Arena und Restzeit der Runde. Liefert wie alle Tafeln die Höhe ihrer Unterkante, dazu den
@@ -207,7 +200,7 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Layout>) {
     (area.bottom(), venue)
 }
 
-/// Name des Schauplatzes, sobald es losgeht auch der des nächsten. Der Starter blättert mit den
+/// Name des Schauplatzes, nach einer Runde auch der des nächsten. Der Starter blättert mit den
 /// Pfeilen: vor dem Start durch den jetzigen, danach durch den nächsten.
 fn venue(ui: &Ui, table: &Table, area: Rect) -> Option<Layout> {
     const ARROW: f32 = 28.0;
@@ -218,14 +211,14 @@ fn venue(ui: &Ui, table: &Table, area: Rect) -> Option<Layout> {
         return None;
     };
     let open = matches!(state.phase, Phase::Free | Phase::Waiting);
-    let (shown, title) = if open || !table.menu {
-        (state.layout, state.layout.name().into())
-    } else {
+    let (shown, title) = if matches!(state.phase, Phase::Over { .. }) {
         (state.next, format!("{}, dann {}", state.layout.name(), state.next.name()))
+    } else {
+        (state.layout, state.layout.name().into())
     };
     let title = ui.shortened(&title, area.w - 2.0 * ARROW - 12.0, 13.0);
     ui.text(&title, middle, area.y + 25.0, 13.0, if open { TEXT } else { MUTED }, Align::Center);
-    if !table.is_host() || !table.menu {
+    if !table.is_host() || !table.is_choosing() {
         return None;
     }
     let arrow = |x| Rect::new(x, area.y + 6.0, ARROW, ARROW);
@@ -275,12 +268,12 @@ fn race_clock(table: &Table, state: &State, track: &Track) -> (String, String, C
     }
 }
 
-/// Spielstand und darunter, nur beim Starter, die Zeilen für Bots.
+/// Spielstand und darunter, nur beim Starter und zwischen den Runden, die Zeilen für Bots.
 fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     const HEAD: f32 = 34.0;
     let rows = table.info.players.len() as f32;
-    let controls = BotControls::new(table.view, table.key, table.info);
-    let extra = if table.menu { controls.height() } else { 0.0 };
+    let controls = table.is_choosing().then(|| BotControls::new(table.view, table.key, table.info));
+    let extra = controls.as_ref().map_or(0.0, BotControls::height);
     let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, HEAD + rows * ROW + 6.0 + extra);
     ui.card(area);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
@@ -331,8 +324,8 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
             number(car.wins, wins, 14.0, if winner == Some(place.id) { GOOD } else { MUTED });
         }
     }
-    let wish = table.menu.then(|| controls.show(ui, top + HEAD + rows * ROW - 2.0));
-    (area.bottom(), wish.flatten())
+    let wish = controls.and_then(|controls| controls.show(ui, top + HEAD + rows * ROW - 2.0));
+    (area.bottom(), wish)
 }
 
 /// Zweite Zeile unter einem Namen: Zustand des Autos, dahinter Verbindung oder Stufe.
@@ -435,18 +428,8 @@ fn equipment(
 
     let hint = |text, y| ui.text(text, left, top + y, 12.0, MUTED, Align::Left);
     let race = table.track().is_some();
-    hint(
-        if race {
-            "C: Kamera, M: Menü, R halten: zum Tor"
-        } else {
-            "WASD: fahren, C: Kamera, M: Menü"
-        },
-        164.0,
-    );
-    // Unterwegs steht an dieser Stelle der Knopf zum Abbrechen.
-    if !table.can_abort() {
-        hint("Leertaste: Handbremse, Umschalt: Nitro", 180.0);
-    }
+    hint(if race { "C: Kamera, R halten: zum Tor" } else { "WASD: fahren, C: Kamera" }, 164.0);
+    hint("Leertaste: Handbremse, Umschalt: Nitro", 180.0);
     (back.or(on), exhibits)
 }
 
@@ -525,10 +508,6 @@ pub(super) fn banner(ui: &Ui, table: &Table) -> Option<Call> {
         Phase::Waiting => return muster(ui, table, state),
         Phase::Countdown { ticks_left } => {
             large(&seconds(ticks_left.min(COUNTDOWN_TICKS)).max(1).to_string(), TEXT);
-            if table.mine().is_some() {
-                let hint = "M: Menü rechts zeigen";
-                ui.outlined_text(hint, vec2(FIELD_MIDDLE, 376.0), 18.0, TEXT);
-            }
         }
         Phase::Playing { ticks_left } => {
             let limit = if table.track().is_some() { RACE_TICKS } else { ROUND_TICKS };

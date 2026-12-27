@@ -11,7 +11,7 @@ use crate::{
 
 /// Mitte des Felds auf der virtuellen Fläche. Rechts daneben stehen die Tafeln.
 pub(super) const FIELD_MIDDLE: f32 = 492.0;
-/// Spalte der Tafeln, bündig mit „Zurück zur Gruppe“ darunter.
+/// Spalte der Tafeln, darunter steht der Hinweis auf das Menü.
 pub(super) const SIDEBAR: Rect = Rect::new(990.0, 20.0, 270.0, 630.0);
 /// Weiter kommt in einem Bild nichts aus eigener Kraft; mehr ist ein Sprung.
 pub(super) const LEAP: f32 = 1.5;

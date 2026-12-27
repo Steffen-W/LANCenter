@@ -28,9 +28,9 @@ jemand mitten in der Partie, spielen die anderen sie zu Ende.
 Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
 
 In der Bombenarena, in Blechschaden und im Blechrennen füllt, wer das Spiel gestartet
-hat, freie Plätze mit Bots: Unter dem Spielstand holt ein Klick auf **leicht**, **mittel** oder **schwer**
-hinter „Bot hinzufügen“ einen Bot dieser Stufe, **„Bot entfernen“** schickt den zuletzt
-gekommenen wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt
+hat, freie Plätze mit Bots: Solange keine Runde läuft, holt unter dem Spielstand ein Klick auf
+**leicht**, **mittel** oder **schwer** hinter „Bot hinzufügen“ einen Bot dieser Stufe,
+**„Bot entfernen“** schickt den zuletzt gekommenen wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt
 und ein Mensch will mitspielen, macht ein Bot Platz.
 
 In der Gruppe sind alle gleichberechtigt. Geht jemand, bleibt sie für die anderen
@@ -45,15 +45,23 @@ Der Code gilt, solange es die Gruppe gibt, und enthält IP-Adressen. Er gehört 
 nur in private Kanäle. Mitglieder lassen sich nicht aussperren: Wer jemanden nicht mehr
 dabeihaben will, erstellt eine neue Gruppe.
 
+### Das Menü im Spiel
+
+**Esc** öffnet in jedem Spiel dasselbe Menü: Anleitung, Lautstärke und „Spiel verlassen“, dazu,
+was zum Spiel gehört: „Aufgeben“ in Schach und Würfelrennen, die Kamera in Blechschaden und
+Blechrennen und für den Starter „Runde abbrechen“. Das Spiel läuft dahinter weiter, nimmt aber
+keine Eingaben an.
+
 ### Tastatur
 
 | Taste | Wirkung |
 |---|---|
-| Tab, Umschalt+Tab, Pfeiltasten | Auswahl bewegen |
+| Tab, Umschalt+Tab, Pfeiltasten | Auswahl bewegen, in Menüs auch mit WASD |
+| ← und → | einen Wert wie die Lautstärke ändern |
 | Eingabe, Leertaste | auslösen |
 | Strg+V im Startmenü | mit kopiertem Code beitreten |
 | Strg+C in der Gruppe | Einladung kopieren |
-| Esc | zurück zur Gruppe; während eines Spiels zweimal drücken |
+| Esc im Spiel | Menü öffnen, darin eine Ebene zurück |
 
 Auf dem Mac gilt Cmd statt Strg.
 
@@ -137,8 +145,8 @@ und dann „Trotzdem ausführen“ startet es. Updates aus der Gruppe sind davon
 mit einfacher Grafik neu starten soll. Hilft auch das nicht, steht im Protokoll unter
 „Grafik“, welche Karte und welcher Treiber im Spiel sind.
 
-**Es ist kein Ton zu hören:** Der Regler „Ton“ steht im Startmenü, in der Gruppe und in
-jedem Spiel ganz unten. Findet das Programm beim Start keine Tonausgabe, steht der Grund im
+**Es ist kein Ton zu hören:** Der Regler „Ton“ steht im Startmenü und in der Gruppe
+ganz unten, im Spiel heißt er „Lautstärke“ und steht im Menü (Esc). Findet das Programm beim Start keine Tonausgabe, steht der Grund im
 Protokoll, und das Spiel läuft stumm weiter.
 
 **Es ruckelt:** „Einfache Grafik“ im Startmenü verzichtet auf geglättete Kanten und
@@ -228,8 +236,8 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
   Wer das Spiel gestartet hat, kann ohne die anderen beginnen und wählt den Schauplatz: vor dem
   Start sofort, sonst für die nächste Runde. Ohne Wahl geht es reihum. Er kann eine Runde auch
   abbrechen; dann stehen alle wieder am Start und warten.
-- **Tafeln:** Unterwegs steht rechts nur, was für die Fahrt zählt. M zeigt auch die Auswahl von
-  Auto, Schauplatz und Bots.
+- **Tafeln:** Unterwegs steht rechts nur, was für die Fahrt zählt. Die Auswahl von Auto,
+  Schauplatz und Bots erscheint von selbst, solange keine Runde läuft.
 - **Kamera:** Übersicht oder mitfahrend (`client/src/games/derby/camera.rs`). Die Wahl gilt nur für
   einen selbst und bleibt gespeichert.
 
@@ -255,7 +263,9 @@ Regeln für Schaden, Hindernisse und den Ablauf der Runden liegen in `world/`.
 3. Anleitung in `client/src/guide.rs`.
 4. Darstellung als eigener Ordner in `client/src/games`, nach dem Vorbild von
    `connect_four`. Körper, Licht, Schatten und Farben für alle Spiele liegen in
-   `client/src/scene`, Bedienelemente in `client/src/ui`.
+   `client/src/scene`, Bedienelemente in `client/src/ui`. Tasten und Maus fragt ein Spiel nur
+   über `Ui` ab: Dort verstummen sie, solange das Menü offen ist.
+5. Was das Menü im Spiel anbietet: ein Zweig in `client/src/games/pause.rs`.
 
 Fehlt ein Eintrag, meldet das der Compiler; nur `GameKind::ALL` prüft er nicht. Das
 Netzwerk braucht keine Änderung: Der Rechner dessen, der das Spiel startet, prüft jeden
@@ -281,7 +291,8 @@ Ein weiteres Spiel ist eine eigene Crate auf der Grundlage von `realtime`, nach 
 Vorbild von `scrapyard`, mit Bots nach dem von `derby`. Dazu kommen Einträge in
 `GameKind`, `Stage` und `Realtime` (`net/src/matches.rs`), zwei Pakete in
 `net/src/protocol.rs`, ein Kanal in `net/src/group.rs`, die Anleitung in
-`client/src/guide.rs` und die Darstellung in `client/src/games`.
+`client/src/guide.rs`, die Darstellung in `client/src/games` und das Angebot des Menüs in
+`client/src/games/pause.rs`.
 
 ### Was stabil bleiben muss
 

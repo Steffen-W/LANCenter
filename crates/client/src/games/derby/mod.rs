@@ -48,10 +48,6 @@ pub(crate) struct Derby {
     class: Option<CarClass>,
     /// Ob man für die nächste Runde bereit ist.
     ready: bool,
-    /// Ob rechts auch die Auswahl von Auto, Schauplatz und Bots steht.
-    menu: bool,
-    /// Ob zuletzt keine Runde lief; `None` vor dem ersten Zustand.
-    calm: Option<bool>,
     camera: Camera,
     effects: Effects,
     scenery: Scenery,
@@ -69,8 +65,6 @@ impl Derby {
             pace: Pace::new(),
             class: None,
             ready: false,
-            menu: true,
-            calm: None,
             camera: Camera::default(),
             effects: Effects::default(),
             scenery: Scenery::default(),
@@ -80,6 +74,11 @@ impl Derby {
 
     pub(crate) fn id(&self) -> MatchId {
         self.id
+    }
+
+    /// Ob gerade eine Runde läuft, der Countdown davor eingeschlossen.
+    pub(crate) fn in_round(&self) -> bool {
+        self.interpolator.state().is_some_and(hud::in_round)
     }
 
     /// `chase` ist die Einstellung, ob die Kamera mitfährt.
@@ -94,8 +93,8 @@ impl Derby {
         ui.animate();
         let seconds = get_frame_time();
         let me = info.seat(view.me).map(|seat| seat.id);
-        self.read_controls(me, chase);
-        self.simulate(group, me, seconds);
+        self.read_controls(ui, me, chase);
+        self.simulate(ui, group, me, seconds);
 
         let world = self.interpolator.state();
         let mut cars =
@@ -124,7 +123,7 @@ impl Derby {
             let jet = mine.is_some_and(|car| car.class == CarClass::Jet);
             // Vor dem Start heult das Triebwerk nicht auf, auch wenn schon jemand Gas gibt.
             let held = jet && matches!(world.phase, Phase::Waiting | Phase::Countdown { .. });
-            let throttle = if held { 0.0 } else { read_input().throttle() };
+            let throttle = if held { 0.0 } else { read_input(ui).throttle() };
             let (speaker, layout) = (ui.speaker(), world.layout);
             let viewer = Viewer { speaker, me, own, throttle, layout, jet };
             self.effects.observe(&mut stage, world, &cars, viewer, seconds);
@@ -154,7 +153,6 @@ impl Derby {
             me,
             class: self.class,
             ready: self.ready,
-            menu: self.menu,
             chase: *chase,
             laps: &self.laps,
             trouble,
@@ -177,9 +175,6 @@ impl Derby {
             Some(Wish::RemoveBot) => group.remove_bot(),
             None => {}
         }
-        if clicks.abort {
-            group.abort_round();
-        }
         if let Some(layout) = clicks.venue {
             group.choose(layout);
         }
@@ -194,9 +189,9 @@ impl Derby {
     }
 
     /// Merkt sich, was in diesem Bild gedrückt wurde. Zuschauer steuern nichts.
-    fn read_controls(&mut self, me: Option<PlayerId>, chase: &mut bool) {
+    fn read_controls(&mut self, ui: &Ui, me: Option<PlayerId>, chase: &mut bool) {
         let Some(me) = me else { return };
-        if is_key_pressed(KeyCode::C) {
+        if ui.key_pressed(KeyCode::C) {
             *chase = !*chase;
         }
         let chosen = || Some(self.interpolator.state()?.car(me)?.next_class);
@@ -204,21 +199,17 @@ impl Derby {
         // Vor dem Start gibt es nichts zu lenken, da blättern auch die Lenktasten.
         let waiting = self.is_waiting();
         let pressed = |own, steering: [KeyCode; 2]| {
-            is_key_pressed(own) || waiting && steering.into_iter().any(is_key_pressed)
+            let steering = || steering.into_iter().any(|key| ui.key_pressed(key));
+            ui.key_pressed(own) || waiting && steering()
         };
-        if is_key_pressed(KeyCode::M) {
-            self.menu = !self.menu;
-        } else if !waiting && GAS.into_iter().any(is_key_pressed) {
-            // Auch allein: Wer losfährt, will die Strecke sehen.
-            self.menu = false;
-        }
-        if self.menu && pressed(KeyCode::Q, LEFT) {
+        let choosing = !self.in_round();
+        if choosing && pressed(KeyCode::Q, LEFT) {
             self.class = self.class.map(CarClass::preceding);
         }
-        if self.menu && pressed(KeyCode::E, RIGHT) {
+        if choosing && pressed(KeyCode::E, RIGHT) {
             self.class = self.class.map(CarClass::following);
         }
-        if waiting && is_key_pressed(KeyCode::B) {
+        if waiting && ui.key_pressed(KeyCode::B) {
             self.ready = !self.ready;
         }
     }
@@ -227,16 +218,11 @@ impl Derby {
         self.interpolator.state().is_some_and(|state| state.phase == Phase::Waiting)
     }
 
-    fn simulate(&mut self, group: &mut Group, me: Option<PlayerId>, elapsed: f32) {
+    fn simulate(&mut self, ui: &Ui, group: &mut Group, me: Option<PlayerId>, elapsed: f32) {
         while let Some((id, snapshot)) = group.poll_derby_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
             if id != self.id || !self.interpolator.push(&snapshot) {
                 continue;
-            }
-            // Unterwegs zählt der Blick auf die Strecke; wer das Menü trotzdem will, holt es.
-            let calm = matches!(snapshot.state.phase, Phase::Free | Phase::Waiting);
-            if self.calm.replace(calm) != Some(calm) {
-                self.menu = calm;
             }
             self.pace.hear();
             // Bereit ist man immer nur für eine Runde, und nur auf dem gezeigten Schauplatz.
@@ -257,7 +243,7 @@ impl Derby {
         for alpha in self.pace.steps(elapsed, TICK_SECONDS) {
             // Vor dem ersten Zustand ist die eigene Klasse noch unbekannt.
             if let (Some(_), Some(class)) = (me, self.class) {
-                let input = read_input().with_class(class).with_ready(self.ready);
+                let input = read_input(ui).with_class(class).with_ready(self.ready);
                 group.send_derby_input(self.id, self.predictor.advance(input, alpha));
             }
         }
@@ -265,18 +251,17 @@ impl Derby {
     }
 }
 
-const GAS: [KeyCode; 2] = [KeyCode::W, KeyCode::Up];
 const LEFT: [KeyCode; 2] = [KeyCode::A, KeyCode::Left];
 const RIGHT: [KeyCode; 2] = [KeyCode::D, KeyCode::Right];
 
 /// Was gerade gehalten wird.
-fn read_input() -> Input {
-    let down = |keys: [KeyCode; 2]| keys.into_iter().any(is_key_down);
+fn read_input(ui: &Ui) -> Input {
+    let down = |keys: [KeyCode; 2]| keys.into_iter().any(|key| ui.key_down(key));
     let axis = |low, high| f32::from(i8::from(down(high)) - i8::from(down(low)));
-    let throttle = axis([KeyCode::S, KeyCode::Down], GAS);
+    let throttle = axis([KeyCode::S, KeyCode::Down], [KeyCode::W, KeyCode::Up]);
     let steering = axis(LEFT, RIGHT);
     Input::new(throttle, steering)
-        .with_handbrake(is_key_down(KeyCode::Space))
+        .with_handbrake(ui.key_down(KeyCode::Space))
         .with_nitro(down([KeyCode::LeftShift, KeyCode::RightShift]))
-        .with_reset(is_key_down(KeyCode::R))
+        .with_reset(ui.key_down(KeyCode::R))
 }
