@@ -21,7 +21,7 @@ pub(crate) struct Settings {
     pub simple_graphics: bool,
     /// Von 0 bis [`MAX_VOLUME`].
     pub volume: u8,
-    /// Ob die Kamera in Blechschaden dem eigenen Auto folgt.
+    /// Ob die Kamera in Blechschaden und Blechrennen dem eigenen Auto folgt.
     pub chase_camera: bool,
 }
 

@@ -55,7 +55,15 @@ impl Pilot {
             Phase::Over { winner: None, .. } => "unentschieden".into(),
         };
         let own = me.and_then(|me| state.car(me)).map_or_else(String::new, |me| {
-            format!(", Zustand {} %, {} Punkte, {} Siege", me.health, me.points, me.wins)
+            let score = match state.layout.track() {
+                Some(track) => {
+                    let rank = state.ranking().iter().position(|&id| id == me.id);
+                    let rank = rank.map_or(0, |rank| rank + 1);
+                    format!("Fahrt {}/{}, Rang {rank}", track.lap(me.gates), track.laps)
+                }
+                None => format!("{} Punkte", me.points),
+            };
+            format!(", Zustand {} %, {score}, {} Siege", me.health, me.wins)
         });
         format!("Runde {}, {phase}{own}", state.round)
     }

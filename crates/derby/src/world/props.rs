@@ -7,8 +7,8 @@ use super::{
     damage::{BLAME_TICKS, Echo, HARD_CRASH, NUDGE, strength},
 };
 use crate::{
-    Body, EventKind, GRID_HEIGHT, GRID_WIDTH, Layout, MAX_PLAYERS, MAX_PROPS, PlayerId, Position,
-    Prop, PropKind, Spot, TICK_SECONDS,
+    ARENA_HEIGHT, ARENA_WIDTH, BARRIER_RADIUS, Body, EventKind, Layout, MAX_PLAYERS, MAX_PROPS,
+    PlayerId, Position, Prop, PropKind, Spot, TICK_SECONDS,
     contact::{
         Ease, between, clearance, collide, confine_round, moved, nearest_point, rounds_touch,
         separate, shove, side_towards,
@@ -114,24 +114,27 @@ fn groups(layout: Layout) -> [(PropKind, u8, u8); 3] {
         // Auf der offenen Fläche teilen Reifen das Feld auf.
         Layout::Pit => [(Tyres, 4, 4), (Crate, 3, 3), (Barrel, 4, 2)],
         Layout::Pillars => [(Barrel, 4, 2), (Crate, 4, 4), (Tyres, 3, 3)],
-        Layout::Ring => [(Crate, 5, 3), (Barrel, 6, 1), (Tyres, 5, 2)],
+        // Strecken stellt `set_up_track` auf.
+        _ => [(Crate, 5, 3), (Barrel, 6, 1), (Tyres, 5, 2)],
     }
 }
 
-/// Ob an dieser Stelle nie ein Auto startet und kein Pfeiler oder Rand zu nah ist.
-fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
-    clearance(at) > radius + EDGE_SPACE
-        && (0..MAX_PLAYERS).all(|seat| Layout::start(seat).0.distance(at) > START_SPACE + radius)
+/// Ob an dieser Stelle nie ein Auto startet und nichts Festes zu nah ist.
+pub(super) fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
+    let barriers = layout.track().map_or(&[][..], |track| &track.barriers);
+    clearance(layout, at) > radius + EDGE_SPACE
+        && (0..MAX_PLAYERS)
+            .all(|slot| layout.start(slot).position.distance(at) > START_SPACE + radius)
         && layout
             .pillars()
             .iter()
             .all(|pillar| pillar.position.distance(at) > pillar.radius + radius + EDGE_SPACE)
+        && barriers.iter().all(|barrier| barrier.nearest(at).distance(at) > BARRIER_RADIUS + radius)
 }
 
 impl World {
-    /// Stellt alle Hindernisse für eine neue Runde auf.
+    /// Stellt alle Hindernisse in einer Arena auf.
     pub(super) fn set_up_items(&mut self) {
-        self.items.clear();
         for (kind, count, size) in groups(self.layout) {
             for _ in 0..count {
                 self.set_up_group(kind, size);
@@ -140,17 +143,17 @@ impl World {
     }
 
     /// Zufällige Zahl von 0 bis `size`.
-    fn any(&mut self, size: f32) -> f32 {
+    pub(super) fn any(&mut self, size: f32) -> f32 {
         self.rng.draw() as f32 / u32::MAX as f32 * size
     }
 
     fn set_up_group(&mut self, kind: PropKind, size: u8) {
         let radius = kind.radius();
-        let center = Position { x: f32::from(GRID_WIDTH) / 2.0, y: f32::from(GRID_HEIGHT) / 2.0 };
+        let center = Position { x: f32::from(ARENA_WIDTH) / 2.0, y: f32::from(ARENA_HEIGHT) / 2.0 };
         let mut start = None;
         for _ in 0..TRIES {
-            let x = self.any(f32::from(GRID_WIDTH));
-            let at = Position { x, y: self.any(f32::from(GRID_HEIGHT)) };
+            let x = self.any(f32::from(ARENA_WIDTH));
+            let at = Position { x, y: self.any(f32::from(ARENA_HEIGHT)) };
             // Etwas Abstand zu anderen Gruppen, sonst entstünden Mauern.
             let apart = self.items.iter().all(|item| item.body.position.distance(at) > 2.5);
             let calm = kind != PropKind::Barrel || at.distance(center) > CENTER_SPACE;

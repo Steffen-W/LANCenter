@@ -16,13 +16,17 @@ use crate::{
 /// einem Treffer ansieht, ob er sitzt.
 pub const CAR_LENGTH: f32 = 1.9;
 pub const CAR_WIDTH: f32 = 1.0;
+/// Abstand beider Achsen von der Mitte.
+pub const AXLE: f32 = 0.56;
+/// Weiter lassen sich die Vorderräder nicht einschlagen (rund 40°).
+pub const MAX_STEER: f32 = 0.7;
 
 /// Schneller wird nichts, auch nicht durch Explosionen (Kacheln pro Sekunde und Bogenmaß
 /// pro Sekunde).
 const MAX_SPEED: f32 = 25.0;
 const MAX_SPIN: f32 = 20.0;
 
-/// Ein Auto in Bewegung. Auf dem Weg durchs Netz belegt es zwölf Bytes und ist danach in
+/// Ein Auto in Bewegung. Auf dem Weg durchs Netz belegt es dreizehn Bytes und ist danach in
 /// jedem Fall gültig.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Packed", into = "Packed")]
@@ -34,9 +38,11 @@ pub struct Body {
     pub velocity: (f32, f32),
     /// Drehung im Bogenmaß pro Sekunde.
     pub spin: f32,
+    /// Einschlag der Vorderräder im Bogenmaß, nach rechts positiv.
+    pub steer: f32,
 }
 
-/// Ein [`Body`] in Festkommazahlen aus je zwei Bytes.
+/// Ein [`Body`] in Festkommazahlen aus je zwei Bytes; für den Einschlag reicht eines.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Packed {
     x: [u8; 2],
@@ -45,12 +51,14 @@ struct Packed {
     velocity_x: [u8; 2],
     velocity_y: [u8; 2],
     spin: [u8; 2],
+    steer: i8,
 }
 
 const PLACE_STEP: f32 = 1.0 / 1024.0;
 const TURN_STEP: f32 = TAU / 65536.0;
 const SPEED_STEP: f32 = MAX_SPEED / 32767.0;
 const SPIN_STEP: f32 = MAX_SPIN / 32767.0;
+const STEER_STEP: f32 = MAX_STEER / 127.0;
 
 impl From<Body> for Packed {
     fn from(body: Body) -> Self {
@@ -65,6 +73,7 @@ impl From<Body> for Packed {
             velocity_x: signed(body.velocity.0, SPEED_STEP),
             velocity_y: signed(body.velocity.1, SPEED_STEP),
             spin: signed(body.spin, SPIN_STEP),
+            steer: (body.steer / STEER_STEP).round() as i8,
         }
     }
 }
@@ -84,6 +93,7 @@ impl From<Packed> for Body {
                 signed(packed.velocity_y, SPEED_STEP),
             ),
             spin: signed(packed.spin, SPIN_STEP),
+            steer: f32::from(packed.steer) * STEER_STEP,
         }
         .limited()
     }
@@ -91,7 +101,7 @@ impl From<Packed> for Body {
 
 impl Body {
     pub(crate) fn resting(position: Position, heading: f32) -> Self {
-        Self { position, heading, velocity: (0.0, 0.0), spin: 0.0 }
+        Self { position, heading, velocity: (0.0, 0.0), spin: 0.0, steer: 0.0 }
     }
 
     /// Richtung nach vorn, Länge 1.
@@ -109,10 +119,11 @@ impl Body {
         self.velocity.0 * x + self.velocity.1 * y
     }
 
-    /// Tempo quer zur Blickrichtung, nach rechts positiv. Daran erkennt man einen Drift.
+    /// Wie schnell die Hinterräder quer rutschen, nach rechts positiv. Daran erkennt man
+    /// einen Drift; in einer sauberen Kurve laufen sie fast ohne Rutschen nach.
     pub fn slip(&self) -> f32 {
         let (x, y) = self.forward();
-        self.velocity.1 * x - self.velocity.0 * y
+        self.velocity.1 * x - self.velocity.0 * y - self.spin * AXLE
     }
 
     /// Wo das Auto nach so vielen Schritten wäre, wenn niemand etwas ändert.
@@ -135,6 +146,7 @@ impl Body {
             heading: finite(self.heading).rem_euclid(TAU),
             velocity: (x * slower, y * slower),
             spin: finite(self.spin).clamp(-MAX_SPIN, MAX_SPIN),
+            steer: finite(self.steer).clamp(-MAX_STEER, MAX_STEER),
         }
     }
 }
@@ -162,6 +174,7 @@ impl lancenter_realtime::Body for Body {
                 mix(self.velocity.1, other.velocity.1),
             ),
             spin: mix(self.spin, other.spin),
+            steer: mix(self.steer, other.steer),
         }
     }
 
@@ -211,6 +224,8 @@ const HANDBRAKE: f32 = 9.0;
 const ROLLING: f32 = 1.5;
 /// Luftwiderstand ohne Gas, als Anteil je Sekunde im Exponenten.
 const DRAG: f32 = 0.5;
+/// Was vom Höchsttempo neben der Strecke bleibt.
+const ROUGH_SPEED: f32 = 0.5;
 /// Nitro vervielfacht Schub und Höchsttempo.
 const BOOST_THRUST: f32 = 1.7;
 const BOOST_SPEED: f32 = 1.4;
@@ -221,9 +236,9 @@ const REVERSE_SPEED: f32 = 0.45;
 /// Auto dann eindreht.
 const LOOSE: f32 = 0.3;
 const LOOSE_TURN: f32 = 1.3;
-/// Unter diesem Tempo wird der Einschlag schwächer; im Stand dreht kein Auto.
-const FULL_TURN_SPEED: f32 = 4.0;
-/// So viel Einschlag geht bei Höchsttempo verloren.
+/// So schnell schlagen die Vorderräder ein (Bogenmaß pro Sekunde).
+const STEER_RATE: f32 = 5.0;
+/// So viel Drehung geht bei Höchsttempo verloren.
 const FAST_TURN_LOSS: f32 = 0.2;
 /// Wie schnell die Drehung zum Einschlag findet: als Anteil je Sekunde, höchstens aber so viel
 /// (Bogenmaß pro Sekunde²).
@@ -244,13 +259,14 @@ pub(crate) fn boosts(input: Input, course: Course) -> bool {
 }
 
 /// Tempo nach vorn einen Schritt später.
-fn propelled(along: f32, input: Input, course: Course) -> f32 {
+fn propelled(along: f32, input: Input, course: Course, rough: bool) -> f32 {
     let tuning = course.class.tuning();
     let (thrust, speed) =
         if boosts(input, course) { (BOOST_THRUST, BOOST_SPEED) } else { (1.0, 1.0) };
     // Ein kaputter Motor zieht schlecht; das Höchsttempo leidet nur halb so stark, sonst
     // käme niemand mehr davon.
-    let speed = tuning.speed * speed * (0.5 + 0.5 * course.power);
+    let ground = if rough { ROUGH_SPEED } else { 1.0 };
+    let speed = tuning.speed * speed * ground * (0.5 + 0.5 * course.power);
     let thrust = tuning.thrust * thrust * course.power;
     let throttle = input.throttle();
     let along = if input.handbrake {
@@ -270,6 +286,17 @@ fn propelled(along: f32, input: Input, course: Course) -> f32 {
     if throttle == 0.0 { along * (-DRAG * TICK_SECONDS).exp() } else { along }
 }
 
+/// Einschlag einen Schritt später. Je schneller das Auto, desto weniger lassen sich die Räder
+/// einschlagen, sonst drehte es sich bei jedem Antippen.
+fn steered(body: Body, input: Input, class: CarClass) -> f32 {
+    let tuning = class.tuning();
+    let speed = body.forward_speed().abs();
+    let turn = tuning.turn * (1.0 - FAST_TURN_LOSS * (speed / tuning.speed).min(1.0));
+    let most = (2.0 * AXLE * turn).atan2(speed).min(MAX_STEER);
+    let missing = input.steering() * most - body.steer;
+    body.steer + missing.clamp(-STEER_RATE * TICK_SECONDS, STEER_RATE * TICK_SECONDS)
+}
+
 /// Fährt einen Simulationsschritt.
 ///
 /// Das Ergebnis hängt nur von den Argumenten ab und liegt immer in der Arena, auch bei
@@ -280,31 +307,36 @@ pub(crate) fn step(body: Body, input: Input, course: Course) -> Body {
 
 /// Wie [`step`], dazu der härteste Aufprall auf Rand oder Pfeiler.
 ///
+/// Gelenkt wird über die Vorderachse: Ihr Einschlag gibt die Kurve vor, die Hinterachse läuft
+/// nach. Das Auto schwenkt also um die Hinterräder und nicht um seine Mitte.
+///
 /// Reifen und Lenkung ändern Rutschen und Drehung je Schritt nur um ein begrenztes Maß. So
 /// bricht das Heck aus, wenn die Haftung nicht reicht, und wer gerammt wird, fliegt und
 /// dreht sich erst einmal, statt im nächsten Schritt schon wieder geradeaus zu fahren.
 pub(crate) fn drive(body: Body, input: Input, course: Course) -> (Body, Option<Crash>) {
     let mut body = body.limited();
+    body.steer = steered(body, input, course.class);
     if course.locked {
-        return (Body::resting(body.position, body.heading), None);
+        return (Body { steer: body.steer, ..Body::resting(body.position, body.heading) }, None);
     }
     let tuning = course.class.tuning();
     let (x, y) = body.forward();
-    let along = propelled(body.forward_speed(), input, course);
+    let rough = course.layout.track().is_some_and(|track| track.is_rough(body.position));
+    let along = propelled(body.forward_speed(), input, course, rough);
 
     let hold = if input.handbrake { LOOSE } else { 1.0 };
-    let across = body.slip();
-    let caught = across.abs() * (1.0 - (-tuning.grip * hold * TICK_SECONDS).exp());
-    let across = towards_zero(across, caught.min(tuning.slide * hold * TICK_SECONDS));
-    body.velocity = (x * along - y * across, y * along + x * across);
+    let slip = body.slip();
+    let caught = slip.abs() * (1.0 - (-tuning.grip * hold * TICK_SECONDS).exp());
+    let slip = towards_zero(slip, caught.min(tuning.slide * hold * TICK_SECONDS));
 
-    // Rückwärts lenkt es andersherum.
-    let bite = (along / FULL_TURN_SPEED).clamp(-1.0, 1.0)
-        * (1.0 - FAST_TURN_LOSS * (along.abs() / tuning.speed).min(1.0));
+    // Auf dem Kreis, den Einschlag und Radstand vorgeben. Rückwärts geht er andersherum.
     let extra = if input.handbrake { LOOSE_TURN } else { 1.0 };
-    let missing = input.steering() * tuning.turn * bite * extra - body.spin;
+    let missing = along * body.steer.tan() / (2.0 * AXLE) * extra - body.spin;
     let turned = missing * (1.0 - (-TURN_RATE * TICK_SECONDS).exp());
     body.spin += turned.clamp(-TURN_FORCE * TICK_SECONDS, TURN_FORCE * TICK_SECONDS);
+    // Die Mitte schwenkt mit, denn gedreht wird um die Hinterachse.
+    let across = slip + body.spin * AXLE;
+    body.velocity = (x * along - y * across, y * along + x * across);
 
     settle(body, Ease::car(tuning.mass), course.layout)
 }
@@ -340,12 +372,14 @@ mod tests {
             heading: TAU - 1e-5,
             velocity: (-11.5, 3.25),
             spin: -4.5,
+            steer: -0.31,
         };
         let back = Body::from(Packed::from(body));
         assert!(back.position.distance(body.position) < 1e-3);
         assert!(turn_between(back.heading, body.heading).abs() < 1e-3);
         assert!((back.velocity.0 - body.velocity.0).abs() < 1e-2);
         assert!((back.spin - body.spin).abs() < 1e-2);
+        assert!((back.steer - body.steer).abs() < 5e-3);
     }
 
     #[test]
@@ -358,6 +392,7 @@ mod tests {
                 velocity_x: bytes,
                 velocity_y: bytes,
                 spin: bytes,
+                steer: i8::MIN,
             });
             assert_eq!(body, body.limited());
             assert!(body.speed() <= MAX_SPEED + 1e-3);
@@ -418,6 +453,7 @@ mod tests {
             heading: 5.564_145,
             velocity: (-0.001_075_9, -0.001_229_3),
             spin: -0.0053,
+            steer: 0.0,
         };
         let course = Course { layout: Layout::Pillars, power: 0.7, ..course(CarClass::Medium) };
         let away = drive_on(stuck, Input::new(-1.0, -1.0), course, 20);
@@ -442,10 +478,47 @@ mod tests {
         let course = course(CarClass::Medium);
         let right = |throttle| Input::new(throttle, 1.0);
         let still = drive_on(Body::resting(START, 0.0), right(0.0), course, 60);
-        assert_eq!(still, Body::resting(START, 0.0));
+        assert_eq!(still, Body { steer: MAX_STEER, ..Body::resting(START, 0.0) });
         assert!(drive_on(still, right(1.0), course, 20).spin > 1.0);
         let middle = Body::resting(Position { x: 16.0, y: 10.0 }, 0.0);
         assert!(drive_on(middle, right(-1.0), course, 20).spin < -0.5);
+    }
+
+    /// Gelenkt wird vorn: Die Hinterräder bleiben in ihrer Spur, die Nase schwenkt aus.
+    #[test]
+    fn the_front_axle_leads_and_the_rear_axle_follows() {
+        for class in CarClass::ALL {
+            let mut body = Body::resting(Position { x: 16.0, y: 10.0 }, 0.0);
+            let axle = |body: &Body, end: f32| {
+                let (x, y) = body.forward();
+                (body.position.x + x * AXLE * end, body.position.y + y * AXLE * end)
+            };
+            // Anrollen, dann nur kurz einlenken: Noch zeigt das Auto fast geradeaus.
+            body = drive_on(body, Input::new(0.4, 0.0), course(class), 30);
+            let (front, rear) = (axle(&body, 1.0), axle(&body, -1.0));
+            body = drive_on(body, Input::new(0.4, 1.0), course(class), 12);
+            let front = axle(&body, 1.0).1 - front.1;
+            let rear = axle(&body, -1.0).1 - rear.1;
+            assert!(front > 0.1 && rear >= 0.0 && rear < 0.3 * front, "{class:?}: {front} {rear}");
+        }
+    }
+
+    #[test]
+    fn the_circle_follows_from_the_steering_angle() {
+        for class in CarClass::ALL {
+            let start = Body::resting(Position { x: 16.0, y: 10.0 }, 0.0);
+            let body = drive_on(start, Input::new(0.3, 1.0), course(class), 120);
+            let radius = body.forward_speed() / body.spin;
+            let expected = 2.0 * AXLE / body.steer.tan();
+            assert!((radius / expected - 1.0).abs() < 0.05, "{class:?}: {radius} {expected}");
+        }
+        let turning = |ticks| {
+            let gas = Input::new(1.0, 0.0);
+            let fast = drive_on(Body::resting(START, 0.0), gas, course(CarClass::Medium), 60);
+            drive_on(fast, Input::new(1.0, 1.0), course(CarClass::Medium), ticks).steer
+        };
+        assert!(turning(1) < 0.1, "Räder springen nicht");
+        assert!(turning(15) > 0.2 && turning(15) < 0.5 * MAX_STEER, "bei Tempo weniger");
     }
 
     #[test]
@@ -472,7 +545,7 @@ mod tests {
         };
         for class in CarClass::ALL {
             let next = step(hit, Input::new(1.0, -1.0), course(class));
-            assert!(next.slip() > 7.0 && next.spin > 5.0, "{class:?}: {next:?}");
+            assert!(next.velocity.1 > 7.0 && next.spin > 5.0, "{class:?}: {next:?}");
             let later = drive_on(hit, Input::default(), course(class), 90);
             assert!(later.slip().abs() < 0.1 && later.spin.abs() < 0.1, "wieder gefangen");
         }
@@ -482,8 +555,12 @@ mod tests {
     fn nobody_leaves_the_arena_whatever_they_do() {
         let mut rng = lancenter_realtime::Rng::new(5);
         for round in 0..60 {
-            let layout = Layout::ALL[round % 3];
-            let course = Course { layout, fuelled: true, ..course(CarClass::ALL[round / 3 % 3]) };
+            let layout = Layout::ARENAS[round % 3];
+            let course = Course {
+                layout,
+                fuelled: true,
+                ..course(CarClass::ALL[round / 3 % CarClass::ALL.len()])
+            };
             let mut body = Body::resting(START, 0.0);
             let mut input = Input::default();
             for tick in 0..600 {
@@ -493,7 +570,7 @@ mod tests {
                 }
                 body = step(body, input, course);
                 for corner in corners(&body) {
-                    assert!(clearance(corner) > -0.01, "{round}: {body:?}");
+                    assert!(clearance(layout, corner) > -0.01, "{round}: {body:?}");
                 }
             }
         }

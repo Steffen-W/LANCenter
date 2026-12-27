@@ -1,8 +1,10 @@
-//! Blechschaden: Ablauf eines Bildes und Steuerung des eigenen Autos.
+//! Blechschaden und Blechrennen: Ablauf eines Bildes und Steuerung des eigenen Autos.
 //!
 //! - [`layout`]: Umrechnung zwischen Kacheln und Welt
 //! - [`camera`]: feste Übersicht und mitfahrende Kamera
 //! - [`render`]: Arena, Hindernisse und Schatten als Körper
+//! - [`track`]: Fahrbahn und Tore der Rennstrecken
+//! - [`laps`]: eigene Rundenzeiten
 //! - [`cars`]: Körper der Autos samt Schäden
 //! - [`effects`]: Funken, Trümmer, Rauch und Klänge
 //! - [`hud`]: Tafeln und Texte darüber
@@ -11,8 +13,10 @@ mod camera;
 mod cars;
 mod effects;
 mod hud;
+mod laps;
 mod layout;
 mod render;
+mod track;
 
 use lancenter_derby::{CarClass, Input, Interpolator, PlayerId, Predictor, TICK_SECONDS};
 use lancenter_net::{Group, GroupView, MatchId, MatchInfo, MatchKey};
@@ -22,15 +26,18 @@ use self::{
     camera::Camera,
     effects::{Effects, Viewer},
     hud::Table,
+    laps::Laps,
     render::{Scenery, Shot},
 };
 use crate::{
     games::realtime::{Pace, Wish},
+    guide::guide,
     ui::Ui,
 };
 
 /// Zifferntasten für die Fahrzeugklassen.
-const DIGITS: [KeyCode; CarClass::ALL.len()] = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3];
+const DIGITS: [KeyCode; CarClass::ALL.len()] =
+    [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4];
 
 pub(crate) struct Derby {
     id: MatchId,
@@ -46,6 +53,7 @@ pub(crate) struct Derby {
     camera: Camera,
     effects: Effects,
     scenery: Scenery,
+    laps: Laps,
 }
 
 impl Derby {
@@ -61,6 +69,7 @@ impl Derby {
             camera: Camera::default(),
             effects: Effects::default(),
             scenery: Scenery::default(),
+            laps: Laps::default(),
         }
     }
 
@@ -99,11 +108,11 @@ impl Derby {
         }
 
         let mut stage = ui.stage();
-        let round = world.map_or(0, |world| world.round);
-        let scene = self.camera.view(own.as_ref(), *chase, round, seconds);
+        let venue = world.map_or_else(Default::default, |world| (world.round, world.layout));
+        let scene = self.camera.view(own.as_ref(), *chase, venue, seconds);
         stage.begin(&scene);
         // Pfeiltasten und Leertaste steuern hier das Auto und nicht den Fokus.
-        ui.arcade("Blechschaden", layout::FIELD_AREA);
+        ui.arcade(guide(info.kind()).name, layout::FIELD_AREA);
         if let Some(world) = world {
             let props = self.interpolator.props();
             let throttle = read_input().throttle();
@@ -124,6 +133,8 @@ impl Derby {
         }
         stage.end();
 
+        let mine = me.and_then(|me| cars.iter().find(|car| car.id == me));
+        let trouble = self.laps.guide(venue.1, mine, seconds);
         let table = Table {
             view,
             key,
@@ -133,10 +144,20 @@ impl Derby {
             me,
             class: self.class,
             chase: *chase,
+            laps: &self.laps,
+            trouble,
         };
         hud::labels(ui, &stage, &table, &self.effects);
         drop(stage);
+        if let Some(world) = world
+            && !self.camera.is_overview()
+        {
+            track::draw_map(ui, world, &cars, me);
+        }
         let clicks = hud::sidebar(ui, &table);
+        if let Some(me) = me {
+            self.scenery.exhibit(&mut ui.stage(), &clicks.exhibits, me, get_time());
+        }
         match clicks.wish {
             Some(Wish::AddBot(level)) => group.add_bot(level),
             Some(Wish::RemoveBot) => group.remove_bot(),
@@ -171,6 +192,7 @@ impl Derby {
             self.pace.hear();
             if let Some(me) = me {
                 self.predictor.reconcile(me, &snapshot);
+                self.laps.observe(me, &snapshot);
                 // Ein neues Auto steht sofort am Start, auch wenn das alte daneben stand.
                 let driven = snapshot.state.car(me).map(|car| car.class);
                 if (snapshot.state.round, driven) != (self.round, self.driven) {

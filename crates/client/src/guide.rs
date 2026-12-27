@@ -27,6 +27,7 @@ pub(crate) fn guide(kind: GameKind) -> &'static Guide {
         GameKind::Arena => &ARENA,
         GameKind::Scrapyard => &SCRAPYARD,
         GameKind::Derby => &DERBY,
+        GameKind::Race => &RACE,
     }
 }
 
@@ -125,7 +126,7 @@ const DERBY: Guide = Guide {
         ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
         ("Leertaste", "Handbremse: Das Heck bricht aus"),
         ("Umschalt", "Nitro zünden"),
-        ("1 bis 3 oder Mausklick", "leichtes, mittleres oder schweres Auto für den nächsten Start"),
+        ("1 bis 4 oder Mausklick", "Auto für den nächsten Start: leicht, mittel, schwer oder Düse"),
         ("C", "zwischen Übersicht und mitfahrender Kamera wechseln"),
     ],
     tips: &[
@@ -134,6 +135,30 @@ const DERBY: Guide = Guide {
         "Fässer explodieren bei einem harten Treffer und reißen andere Fässer mit.",
         "Wer zu lange niemanden rammt, wird gewarnt und verliert dann Zustand.",
         "Bots holt rechts unter dem Spielstand, wer das Spiel gestartet hat.",
+    ],
+};
+
+const RACE: Guide = Guide {
+    name: "Blechrennen",
+    summary: "Bis zu 8 Spieler fahren um die Wette, auch mit Bots",
+    goal: &[
+        "Fahrt als Erster alle Runden ins Ziel. Jedes Tor muss der Reihe nach durchfahren",
+        "werden, das nächste leuchtet grün. Wer abkürzt, muss zurück. Rammen ist erlaubt.",
+    ],
+    controls: &[
+        ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
+        ("Leertaste", "Handbremse: Das Heck bricht aus"),
+        ("Umschalt", "Nitro zünden"),
+        ("1 bis 4 oder Mausklick", "Auto für den nächsten Start: leicht, mittel, schwer oder Düse"),
+        ("C", "zwischen Übersicht und mitfahrender Kamera wechseln"),
+    ],
+    tips: &[
+        "Vier Strecken wechseln sich ab, auch mit Kreuzung, Gegenverkehr und Engstellen.",
+        "Neben offenen Strecken kommt man nur langsam voran.",
+        "Nach einem Totalschaden geht es nach zwei Sekunden am letzten Tor weiter.",
+        "Der Düsenrenner ist der Schnellste, braucht aber Anlauf und hält wenig aus.",
+        "Nitro gibt es fürs Rammen, Driften und Zerstören.",
+        "Ist der Erste im Ziel, haben die anderen noch 20 Sekunden.",
     ],
 };
 

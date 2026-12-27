@@ -1,15 +1,27 @@
 //! Wo die Arena in der Welt liegt.
 //!
 //! Wie bei den anderen Echtzeitspielen wird nur hier zwischen Kacheln und Welt umgerechnet:
-//! Eine Kachel ist eine Einheit groß, die Arena liegt mit ihrer Mitte im Ursprung.
+//! Eine Kachel ist eine Einheit groß. Arenen liegen mit ihrer Mitte im Ursprung; die größeren
+//! Strecken beginnen an derselben Ecke und reichen weiter hinaus, siehe [`middle`].
 
 use std::f32::consts::{FRAC_PI_2, SQRT_2};
 
-use lancenter_derby::{CHAMFER, GRID_HEIGHT, GRID_WIDTH, Position};
+use lancenter_derby::{ARENA_HEIGHT, ARENA_WIDTH, CHAMFER, Layout, Position};
 use macroquad::prelude::*;
 
-/// Halbe Größe der Arena in Einheiten der Welt.
-pub(super) const HALF: Vec2 = Vec2::new(GRID_WIDTH as f32 / 2.0, GRID_HEIGHT as f32 / 2.0);
+/// Halbe Größe einer Arena in Einheiten der Welt.
+pub(super) const HALF: Vec2 = Vec2::new(ARENA_WIDTH as f32 / 2.0, ARENA_HEIGHT as f32 / 2.0);
+
+/// Halbe Größe dieses Schauplatzes.
+pub(super) fn half(layout: Layout) -> Vec2 {
+    Vec2::from(layout.size()) / 2.0
+}
+
+/// Seine Mitte in der Welt.
+pub(super) fn middle(layout: Layout) -> Vec3 {
+    let shift = half(layout) - HALF;
+    vec3(shift.x, 0.0, shift.y)
+}
 
 /// Teil der virtuellen Fläche, der dem Spiel gehört, unabhängig von der Kamera.
 pub(super) const FIELD_AREA: Rect = Rect::new(0.0, 0.0, 984.0, 720.0);
@@ -32,8 +44,8 @@ pub(super) fn along((x, y): (f32, f32)) -> Vec3 {
 
 /// Ecken eines Achtecks, das die Arena mit überall gleichem Abstand `outset` umgibt, der
 /// Reihe nach um die Mitte. Mit 0 ist es der Rand, an dem Autos anstoßen.
-pub(super) fn rim(outset: f32) -> [Vec3; 8] {
-    let half = HALF + Vec2::splat(outset);
+pub(super) fn rim(layout: Layout, outset: f32) -> [Vec3; 8] {
+    let half = half(layout) + Vec2::splat(outset);
     let cut = CHAMFER + outset * (2.0 - SQRT_2);
     let (x, z) = (half.x - cut, half.y - cut);
     [
@@ -46,6 +58,7 @@ pub(super) fn rim(outset: f32) -> [Vec3; 8] {
         vec3(-half.x, 0.0, -z),
         vec3(-half.x, 0.0, z),
     ]
+    .map(|corner| corner + middle(layout))
 }
 
 /// Eine gerade Seite des Rands.
@@ -58,8 +71,8 @@ pub(super) struct Wall {
 }
 
 /// Die acht Seiten des Achtecks aus [`rim`].
-pub(super) fn walls(outset: f32) -> impl Iterator<Item = Wall> {
-    let corners = rim(outset);
+pub(super) fn walls(layout: Layout, outset: f32) -> impl Iterator<Item = Wall> {
+    let corners = rim(layout, outset);
     let next = corners.into_iter().cycle().skip(1);
     corners.into_iter().zip(next).map(|(from, to)| {
         let across = (to - from).normalize_or_zero();
@@ -90,19 +103,22 @@ mod tests {
     #[test]
     fn the_rim_lies_where_the_simulation_stops_cars() {
         // Auf der Schräge ergeben beide Abstände von der Ecke zusammen die Abschrägung.
-        let corners = rim(0.0);
+        let corners = rim(Layout::Pit, 0.0);
         assert!(corners.contains(&ground(Position { x: CHAMFER, y: 0.0 })));
         assert!(corners.contains(&ground(Position { x: 0.0, y: CHAMFER })));
         assert!(corners.contains(&ground(Position { x: 32.0, y: 20.0 - CHAMFER })));
+        let corners = rim(Layout::Dirt, 0.0);
+        assert!(corners.contains(&ground(Position { x: CHAMFER, y: 0.0 })));
+        assert!(corners.contains(&ground(Position { x: 56.0, y: 35.0 - CHAMFER })));
     }
 
     #[test]
     fn walls_face_outward_and_keep_their_distance() {
-        for (inner, outer) in walls(0.0).zip(walls(2.0)) {
+        for (inner, outer) in walls(Layout::Dirt, 0.0).zip(walls(Layout::Dirt, 2.0)) {
             let out = inner.frame.z_axis.truncate();
-            let middle = inner.frame.w_axis.truncate();
-            assert!(out.dot(middle) > 0.0);
-            assert!((outer.frame.w_axis.truncate() - middle).dot(out) - 2.0 < 1e-4);
+            let place = inner.frame.w_axis.truncate();
+            assert!(out.dot(place - middle(Layout::Dirt)) > 0.0);
+            assert!((outer.frame.w_axis.truncate() - place).dot(out) - 2.0 < 1e-4);
             assert!(inner.frame.determinant() > 0.99, "sonst zeigten die Flächen nach innen");
         }
     }

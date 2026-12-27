@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 
 use lancenter_derby::{
-    Body, CarState, Event, EventKind, Layout, MAX_PLAYERS, Phase, PlayerId, PropKind, State,
+    AXLE, Body, CarState, Event, EventKind, Layout, MAX_PLAYERS, Phase, PlayerId, PropKind, State,
 };
 use macroquad::prelude::*;
 
@@ -505,7 +505,7 @@ fn is_soft(state: &State, place: Vec3) -> bool {
     let near =
         |other: Vec3, reach: f32| vec2(other.x - place.x, other.z - place.z).length() < reach;
     let by_rim = || {
-        layout::walls(0.0).any(|wall| {
+        layout::walls(state.layout, 0.0).any(|wall| {
             let out = wall.frame.z_axis.truncate();
             out.dot(wall.frame.w_axis.truncate() - place) < 0.6
         })
@@ -518,7 +518,7 @@ fn is_soft(state: &State, place: Vec3) -> bool {
 fn rear_wheels(body: &Body) -> [Vec3; 2] {
     let forward = layout::along(body.forward());
     let side = forward.cross(Vec3::Y);
-    let axle = layout::ground(body.position) - forward * 0.58;
+    let axle = layout::ground(body.position) - forward * AXLE;
     [axle - side * 0.42, axle + side * 0.42]
 }
 
@@ -554,7 +554,7 @@ mod tests {
     }
 
     fn driving(heading: f32, velocity: (f32, f32)) -> Body {
-        Body { position: Position { x: 9.0, y: 9.0 }, heading, velocity, spin: 0.0 }
+        Body { position: Position { x: 9.0, y: 9.0 }, heading, velocity, spin: 0.0, steer: 0.0 }
     }
 
     #[test]

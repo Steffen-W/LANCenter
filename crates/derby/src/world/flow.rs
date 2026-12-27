@@ -2,10 +2,12 @@
 
 use std::iter;
 
+use lancenter_realtime::World as _;
+
 use super::{Item, Player, TICK_RATE, World};
 use crate::{
-    Body, COUNTDOWN_TICKS, CarState, EventKind, FULL_PATIENCE, Layout, MAX_PLAYERS, PAUSE_TICKS,
-    Phase, PlayerId, ROUND_TICKS, SURVIVOR_POINTS, contact::car_touches_round,
+    Body, COUNTDOWN_TICKS, CarState, EventKind, FULL_PATIENCE, MAX_PLAYERS, PAUSE_TICKS, Phase,
+    PlayerId, RACE_TICKS, ROUND_TICKS, SURVIVOR_POINTS, contact::car_touches_round,
 };
 
 /// Pause, bis ein Spieler allein nach einem Totalschaden weiterfährt (2 s).
@@ -18,10 +20,14 @@ const IDLE_TICKS: u16 = TICK_RATE as u16 / 5;
 impl World {
     /// Lässt den Abschnitt weiterlaufen und wechselt ihn.
     pub(super) fn referee(&mut self) {
+        let track = self.track();
+        if let Some(track) = track {
+            self.follow_race(track);
+        }
         match self.phase {
             Phase::Free => {
                 // Allein beginnt nach einem Totalschaden alles von vorn, auch die Hindernisse.
-                if !self.players.is_empty() && self.driving() == 0 {
+                if track.is_none() && !self.players.is_empty() && self.driving() == 0 {
                     self.rest = self.rest.saturating_sub(1);
                     if self.rest == 0 {
                         self.start_round();
@@ -30,11 +36,16 @@ impl World {
             }
             Phase::Countdown { ticks_left } => {
                 self.phase = if ticks_left <= 1 {
-                    Phase::Playing { ticks_left: ROUND_TICKS }
+                    let limit = if track.is_some() { RACE_TICKS } else { ROUND_TICKS };
+                    Phase::Playing { ticks_left: limit }
                 } else {
                     Phase::Countdown { ticks_left: ticks_left - 1 }
                 };
             }
+            Phase::Playing { ticks_left } if track.is_some() => match self.race_on(ticks_left) {
+                Some(ticks_left) => self.phase = Phase::Playing { ticks_left },
+                None => self.finish(),
+            },
             Phase::Playing { ticks_left } => {
                 self.punish_idleness(ticks_left);
                 if self.driving() < 2 {
@@ -88,18 +99,30 @@ impl World {
         }
     }
 
-    /// Beendet die Runde. Es gewinnt, wer allein die meisten Punkte hat.
+    /// Beendet die Runde.
     fn finish(&mut self) {
-        let best = self.players.values().map(|player| player.car.points).max().unwrap_or(0);
-        let mut leaders = self.players.values_mut().filter(|player| player.car.points == best);
-        let winner = match (leaders.next(), leaders.next()) {
-            (Some(winner), None) if best > 0 => {
-                winner.car.wins = winner.car.wins.saturating_add(1);
-                Some(winner.car.id)
-            }
-            _ => None,
-        };
+        let winner = if self.track().is_some() { self.fastest() } else { self.strongest() };
+        if let Some(winner) = winner.and_then(|id| self.players.get_mut(&id)) {
+            winner.car.wins = winner.car.wins.saturating_add(1);
+        }
         self.phase = Phase::Over { winner, ticks_left: PAUSE_TICKS };
+    }
+
+    /// Wer im Rennen vorn liegt, falls überhaupt jemand losgefahren ist.
+    fn fastest(&self) -> Option<PlayerId> {
+        let state = self.state();
+        let first = state.car(*state.ranking().first()?)?;
+        (first.gates > 0).then_some(first.id)
+    }
+
+    /// Wer allein die meisten Punkte hat.
+    fn strongest(&self) -> Option<PlayerId> {
+        let best = self.players.values().map(|player| player.car.points).max().unwrap_or(0);
+        let mut leaders = self.players.values().filter(|player| player.car.points == best);
+        match (leaders.next(), leaders.next()) {
+            (Some(winner), None) if best > 0 => Some(winner.car.id),
+            _ => None,
+        }
     }
 
     /// Führt das Spiel weiter, nachdem jemand gegangen ist.
@@ -110,9 +133,12 @@ impl World {
                 self.phase = Phase::Free;
                 for Player { car, .. } in self.players.values_mut() {
                     (car.points, car.wrecks, car.patience) = (0, 0, FULL_PATIENCE);
+                    (car.gates, car.place) = (0, 0);
                 }
             }
-            Phase::Playing { .. } if gone.drives() && self.driving() < 2 => {
+            Phase::Playing { .. }
+                if self.track().is_none() && gone.drives() && self.driving() < 2 =>
+            {
                 // Den Bonus für den Letzten gibt es nicht, verdiente Punkte zählen. War sonst
                 // niemand mehr in der Runde, hat auch niemand sie gewonnen.
                 if self.players.values().filter(|player| player.car.present).count() < 2 {
@@ -148,32 +174,43 @@ impl World {
     /// Stellt einem Spieler das gewählte Auto an den Start, während alles andere bleibt, wie es
     /// ist. Liegt auf seinem Platz etwas, bekommt er den nächsten freien.
     pub(super) fn swap_car(&mut self, id: PlayerId) {
+        let start = self.start(id);
         let Some(player) = self.players.get_mut(&id) else { return };
-        player.restart();
+        player.restart(start);
         let blocks = |body: &Body, item: &Item| {
             car_touches_round(body, item.body.position, item.kind.radius()).is_some()
         };
-        let own = player.car.body;
-        let free = (0..MAX_PLAYERS)
-            .map(Layout::start)
-            .map(|(position, heading)| Body::resting(position, heading));
-        let body = iter::once(own)
+        let free = (0..MAX_PLAYERS).map(|slot| self.layout.start(slot));
+        let body = iter::once(start)
             .chain(free)
             .find(|body| !self.items.iter().any(|item| blocks(body, item)))
-            .unwrap_or(own);
-        player.car.body = body;
+            .unwrap_or(start);
+        (player.car.body, player.before) = (body, body.position);
         // Nur falls wirklich jeder Platz belegt ist.
         self.items.retain(|item| !blocks(&body, item));
     }
 
-    /// Wechselt die Arena, stellt neue Hindernisse auf und alle an den Start.
+    /// Startplatz eines Spielers. Wer nebeneinander steht, wechselt sich mit dem besseren ab.
+    pub(super) fn start(&self, id: PlayerId) -> Body {
+        let swapped = if self.track().is_some() { usize::from(self.round % 2) } else { 0 };
+        self.layout.start(usize::from(id.0) ^ swapped)
+    }
+
+    /// Wechselt den Schauplatz, stellt neue Hindernisse auf und alle an den Start.
     pub(super) fn start_round(&mut self) {
-        let next = usize::from(self.round) % Layout::ALL.len();
-        self.layout = Layout::ALL.get(next).copied().unwrap_or_default();
+        let next = usize::from(self.round) % self.venues.len();
+        self.layout = self.venues.get(next).copied().unwrap_or_default();
         self.round = self.round.wrapping_add(1);
         self.settled.clear();
-        self.players.values_mut().for_each(Player::restart);
-        self.set_up_items();
+        let starts: Vec<_> = self.players.keys().map(|&id| self.start(id)).collect();
+        for (player, start) in self.players.values_mut().zip(starts) {
+            player.restart(start);
+        }
+        self.items.clear();
+        match self.track() {
+            Some(track) => self.set_up_track(track),
+            None => self.set_up_items(),
+        }
         self.phase = if self.players.len() > 1 {
             Phase::Countdown { ticks_left: COUNTDOWN_TICKS }
         } else {

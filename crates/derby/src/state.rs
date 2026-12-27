@@ -76,6 +76,10 @@ pub struct CarState {
     /// Punkte und Abschüsse dieser Runde.
     pub points: u16,
     pub wrecks: u8,
+    /// Durchfahrene Tore in diesem Rennen, siehe [`crate::Track::next_gate`].
+    pub gates: u8,
+    /// Platz beim Zieleinlauf ab 1; 0, solange er noch fährt.
+    pub place: u8,
     /// Gewonnene Runden, solange der Spieler auf diesem Platz sitzt.
     pub wins: u16,
 }
@@ -177,7 +181,7 @@ pub enum EventKind {
 /// Abschnitt des Spiels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
-    /// Ein Spieler allein: Punkte und Zeitlimit gibt es nicht. Nach einem Totalschaden
+    /// Ein Spieler allein: Punkte und Zeitlimit gibt es nicht, Rennrunden zählen endlos. Nach einem Totalschaden
     /// steht er kurz darauf in einem neuen Auto, nach einem Autowechsel sofort.
     Free,
     /// Alle stehen am Start. Wer jetzt sein Auto wechselt, bekommt es sofort.
@@ -234,6 +238,27 @@ impl State {
 
     pub fn car(&self, id: PlayerId) -> Option<&CarState> {
         self.cars.iter().find(|car| car.id == id)
+    }
+
+    /// Reihenfolge im Rennen, der Führende zuerst: erst wer im Ziel ist, dann nach Toren und
+    /// zuletzt danach, wie nah das nächste ist.
+    pub fn ranking(&self) -> Vec<PlayerId> {
+        let Some(track) = self.layout.track() else { return Vec::new() };
+        let mut ranks: Vec<_> = self
+            .cars
+            .iter()
+            .filter(|car| car.present)
+            .map(|car| {
+                let gate = track.next_gate(car.gates);
+                let left = gate.map_or(0.0, |gate| gate.position.distance(car.body.position));
+                let place = if car.place == 0 { u8::MAX } else { car.place };
+                (place, u8::MAX - car.gates, left, car.id)
+            })
+            .collect();
+        ranks.sort_by(|a, b| {
+            (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)).then(a.3.cmp(&b.3))
+        });
+        ranks.into_iter().map(|(.., id)| id).collect()
     }
 
     /// Wovon die Fahrt dieses Autos abhängt.

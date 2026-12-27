@@ -5,7 +5,9 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use lancenter_derby::{Body as Motion, CarClass, CarState, Dents, FULL_HEALTH, Side};
+use lancenter_derby::{
+    Body as Motion, CarClass, CarState, Dents, FULL_HEALTH, PlayerId, Position, Side,
+};
 use macroquad::prelude::*;
 
 use super::{
@@ -13,10 +15,11 @@ use super::{
     render::{Model, STEEL, Shot, draw_marker},
 };
 use crate::scene::{
-    Body, Burst, Noise, Paint, Ring, Shape, Spring, Stage, approach, grain,
+    Body, Burst, Noise, Paint, Ring, Shape, Spring, Stage, View, approach, grain,
     palette::{self, COAL, DUST, EMBER, FLAME, FLAME_CORE, IVORY, SHADOW, TEXT},
     pose,
 };
+use crate::ui::SURFACE;
 
 /// So viele Stufen hat die Verformung einer Seite.
 const DENT_LEVELS: u8 = 8;
@@ -72,9 +75,13 @@ type Rib = (f32, f32, f32, f32);
 /// Waagerechter Schnitt der Kabine: vorn, hinten, halbe Breite, Höhe.
 type Deck = (f32, f32, f32, f32);
 
+/// Höhe des Triebwerks beim Düsenrenner.
+const JET_HEIGHT: f32 = 0.64;
+
 /// Umriss einer Klasse. Die Maße passen zu `CAR_LENGTH` und `CAR_WIDTH`.
 struct Design {
-    /// Von vorn nach hinten.
+    /// Von vorn nach hinten. Über den Vorderrädern ist die Karosserie ausgeschnitten, damit
+    /// man von oben und von hinten sieht, wohin sie zeigen.
     ribs: &'static [Rib],
     sill: Deck,
     roof: Deck,
@@ -88,9 +95,10 @@ struct Design {
 const FLITZER: Design = Design {
     ribs: &[
         (0.87, 0.32, 0.18, 0.33),
-        (0.77, 0.41, 0.15, 0.39),
-        (0.58, 0.43, 0.14, 0.43),
-        (0.35, 0.44, 0.14, 0.46),
+        (0.79, 0.4, 0.15, 0.38),
+        (0.74, 0.31, 0.14, 0.4),
+        (0.37, 0.31, 0.14, 0.46),
+        (0.31, 0.44, 0.14, 0.465),
         (0.0, 0.445, 0.14, 0.49),
         (-0.4, 0.445, 0.14, 0.51),
         (-0.72, 0.43, 0.15, 0.51),
@@ -105,9 +113,10 @@ const FLITZER: Design = Design {
 const MUSCLE: Design = Design {
     ribs: &[
         (0.89, 0.42, 0.18, 0.41),
-        (0.82, 0.455, 0.14, 0.45),
-        (0.6, 0.465, 0.13, 0.47),
-        (0.3, 0.465, 0.13, 0.48),
+        (0.84, 0.45, 0.14, 0.44),
+        (0.79, 0.31, 0.13, 0.455),
+        (0.35, 0.31, 0.13, 0.48),
+        (0.29, 0.465, 0.13, 0.48),
         (0.0, 0.46, 0.13, 0.49),
         (-0.4, 0.475, 0.13, 0.5),
         (-0.76, 0.48, 0.14, 0.5),
@@ -122,9 +131,10 @@ const MUSCLE: Design = Design {
 const LIMOUSINE: Design = Design {
     ribs: &[
         (0.88, 0.45, 0.2, 0.57),
-        (0.82, 0.48, 0.17, 0.61),
-        (0.6, 0.485, 0.16, 0.62),
-        (0.3, 0.49, 0.16, 0.63),
+        (0.84, 0.48, 0.17, 0.61),
+        (0.79, 0.32, 0.16, 0.615),
+        (0.33, 0.32, 0.16, 0.63),
+        (0.27, 0.49, 0.16, 0.63),
         (0.0, 0.49, 0.16, 0.64),
         (-0.4, 0.49, 0.16, 0.64),
         (-0.8, 0.48, 0.17, 0.63),
@@ -136,12 +146,31 @@ const LIMOUSINE: Design = Design {
     axle: 0.56,
     lamps: (0.33, 0.43),
 };
+const JET: Design = Design {
+    ribs: &[
+        (0.88, 0.12, 0.17, 0.27),
+        (0.7, 0.16, 0.14, 0.32),
+        (0.35, 0.21, 0.13, 0.41),
+        (0.12, 0.26, 0.13, 0.46),
+        (-0.02, 0.41, 0.13, 0.46),
+        (-0.26, 0.42, 0.13, 0.46),
+        (-0.36, 0.28, 0.13, 0.47),
+        (-0.7, 0.26, 0.15, 0.47),
+        (-0.86, 0.22, 0.2, 0.44),
+    ],
+    sill: (0.24, -0.14, 0.18, 0.45),
+    roof: (0.08, -0.08, 0.12, 0.64),
+    wheel: (0.19, 0.18),
+    axle: 0.56,
+    lamps: (0.18, 0.33),
+};
 
 fn design(class: CarClass) -> &'static Design {
     match class {
         CarClass::Light => &FLITZER,
         CarClass::Medium => &MUSCLE,
         CarClass::Heavy => &LIMOUSINE,
+        CarClass::Jet => &JET,
     }
 }
 
@@ -209,7 +238,29 @@ pub(super) struct Fleet {
     /// Schmaler Ring mit Halbmesser 1.
     ring: Shape,
     noise: Noise,
+    /// Autos der Vorschau, sobald sie das erste Mal gezeigt wird.
+    showroom: Vec<Ride>,
 }
+
+/// Ein Auto der Vorschau über den Knöpfen der Fahrzeugwahl.
+pub(super) struct Exhibit {
+    pub class: CarClass,
+    /// Mitte auf der virtuellen Fläche.
+    pub at: Vec2,
+    /// So viele Punkte misst eine Kachel.
+    pub scale: f32,
+}
+
+/// Blick auf die Vorschau. Weit über dem Boden, damit dessen Schattierung nicht greift.
+const SHOWROOM: View = View {
+    target: Vec3::new(0.0, 100.0, 0.0),
+    distance: 30.0,
+    pitch: 0.42,
+    yaw: 0.0,
+    fov: 0.42,
+    fade: (1000.0, 1001.0),
+    shift: Vec2::ZERO,
+};
 
 impl Default for Fleet {
     fn default() -> Self {
@@ -228,11 +279,62 @@ impl Default for Fleet {
             wheels: Wheels { tyre, rim, spokes },
             ring: Shape::lathe(&[Ring::new(0.92, 0.0, up), Ring::new(1.0, 0.0, up)], 32),
             noise: Noise::default(),
+            showroom: Vec::new(),
         }
     }
 }
 
 impl Fleet {
+    /// Zeichnet langsam drehende Autos in der Farbe von `seat` über die Oberfläche, als eigene
+    /// Szene nach der des Spiels.
+    pub(super) fn exhibit(
+        &mut self,
+        stage: &mut Stage,
+        exhibits: &[Exhibit],
+        seat: PlayerId,
+        time: f64,
+    ) {
+        /// Anteil des Abstands zur Kamera, in dem die Autos stehen: kurz hinter der vorderen
+        /// Grenze und damit vor allem, was die mitfahrende Kamera zeigt.
+        const NEAR: f32 = 0.206;
+        const TURN_SECONDS: f64 = 9.0;
+        if self.showroom.first().is_none_or(|ride| ride.seat != seat.0) {
+            let rest = Position { x: 0.0, y: 0.0 };
+            let motion = Motion {
+                position: rest,
+                heading: 0.0,
+                velocity: (0.0, 0.0),
+                spin: 0.0,
+                steer: 0.0,
+            };
+            let fresh = |class| Ride::fresh(seat.0, class, Damage::default(), motion);
+            self.showroom = CarClass::ALL.map(fresh).into();
+        }
+        stage.begin(&SHOWROOM);
+        let (sin, cos) = SHOWROOM.pitch.sin_cos();
+        let towards_eye = vec3(0.0, sin, cos);
+        let depth = SHOWROOM.distance * NEAR;
+        let plane = SHOWROOM.target + towards_eye * (SHOWROOM.distance - depth);
+        // So viele Bildpunkte misst dort eine Einheit der Welt.
+        let unit = SURFACE.y / (2.0 * depth * (SHOWROOM.fov / 2.0).tan());
+        let turned = ((time / TURN_SECONDS).fract() as f32) * TAU;
+        for (index, exhibit) in exhibits.iter().enumerate() {
+            let Some(ride) = self.showroom.iter().find(|ride| ride.class == exhibit.class) else {
+                continue;
+            };
+            let Some(middle) = stage.pick_plane(exhibit.at, plane, towards_eye) else { continue };
+            // Versetzt, damit sich nie alle zugleich breit machen.
+            let turn = Quat::from_rotation_y(turned + index as f32 * FRAC_PI_2);
+            let size = Vec3::splat(exhibit.scale / unit);
+            let frame = Mat4::from_scale_rotation_translation(size, turn, middle)
+                * Mat4::from_translation(Vec3::NEG_Y * 0.42);
+            ride.model.draw(stage, frame, |skin| skin.paint(ride.color, 0.0));
+            ride.draw_wheels(stage, frame, frame, &self.wheels);
+            ride.draw_lamps(stage, frame);
+        }
+        stage.end();
+    }
+
     pub(super) fn draw(&mut self, stage: &mut Stage, shot: &Shot) {
         let seconds = shot.seconds.clamp(0.0, 0.05);
         self.rides.retain(|ride| shot.cars.iter().any(|car| car.present && car.id.0 == ride.seat));
@@ -272,9 +374,8 @@ struct Ride {
     damage: Damage,
     model: Model<Skin>,
     motion: Motion,
-    /// Umdrehung der Räder und Einschlag der vorderen im Bogenmaß.
+    /// Umdrehung der Räder im Bogenmaß.
     rolled: f32,
-    steer: f32,
     /// Geglättete Beschleunigung nach vorn und nach rechts.
     push: Vec2,
     /// Neigung der Karosserie: Bug nach oben, linke Seite nach unten, Höhe.
@@ -293,23 +394,28 @@ struct Ride {
 
 impl Ride {
     fn new(car: &CarState) -> Self {
-        let damage = Damage::of(car.dents);
-        let wrecked = car.health == 0;
+        let fresh = Self::fresh(car.id.0, car.class, Damage::of(car.dents), car.body);
+        if car.health > 0 {
+            return fresh;
+        }
+        Self { char: 1.0, wrecked_for: BURN_SECONDS, ..fresh }
+    }
+
+    fn fresh(seat: u8, class: CarClass, damage: Damage, motion: Motion) -> Self {
         Self {
-            seat: car.id.0,
-            color: palette::seat(usize::from(car.id.0)),
-            class: car.class,
+            seat,
+            color: palette::seat(usize::from(seat)),
+            class,
             damage,
-            model: build(car.class, damage),
-            motion: car.body,
+            model: build(class, damage),
+            motion,
             rolled: 0.0,
-            steer: 0.0,
             push: Vec2::ZERO,
             pitch: Spring::default(),
             roll: Spring::default(),
             heave: Spring::default(),
-            char: if wrecked { 1.0 } else { 0.0 },
-            wrecked_for: if wrecked { BURN_SECONDS } else { 0.0 },
+            char: 0.0,
+            wrecked_for: 0.0,
             boost: 0.0,
             smoke: 0.0,
             fire: 0.0,
@@ -342,7 +448,8 @@ impl Ride {
                 drop(vec3(0.0, 0.3, -0.95), bar, bar_color);
             }
             if falls(self.damage.front, damage.front, BARE) {
-                drop(vec3(0.0, 0.7, 0.5), vec3(0.74, 0.04, 0.6), self.color);
+                let width = if car.class == CarClass::Jet { 0.3 } else { 0.74 };
+                drop(vec3(0.0, 0.7, 0.5), vec3(width, 0.04, 0.6), self.color);
             }
             (self.class, self.damage) = (car.class, damage);
             self.model = build(car.class, damage);
@@ -382,10 +489,6 @@ impl Ride {
         let speed = motion.forward_speed();
         let (radius, _) = design(self.class).wheel;
         self.rolled = (self.rolled + speed * seconds / radius).rem_euclid(TAU);
-        // Der Einschlag folgt aus der Kurve, die gefahren wird.
-        let slowest = if speed < 0.0 { speed.min(-2.0) } else { speed.max(2.0) };
-        let steer = (-motion.spin * 1.6 / slowest).atan().clamp(-0.55, 0.55);
-        self.steer = approach(self.steer, steer, 14.0, seconds);
     }
 
     /// Lage auf dem Boden, ohne Federung.
@@ -419,8 +522,16 @@ impl Ride {
         if car.drives() {
             self.draw_lamps(stage, chassis);
         }
-        if self.boost > 0.05 {
-            self.draw_nitro(stage, chassis, time);
+        if self.class == CarClass::Jet && car.drives() {
+            // Das Triebwerk brennt immer, mit Nitro doppelt so lang.
+            let pace = (self.motion.speed() / 14.0).min(1.0);
+            let jet = vec3(0.0, JET_HEIGHT, -0.93);
+            draw_flame(stage, chassis, jet, (0.2, 0.25 + 0.3 * pace + 0.55 * self.boost), time);
+        } else if self.boost > 0.05 {
+            for side in [-1.0, 1.0] {
+                let pipe = vec3(0.2 * side, 0.2, -0.95);
+                draw_flame(stage, chassis, pipe, (0.17, 0.62 * self.boost), time);
+            }
         }
         if self.wrecked_for > 0.0 && self.wrecked_for < BURN_SECONDS {
             let rest = 1.0 - self.wrecked_for / BURN_SECONDS;
@@ -442,7 +553,8 @@ impl Ride {
             }
             // Eine verbogene Achse stellt das rechte Vorderrad schräg.
             let bent = level >= BARE && side < 0.0;
-            let steer = if end > 0.0 { self.steer } else { 0.0 } + if bent { 0.22 } else { 0.0 };
+            let steer =
+                if end > 0.0 { -self.motion.steer } else { 0.0 } + if bent { 0.22 } else { 0.0 };
             let camber = if bent { -0.2 } else { 0.0 };
             // Verkürzt sich das Auto, rücken die Räder mit.
             let crushed = 0.1 * f32::from(level) / f32::from(DENT_LEVELS - 1);
@@ -477,7 +589,9 @@ impl Ride {
             let shape = if self.class == CarClass::Light { Body::Sphere } else { Body::Cube };
             stage.body(shape, chassis * pose(place, size), paint);
             if halo > 0.0 {
-                stage.halo(chassis.transform_point3(place), 0.36, color, halo);
+                // In der Vorschau ist alles kleiner.
+                let reach = 0.36 * chassis.x_axis.length();
+                stage.halo(chassis.transform_point3(place), reach, color, halo);
             }
         };
         let braking = self.push.x < -7.0 && self.motion.forward_speed() > 0.5;
@@ -499,22 +613,6 @@ impl Ride {
                 let halo = if braking { 0.7 } else { 0.0 };
                 lamp(place, vec3(0.16, 0.09, 0.07), color, if braking { 1.0 } else { 0.4 }, halo);
             }
-        }
-    }
-
-    fn draw_nitro(&self, stage: &mut Stage, chassis: Mat4, time: f32) {
-        for side in [-1.0, 1.0] {
-            let flicker = 0.85 + 0.15 * (time * 61.0 + side).sin();
-            let length = 0.62 * self.boost * flicker;
-            let jet = chassis * pose(vec3(0.2 * side, 0.2, -0.95 - length / 2.0), Vec3::ONE);
-            let flame = Mat4::from_scale(vec3(0.17, 0.17, length));
-            stage.body(Body::Sphere, jet * flame, Paint::glowing(FLAME, 1.0));
-            let core = pose(vec3(0.0, 0.0, 0.14 * length), vec3(0.1, 0.1, 0.7 * length));
-            let center = jet.transform_point3(Vec3::ZERO);
-            stage.body(Body::Sphere, jet * core, Paint::glowing(FLAME_CORE, 1.0));
-            // Knapp über dem Boden, in den er sonst sichtbar schnitte.
-            let glow = center + Vec3::Y * 0.2;
-            stage.halo(glow, 0.42, FLAME, 0.6 * self.boost);
         }
     }
 
@@ -542,6 +640,20 @@ impl Ride {
             stage.burst(&Burst { count: 1, speed: 0.4, size: 0.5, spread: 0.25, ..flame });
         }
     }
+}
+
+/// Flamme aus einem Rohr bei `end` nach hinten, mit Durchmesser und Länge.
+fn draw_flame(stage: &mut Stage, chassis: Mat4, end: Vec3, (wide, long): (f32, f32), time: f32) {
+    let length = long * (0.85 + 0.15 * (time * 61.0 + 5.0 * end.x).sin());
+    let jet = chassis * Mat4::from_translation(end - Vec3::Z * length / 2.0);
+    let flame = Mat4::from_scale(vec3(wide, wide, length));
+    stage.body(Body::Sphere, jet * flame, Paint::glowing(FLAME, 1.0));
+    let core = vec3(0.6 * wide, 0.6 * wide, 0.7 * length);
+    let core = pose(vec3(0.0, 0.0, 0.14 * length), core);
+    stage.body(Body::Sphere, jet * core, Paint::glowing(FLAME_CORE, 1.0));
+    // Knapp über dem Boden, in den er sonst sichtbar schnitte.
+    let glow = jet.transform_point3(Vec3::ZERO) + Vec3::Y * 0.2;
+    stage.halo(glow, 0.42, FLAME, (long / 0.62).min(1.0) * 0.6);
 }
 
 /// Rauchwolken je Sekunde, wie dunkel sie sind, und Flammen je Sekunde.
@@ -620,18 +732,21 @@ fn build(class: CarClass, damage: Damage) -> Model<Skin> {
     let stand = Mat4::IDENTITY;
     model.add(Skin::Paint, &hull(design.ribs), stand);
     add_cabin(&mut model, design, damage);
-    // Dunkle Radkästen, ein wenig größer als die Räder.
+    // Vorn eine sichtbare Achse, hinten dunkle Radkästen, ein wenig größer als die Räder. Beim
+    // Düsenrenner stehen alle vier frei.
     let (radius, _) = design.wheel;
-    let arch = Shape::cylinder(radius + 0.035, 0.97, 0.01, 14);
-    for end in [-1.0, 1.0] {
+    let axle = (0.05, 0.8);
+    let rear = if class == CarClass::Jet { axle } else { (radius + 0.035, 0.97) };
+    for (end, (half, width)) in [(-1.0, rear), (1.0, axle)] {
         let place = vec3(0.0, radius, end * design.axle);
         let lying = Mat4::from_rotation_translation(Quat::from_rotation_z(FRAC_PI_2), place);
-        model.add(Skin::Dark, &arch, lying);
+        model.add(Skin::Dark, &Shape::cylinder(half, width, 0.01, 14), lying);
     }
     match class {
         CarClass::Light => dress_flitzer(&mut model, damage),
         CarClass::Medium => dress_muscle(&mut model, damage),
         CarClass::Heavy => dress_limousine(&mut model),
+        CarClass::Jet => dress_jet(&mut model, damage),
     }
     add_front(&mut model, class, damage.front);
     add_back(&mut model, class, damage.back);
@@ -844,6 +959,40 @@ fn dress_limousine(model: &mut Model<Skin>) {
     model.block(Skin::Trim, at, vec3(0.0, 0.99, -0.3), vec3(0.5, 0.06, 0.26));
 }
 
+/// Offener Rennwagen mit einem Triebwerk hinter der Kanzel und Flügeln vorn und hinten.
+fn dress_jet(model: &mut Model<Skin>, damage: Damage) {
+    let at = Mat4::IDENTITY;
+    add_stripe(model, JET.ribs, 0.0, 0.1, [0.84, 0.3]);
+    // Von vorn nach hinten: Einlass, Gehäuse, Düse und die Glut darin.
+    for (skin, radius, from, to) in [
+        (Skin::Paint, 0.19, -0.18, -0.3),
+        (Skin::Dark, 0.155, -0.17, -0.2),
+        (Skin::Metal, 0.17, -0.28, -0.74),
+        (Skin::Trim, 0.18, -0.5, -0.56),
+        (Skin::Dark, 0.14, -0.72, -0.92),
+        (Skin::Engine, 0.1, -0.9, -0.93),
+    ] {
+        let place = vec3(0.0, JET_HEIGHT, f32::midpoint(from, to));
+        let lying = Mat4::from_rotation_translation(Quat::from_rotation_x(FRAC_PI_2), place);
+        model.add(skin, &Shape::cylinder(radius, from - to, 0.01, 18), lying);
+    }
+    for side in [-1.0, 1.0] {
+        if damage.front < GONE {
+            let plate = vec3(0.45 * side, 0.25, 0.86);
+            model.block(Skin::Trim, at, plate, vec3(0.035, 0.16, 0.16));
+        }
+        if damage.back < GONE {
+            let strut = vec3(0.23 * side, 0.67, -0.78);
+            model.block(Skin::Dark, at, strut, vec3(0.035, 0.44, 0.14));
+            let plate = vec3(0.46 * side, 0.9, -0.8);
+            model.block(Skin::Trim, at, plate, vec3(0.03, 0.17, 0.26));
+        }
+    }
+    if damage.back < GONE {
+        model.block(Skin::Paint, at, vec3(0.0, 0.9, -0.8), vec3(0.9, 0.035, 0.2));
+    }
+}
+
 /// Grill, Stoßstange und Haube nach dem Schaden an der Front.
 fn add_front(model: &mut Model<Skin>, class: CarClass, level: u8) {
     let design = design(class);
@@ -872,9 +1021,16 @@ fn add_front(model: &mut Model<Skin>, class: CarClass, level: u8) {
             }
         } else {
             let width = if class == CarClass::Light { 0.78 } else { 0.92 };
-            let skin = if class == CarClass::Light { Skin::Trim } else { Skin::Metal };
+            let skin = match class {
+                CarClass::Light | CarClass::Jet => Skin::Trim,
+                CarClass::Medium | CarClass::Heavy => Skin::Metal,
+            };
             model.block(skin, mount, Vec3::ZERO, vec3(width, 0.11, 0.1));
         }
+    }
+    if class == CarClass::Jet {
+        // Der Motor sitzt hinten, vorn ist nichts zu öffnen.
+        return;
     }
     let (sill, _, _, _) = design.sill;
     let (from, to) = (0.76, sill + 0.06);
@@ -906,8 +1062,10 @@ fn add_front(model: &mut Model<Skin>, class: CarClass, level: u8) {
 fn add_back(model: &mut Model<Skin>, class: CarClass, level: u8) {
     let design = design(class);
     let at = Mat4::IDENTITY;
-    for side in [-1.0, 1.0] {
-        model.block(Skin::Metal, at, vec3(0.2 * side, 0.19, -0.89), vec3(0.09, 0.09, 0.12));
+    if class != CarClass::Jet {
+        for side in [-1.0, 1.0] {
+            model.block(Skin::Metal, at, vec3(0.2 * side, 0.19, -0.89), vec3(0.09, 0.09, 0.12));
+        }
     }
     if level < GONE {
         let hangs = if level >= LOOSE { 0.17 } else { 0.0 };
@@ -919,7 +1077,7 @@ fn add_back(model: &mut Model<Skin>, class: CarClass, level: u8) {
         let width = if class == CarClass::Light { 0.8 } else { 0.92 };
         model.block(skin, mount, Vec3::ZERO, vec3(width, 0.1, 0.09));
     }
-    if level >= AJAR {
+    if level >= AJAR && class != CarClass::Jet {
         // Der Deckel ist aufgesprungen.
         let (_, end, _, _) = design.sill;
         let deck = top(design.ribs, -0.84);
@@ -948,7 +1106,13 @@ mod tests {
             class: CarClass::Medium,
             next_class: CarClass::Medium,
             present: true,
-            body: Motion { position: Position { x, y: 9.0 }, heading: 0.0, velocity, spin: 0.0 },
+            body: Motion {
+                position: Position { x, y: 9.0 },
+                heading: 0.0,
+                velocity,
+                spin: 0.0,
+                steer: 0.0,
+            },
             health: 100,
             nitro: 0,
             boosting: false,
@@ -956,6 +1120,8 @@ mod tests {
             patience: 100,
             points: 0,
             wrecks: 0,
+            gates: 0,
+            place: 0,
             wins: 0,
         }
     }

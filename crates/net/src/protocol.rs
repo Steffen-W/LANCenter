@@ -430,7 +430,13 @@ mod tests {
             class: CarClass::Heavy,
             next_class: CarClass::Heavy,
             present: true,
-            body: Body { position: far, heading: 6.0, velocity: (-25.0, -25.0), spin: -20.0 },
+            body: Body {
+                position: far,
+                heading: 6.0,
+                velocity: (-25.0, -25.0),
+                spin: -20.0,
+                steer: -1.0,
+            },
             health: u8::MAX,
             nitro: u8::MAX,
             boosting: true,
@@ -438,6 +444,8 @@ mod tests {
             patience: u8::MAX,
             points: u16::MAX,
             wrecks: u8::MAX,
+            gates: u8::MAX,
+            place: u8::MAX,
             wins: u16::MAX,
         };
         let far = Spot::new(far);

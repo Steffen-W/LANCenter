@@ -246,6 +246,19 @@ impl Ui {
         self.fill(area, RADIUS, [color, color]);
     }
 
+    /// Kreis mit beliebigem Halbmesser.
+    pub(crate) fn spot(&self, center: Vec2, radius: f32, color: Color) {
+        let area = Rect::new(center.x - radius, center.y - radius, 2.0 * radius, 2.0 * radius);
+        self.fill(area, radius, [color, color]);
+    }
+
+    /// Gerader Strich, etwa für eine Karte.
+    pub(crate) fn line(&self, from: Vec2, to: Vec2, width: f32, color: Color) {
+        let corner = |at: Vec2| self.to_screen(Rect::new(at.x, at.y, 0.0, 0.0)).point();
+        let (from, to) = (corner(from), corner(to));
+        draw_line(from.x, from.y, to.x, to.y, width * self.scale, color);
+    }
+
     /// Füllt eine Fläche mit runden Ecken, oben in der ersten und unten in der zweiten
     /// Farbe. Der Rand läuft über einen Bildpunkt aus, damit er auch ohne
     /// Kantenglättung des Fensters nicht stufig wirkt.

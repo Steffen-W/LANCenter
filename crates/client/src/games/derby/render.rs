@@ -5,7 +5,11 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use lancenter_derby::{CarState, Layout, PlayerId, Prop, PropKind, State};
 use macroquad::prelude::*;
 
-use super::{cars::Fleet, effects::Effects, layout};
+use super::{
+    cars::{Exhibit, Fleet},
+    effects::Effects,
+    layout, track,
+};
 use crate::{
     games::realtime::LEAP,
     scene::{
@@ -185,6 +189,17 @@ impl Default for Pieces {
 }
 
 impl Scenery {
+    /// Vorschau der Fahrzeugwahl, siehe [`Fleet::exhibit`].
+    pub(super) fn exhibit(
+        &mut self,
+        stage: &mut Stage,
+        exhibits: &[Exhibit],
+        seat: PlayerId,
+        time: f64,
+    ) {
+        self.fleet.exhibit(stage, exhibits, seat, time);
+    }
+
     pub(super) fn draw(&mut self, stage: &mut Stage, shot: &Shot) {
         let chosen = shot.state.layout;
         if self.ground.as_ref().is_none_or(|ground| ground.layout != chosen) {
@@ -194,11 +209,15 @@ impl Scenery {
             self.shoves.clear();
             self.fleet = Fleet::default();
         }
-        stage.floor(Vec3::ZERO, Vec2::splat(140.0), TABLE);
+        stage.floor(layout::middle(chosen), Vec2::splat(140.0), TABLE);
         if let Some(ground) = &self.ground {
             ground.draw(stage, shot.overview);
         }
         shot.effects.draw_tracks(stage);
+        let own = shot.me.and_then(|me| shot.state.car(me));
+        if let Some((track, own)) = chosen.track().zip(own) {
+            track::draw_gates(stage, track, own, shot.time);
+        }
         self.draw_props(stage, shot);
         self.fleet.draw(stage, shot);
         shot.effects.draw_debris(stage, shot.eye);
@@ -287,15 +306,25 @@ impl Ground {
         };
         let (floor, verge) = match chosen {
             Layout::Pit => (GRAVEL, EARTH),
-            Layout::Pillars => (CONCRETE, palette::mix(TABLE, EARTH, 0.4)),
+            Layout::Pillars | Layout::Oncoming => (CONCRETE, palette::mix(TABLE, EARTH, 0.4)),
             Layout::Ring => (ASPHALT, palette::mix(TABLE, MOSS, 0.45)),
+            Layout::Dirt => (palette::shade(MOSS, 0.72), EARTH),
+            Layout::Eight => (palette::shade(MOSS, 0.6), palette::mix(TABLE, MOSS, 0.45)),
+            Layout::Needle => (EARTH, palette::mix(TABLE, EARTH, 0.6)),
         };
-        ground.arena.add((verge, Layer::Ground), &plate(&layout::rim(3.0)), lifted(0.005));
-        ground.arena.add((floor, Layer::Ground), &plate(&layout::rim(0.05)), lifted(FLOOR_LIFT));
+        ground.arena.add((verge, Layer::Ground), &plate(&layout::rim(chosen, 3.0)), lifted(0.005));
+        ground.arena.add(
+            (floor, Layer::Ground),
+            &plate(&layout::rim(chosen, 0.05)),
+            lifted(FLOOR_LIFT),
+        );
         match chosen {
             Layout::Pit => ground.furnish_pit(),
             Layout::Pillars => ground.furnish_site(),
             Layout::Ring => ground.furnish_roundabout(),
+            Layout::Dirt | Layout::Eight | Layout::Oncoming | Layout::Needle => {
+                ground.furnish_track();
+            }
         }
         for pillar in chosen.pillars() {
             let place = layout::ground(pillar.position);
@@ -335,6 +364,19 @@ impl Ground {
         }
     }
 
+    /// Punkt auf dem Achteck mit Abstand `outset` vom Rand, `share` seines Umfangs weit.
+    fn around(&self, share: f32, outset: f32) -> Vec3 {
+        let around = || layout::walls(self.layout, outset);
+        let mut rest = share.rem_euclid(1.0) * around().map(|wall| wall.length).sum::<f32>();
+        for wall in around() {
+            if rest <= wall.length {
+                return wall.frame.transform_point3(vec3(rest - wall.length / 2.0, 0.0, 0.0));
+            }
+            rest -= wall.length;
+        }
+        Vec3::ZERO
+    }
+
     fn solid(&mut self, color: Color, frame: Mat4, center: Vec3, size: Vec3) {
         self.arena.block((color, Layer::Solid), frame, center, size);
     }
@@ -347,26 +389,28 @@ impl Ground {
     /// leer, und aus der Nähe wäre das eigene Tempo kaum zu sehen.
     fn add_blots(&mut self, tones: [Color; 2], count: usize) {
         let [light, dark] = tones;
+        let (half, middle) = (layout::half(self.layout), layout::middle(self.layout));
         let place = |number: usize, salt: u32| {
             let [x, z] = [salt, salt + 1].map(|salt| 2.0 * grain(number, salt) - 1.0);
             // Innerhalb der Schrägen.
             let reach = 0.93 - 0.17 * x.abs() * z.abs();
-            vec3(x * layout::HALF.x * reach, DECAL_LIFT, z * layout::HALF.y * reach)
+            vec3(x * half.x * reach, DECAL_LIFT, z * half.y * reach)
         };
         for number in 0..count {
             let size = vec3(1.0 + 1.6 * grain(number, 4), 1.0, 0.7 + grain(number, 5));
             let turn = Quat::from_rotation_y(grain(number, 6) * TAU);
             let tone = if number.is_multiple_of(2) { light } else { dark };
-            let place = place(number, 1) * vec3(0.88, 1.0, 0.86);
+            let place = place(number, 1) * vec3(0.88, 1.0, 0.86) + middle;
             let pose = Mat4::from_scale_rotation_translation(size, turn, place);
             self.decal(tone, 0.045, &blot(number, 18), pose);
         }
-        for number in 0..170 {
+        for number in 0..count.max(17) * 7 {
             let size = 0.05 + 0.09 * grain(number, 14);
             let turn = Quat::from_rotation_y(grain(number, 15) * TAU);
             let size = vec3(1.4 * size, 1.0, size);
             let tone = if number % 3 == 0 { light } else { dark };
-            let pose = Mat4::from_scale_rotation_translation(size, turn, place(number, 16));
+            let place = place(number, 16) + middle;
+            let pose = Mat4::from_scale_rotation_translation(size, turn, place);
             self.decal(tone, 0.24, &blot(number, 6), pose);
         }
     }
@@ -375,7 +419,7 @@ impl Ground {
     fn furnish_pit(&mut self) {
         self.add_blots([DUST, COAL], 22);
         let stack = stack();
-        for wall in layout::walls(0.31) {
+        for wall in layout::walls(self.layout, 0.31) {
             for (number, along) in spaced(wall.length, 0.63) {
                 let tone = match number % 6 {
                     0 => palette::shade(IVORY, 0.8),
@@ -387,14 +431,14 @@ impl Ground {
                 self.arena.add((tone, Layer::Solid), &stack, place);
             }
         }
-        for wall in layout::walls(1.0) {
+        for wall in layout::walls(self.layout, 1.0) {
             let bank = vec3(wall.length + 0.3, 0.36, 0.75);
             self.solid(palette::shade(EARTH, 1.15), wall.frame, Vec3::Y * 0.1, bank);
         }
         self.strew(palette::shade(GRAVEL, 0.95), 40);
         for number in 0..14 {
             let size = 1.4 + 2.2 * grain(number, 11);
-            let place = around(number as f32 / 14.0 + 0.03, CLEARING + STANDS + size);
+            let place = self.around(number as f32 / 14.0 + 0.03, CLEARING + STANDS + size);
             let heap = pose(place, vec3(2.0 * size, 1.5 * size, 2.0 * size));
             let tone = palette::shade(GRAVEL, 0.7 + 0.25 * grain(number, 12));
             self.beyond.add((tone, Layer::Solid), &cone(10), heap);
@@ -419,7 +463,7 @@ impl Ground {
             let reach = (layout::HALF.x + layout::HALF.y - 3.5 - z.abs()).min(layout::HALF.x);
             line(0.0, z, vec3(2.0 * reach, 0.002, 0.06));
         }
-        for wall in layout::walls(0.0) {
+        for wall in layout::walls(self.layout, 0.0) {
             for (number, along) in spaced(wall.length, 2.0) {
                 let gap = wall.length / (wall.length / 2.0).round().max(1.0) - 0.07;
                 let tone = palette::shade(STONE, 0.86 + 0.14 * grain(number, 7));
@@ -436,7 +480,7 @@ impl Ground {
         }
         self.strew(palette::shade(STONE, 0.8), 26);
         for number in 0..10 {
-            let place = around(number as f32 / 10.0 + 0.07, CLEARING + STANDS + 2.8);
+            let place = self.around(number as f32 / 10.0 + 0.07, CLEARING + STANDS + 2.8);
             let turn = Quat::from_rotation_y((grain(number, 21) * 4.0).floor() * FRAC_PI_2);
             let frame = Mat4::from_rotation_translation(turn, place);
             let tone = [RUST, palette::shade(palette::BOARD, 0.6), palette::shade(MOSS, 0.8)];
@@ -460,7 +504,14 @@ impl Ground {
             let turn = Quat::from_rotation_y((-6.2 * cos).atan2(-9.6 * sin));
             self.decal(DUST, 0.3, &dash, Mat4::from_rotation_translation(turn, place));
         }
-        for wall in layout::walls(0.0) {
+        self.add_guard_rail();
+        self.add_bushes();
+        self.add_trees();
+    }
+
+    /// Leitplanken ringsum, auf Pfosten mit rot-weißen Kappen.
+    fn add_guard_rail(&mut self) {
+        for wall in layout::walls(self.layout, 0.0) {
             let steel = palette::shade(STEEL, 0.85);
             // Zwei Wülste übereinander wie bei einer echten Leitplanke.
             for height in [0.3, 0.45] {
@@ -477,15 +528,21 @@ impl Ground {
                 self.solid(tone, wall.frame, cap, vec3(0.2, 0.12, 0.2));
             }
         }
+    }
+
+    fn add_bushes(&mut self) {
         for number in 0..34 {
-            let place = around(grain(number, 31), 1.0 + 1.7 * grain(number, 32));
+            let place = self.around(grain(number, 31), 1.0 + 1.7 * grain(number, 32));
             let size = 0.3 + 0.4 * grain(number, 33);
             let bush = pose(place + Vec3::Y * 0.12, vec3(size, 0.7 * size, size));
             let tone = palette::shade(MOSS, 0.75 + 0.3 * grain(number, 34));
             self.arena.add((tone, Layer::Solid), &Shape::sphere(0.5, 8), bush);
         }
+    }
+
+    fn add_trees(&mut self) {
         for number in 0..22 {
-            let place = around(
+            let place = self.around(
                 number as f32 / 22.0 + 0.02,
                 CLEARING + STANDS + 2.0 + 3.0 * grain(number, 35),
             );
@@ -501,10 +558,42 @@ impl Ground {
         }
     }
 
+    /// Rennstrecke: Fahrbahn mit Randlinien, Pfeilen und Ziellinie, dazu ihre Leitplanken.
+    fn furnish_track(&mut self) {
+        let Some(track) = self.layout.track() else { return };
+        self.add_blots([DUST, COAL], 60);
+        let surface = match self.layout {
+            Layout::Dirt => GRAVEL,
+            Layout::Needle => palette::shade(GRAVEL, 1.12),
+            _ => ASPHALT,
+        };
+        self.arena.add((surface, Layer::Ground), &track::road(track), lifted(0.022));
+        for edge in track::edges(track) {
+            self.decal(IVORY, 0.5, &edge, lifted(0.026));
+        }
+        for (arrow, stand) in track::arrows(track) {
+            self.decal(IVORY, 0.32, &arrow, stand * lifted(0.026));
+        }
+        for (bright, frame, size) in track::finish_line(track) {
+            let tone = if bright { IVORY } else { COAL };
+            self.decal(tone, 0.85, &Shape::block(size, 0.0), frame * lifted(0.028));
+        }
+        for (number, (frame, length)) in track::rails(track).enumerate() {
+            // Je zwei Stücke eine Farbe, sonst flimmert es in der Kurve.
+            let tone = if number / 2 % 2 == 0 { SIGNAL_RED } else { IVORY };
+            let foot = vec3(length, 0.3, track::RAIL);
+            self.solid(palette::shade(STONE, 0.75), frame, Vec3::Y * 0.15, foot);
+            let top = vec3(length, 0.16, 0.7 * track::RAIL);
+            self.solid(palette::shade(tone, 0.85), frame, Vec3::Y * 0.38, top);
+        }
+        self.add_guard_rail();
+        self.add_trees();
+    }
+
     /// Kleine Brocken auf dem Streifen gleich hinter dem Rand.
     fn strew(&mut self, color: Color, count: usize) {
         for number in 0..count {
-            let place = around(grain(number, 41), 1.7 + 1.1 * grain(number, 42));
+            let place = self.around(grain(number, 41), 1.7 + 1.1 * grain(number, 42));
             let size = 0.12 + 0.3 * grain(number, 43);
             let turn = Quat::from_rotation_y(grain(number, 44) * TAU);
             let frame = Mat4::from_rotation_translation(turn, place);
@@ -578,7 +667,9 @@ impl Ground {
     /// Tribünen mit Zuschauern hinter den vier langen und kurzen Seiten.
     fn add_stands(&mut self) {
         let figure = pawn();
-        for (side, wall) in layout::walls(CLEARING).enumerate().filter(|(side, _)| side % 2 == 0) {
+        for (side, wall) in
+            layout::walls(self.layout, CLEARING).enumerate().filter(|(side, _)| side % 2 == 0)
+        {
             let width = (wall.length * 0.55).min(16.0);
             for row in 0..4_u8 {
                 let (depth, rise) = (f32::from(row) * 1.1, 0.8 + 0.6 * f32::from(row));
@@ -604,7 +695,7 @@ impl Ground {
 
     /// Flutlicht an den vier Ecken.
     fn add_masts(&mut self) {
-        for wall in layout::walls(CLEARING).skip(1).step_by(2) {
+        for wall in layout::walls(self.layout, CLEARING).skip(1).step_by(2) {
             let mast = vec3(0.35, 9.0, 0.35);
             let tone = palette::shade(FLOOR, 0.7);
             self.beyond.block((tone, Layer::Solid), wall.frame, Vec3::Y * 4.5, mast);
@@ -622,19 +713,6 @@ pub(super) fn draw_marker(stage: &mut Stage, ring: &Shape, stand: Mat4, color: C
 
 fn lifted(height: f32) -> Mat4 {
     Mat4::from_translation(Vec3::Y * height)
-}
-
-/// Punkt auf dem Achteck mit Abstand `outset` von der Arena, `share` seines Umfangs weit.
-fn around(share: f32, outset: f32) -> Vec3 {
-    let around = || layout::walls(outset);
-    let mut rest = share.rem_euclid(1.0) * around().map(|wall| wall.length).sum::<f32>();
-    for wall in around() {
-        if rest <= wall.length {
-            return wall.frame.transform_point3(vec3(rest - wall.length / 2.0, 0.0, 0.0));
-        }
-        rest -= wall.length;
-    }
-    Vec3::ZERO
 }
 
 /// Mitten gleich langer Abschnitte von ungefähr `gap`, die eine Strecke der Länge `length` um
@@ -719,7 +797,7 @@ mod tests {
 
     #[test]
     fn every_arena_fits_into_single_draw_calls() {
-        for layout in Layout::ALL {
+        for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
             let ground = Ground::new(layout);
             let mut corners = 0;
             for (_, shape) in ground.arena.parts.iter().chain(&ground.beyond.parts) {
@@ -727,17 +805,19 @@ mod tests {
                 assert!(shape.indices().len() < DRAW_CALL_INDICES, "{layout:?}");
                 corners += shape.points().len();
             }
-            assert!(corners < 24_000, "{layout:?} ist mit {corners} Ecken zu aufwendig");
+            // Strecken sind größer und haben ihre Leitplanken.
+            let most = if layout.track().is_some() { 32_000 } else { 24_000 };
+            assert!(corners < most, "{layout:?} ist mit {corners} Ecken zu aufwendig");
         }
     }
 
     #[test]
-    fn nothing_solid_reaches_into_the_arena_but_the_pillars() {
-        for chosen in Layout::ALL {
+    fn only_what_stops_cars_reaches_into_the_arena() {
+        for chosen in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
             let ground = Ground::new(chosen);
             let solid = ground.arena.parts.iter().filter(|((_, layer), _)| *layer == Layer::Solid);
             for point in solid.flat_map(|(_, shape)| shape.points()) {
-                let inside = layout::walls(0.0)
+                let inside = layout::walls(chosen, 0.0)
                     .map(|wall| {
                         let out = wall.frame.z_axis.truncate();
                         out.dot(wall.frame.w_axis.truncate() - point.position)
@@ -747,14 +827,21 @@ mod tests {
                     let gap = layout::ground(pillar.position) - point.position;
                     vec2(gap.x, gap.z).length() < pillar.radius + 0.06
                 });
-                assert!(inside < 0.02 || in_pillar, "{chosen:?}: {}", point.position);
+                let in_barrier = chosen.track().is_some_and(|track| {
+                    track::rails(track).any(|(frame, length)| {
+                        let at = frame.inverse().transform_point3(point.position);
+                        at.x.abs() < length / 2.0 + 0.01 && at.z.abs() < track::RAIL / 2.0 + 0.01
+                    })
+                });
+                let solid = in_pillar || in_barrier;
+                assert!(inside < 0.02 || solid, "{chosen:?}: {}", point.position);
             }
         }
     }
 
     #[test]
     fn only_low_things_stand_where_the_camera_hovers() {
-        for chosen in Layout::ALL {
+        for chosen in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
             let ground = Ground::new(chosen);
             for (_, shape) in &ground.arena.parts {
                 assert!(shape.points().iter().all(|point| point.position.y < 1.5), "{chosen:?}");

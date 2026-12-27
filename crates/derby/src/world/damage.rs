@@ -221,6 +221,7 @@ impl World {
         }
         player.wrecked = true;
         player.car.boosting = false;
+        player.repair = super::race::REPAIR_TICKS;
         let by = player.blame.take().map(|(by, _)| by).filter(|by| self.players.contains_key(by));
         self.rest = super::flow::RESTART_TICKS;
         self.log.push(EventKind::Wrecked { victim: id, by });

@@ -3,7 +3,7 @@
 //! Gemeinsames liegt in `scene` und `ui`, der Ablauf der Echtzeitspiele in [`realtime`].
 //! Die Regeln stehen in eigenen Crates: `lancenter-games` für die Brettspiele,
 //! `lancenter-arena` für die Bombenarena, `lancenter-scrapyard` für die Schrottwache,
-//! `lancenter-derby` für Blechschaden.
+//! `lancenter-derby` für Blechschaden und Blechrennen.
 
 pub(crate) mod arena;
 pub(crate) mod chess;

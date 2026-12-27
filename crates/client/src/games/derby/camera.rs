@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use lancenter_derby::{Body, turn_between};
+use lancenter_derby::{Body, Layout, turn_between};
 use macroquad::prelude::*;
 
 use super::layout;
@@ -11,7 +11,7 @@ use crate::{
     scene::{View, approach, ease_in_out},
 };
 
-/// Blick auf die ganze Arena, wie bei den anderen Echtzeitspielen.
+/// Blick auf eine ganze Arena, wie bei den anderen Echtzeitspielen.
 const OVERVIEW: View = View {
     target: Vec3::new(0.0, 0.0, 0.2),
     distance: 100.0,
@@ -21,6 +21,17 @@ const OVERVIEW: View = View {
     fade: (22.0, 34.0),
     shift: Vec2::new(FIELD_MIDDLE - 640.0, 0.0),
 };
+
+/// Blick auf den ganzen Schauplatz. Strecken sind größer und stehen deshalb weiter weg.
+fn overview(layout: Layout) -> View {
+    let scale = layout::half(layout).x / layout::HALF.x;
+    View {
+        target: OVERVIEW.target + layout::middle(layout),
+        distance: OVERVIEW.distance * scale,
+        fade: (OVERVIEW.fade.0 * scale, OVERVIEW.fade.1 * scale),
+        ..OVERVIEW
+    }
+}
 
 /// Dauer des Flugs zwischen beiden Blicken.
 const FLIGHT_SECONDS: f32 = 1.1;
@@ -111,9 +122,10 @@ impl Camera {
         &mut self,
         own: Option<&Body>,
         chase: bool,
-        round: u16,
+        (round, layout): (u16, Layout),
         seconds: f32,
     ) -> View {
+        let overview = overview(layout);
         let seconds = seconds.clamp(0.0, 0.1);
         let fresh = std::mem::replace(&mut self.round, round) != round;
         match (own, &mut self.chase) {
@@ -133,9 +145,9 @@ impl Camera {
         };
         match &self.chase {
             Some(follower) if self.flight > 0.0 => {
-                between(&OVERVIEW, &follower.view(), ease_in_out(self.flight))
+                between(&overview, &follower.view(), ease_in_out(self.flight))
             }
-            _ => OVERVIEW,
+            _ => overview,
         }
     }
 
@@ -206,7 +218,7 @@ mod tests {
 
     fn body(x: f32, y: f32, heading: f32, speed: f32) -> Body {
         let velocity = (heading.cos() * speed, heading.sin() * speed);
-        Body { position: Position { x, y }, heading, velocity, spin: 0.0 }
+        Body { position: Position { x, y }, heading, velocity, spin: 0.0, steer: 0.0 }
     }
 
     /// Wo ein Punkt der Welt auf der virtuellen Fläche erscheint, gerechnet wie auf der Bühne.
@@ -234,16 +246,19 @@ mod tests {
             let heading = 0.3 + spin * time;
             let mut body = body(8.0 + 4.0 * time, 6.0 + time, heading, 0.0);
             (body.velocity, body.spin) = ((4.0, 1.0), spin);
-            view = camera.view(Some(&body), true, 1, 1.0 / rate as f32);
+            view = camera.view(Some(&body), true, (1, Layout::Pit), 1.0 / rate as f32);
         }
         view
     }
 
     #[test]
     fn the_overview_shows_the_whole_arena_beside_the_panels() {
-        for corner in layout::rim(0.5) {
-            let point = project(&OVERVIEW, corner);
-            assert!((4.0..980.0).contains(&point.x) && (4.0..716.0).contains(&point.y), "{point}");
+        for layout in [Layout::Pit, Layout::Dirt] {
+            for corner in layout::rim(layout, 0.5) {
+                let point = project(&overview(layout), corner);
+                let inside = (4.0..980.0).contains(&point.x) && (4.0..716.0).contains(&point.y);
+                assert!(inside, "{layout:?}: {point}");
+            }
         }
     }
 
@@ -258,8 +273,8 @@ mod tests {
                 Position { x: 16.0 + 14.0 * time.sin(), y: 10.0 + 8.0 * (time * 0.8).cos() };
             let velocity = (14.0 * time.cos(), -6.4 * (time * 0.8).sin());
             let spin = 6.3 * (time * 0.7).cos();
-            let body = Body { position, heading, velocity, spin };
-            let view = camera.view(Some(&body), true, 1, 1.0 / 60.0);
+            let body = Body { position, heading, velocity, spin, steer: 0.0 };
+            let view = camera.view(Some(&body), true, (1, Layout::Pit), 1.0 / 60.0);
             assert!(is_sound(&view));
             let point = project(&view, layout::ground(position));
             assert!((250.0..734.0).contains(&point.x), "{point} nach {time} s");
@@ -280,11 +295,11 @@ mod tests {
     #[test]
     fn reversing_does_not_swing_the_view_around() {
         let mut camera = Camera::default();
-        let before = camera.view(Some(&body(10.0, 10.0, 0.0, 3.0)), true, 1, 0.016);
+        let before = camera.view(Some(&body(10.0, 10.0, 0.0, 3.0)), true, (1, Layout::Pit), 0.016);
         let mut after = before;
         for frame in 0..60 {
             let x = 10.0 - frame as f32 * 0.05;
-            after = camera.view(Some(&body(x, 10.0, 0.0, -3.0)), true, 1, 0.016);
+            after = camera.view(Some(&body(x, 10.0, 0.0, -3.0)), true, (1, Layout::Pit), 0.016);
         }
         assert!(turn_between(before.yaw, after.yaw).abs() < 0.01);
     }
@@ -293,22 +308,22 @@ mod tests {
     fn switching_flies_and_a_new_round_jumps() {
         let car = body(10.0, 10.0, 0.0, 0.0);
         let mut camera = Camera::default();
-        camera.view(Some(&car), false, 1, 0.016);
+        camera.view(Some(&car), false, (1, Layout::Pit), 0.016);
         let mut distances = vec![OVERVIEW.distance];
         while distances.len() < 200 {
-            distances.push(camera.view(Some(&car), true, 1, 0.016).distance);
+            distances.push(camera.view(Some(&car), true, (1, Layout::Pit), 0.016).distance);
         }
         assert!(distances.windows(2).all(|pair| pair[1] <= pair[0] && pair[1] > 0.8 * pair[0]));
         let near = distances.last().copied().unwrap();
         assert!(near < 10.0);
         // Nach dem Totalschaden bleibt der Blick kurz und fliegt dann zurück.
-        let wrecked = camera.view(None, true, 1, 0.016);
+        let wrecked = camera.view(None, true, (1, Layout::Pit), 0.016);
         assert!((wrecked.distance - near).abs() < 0.1);
         for _ in 0..200 {
-            camera.view(None, true, 1, 0.016);
+            camera.view(None, true, (1, Layout::Pit), 0.016);
         }
         assert!(camera.is_overview());
-        let started = camera.view(Some(&body(3.0, 10.0, 0.0, 0.0)), true, 2, 0.016);
+        let started = camera.view(Some(&body(3.0, 10.0, 0.0, 0.0)), true, (2, Layout::Pit), 0.016);
         assert!((started.distance - near).abs() < 0.1, "neue Runde: sofort beim Auto");
     }
 
@@ -316,7 +331,8 @@ mod tests {
     fn a_long_or_empty_frame_harms_nothing() {
         let mut camera = Camera::default();
         for seconds in [0.0, 0.0, 9.0, 1e-9, 0.016] {
-            let view = camera.view(Some(&body(10.0, 10.0, 6.2, 11.0)), true, 1, seconds);
+            let view =
+                camera.view(Some(&body(10.0, 10.0, 6.2, 11.0)), true, (1, Layout::Pit), seconds);
             assert!(is_sound(&view), "{seconds}: {view:?}");
         }
     }

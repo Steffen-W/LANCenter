@@ -43,16 +43,19 @@ pub enum GameKind {
     Scrapyard,
     /// Echtzeitspiel aus `lancenter-derby`.
     Derby,
+    /// Dasselbe auf Rennstrecken.
+    Race,
 }
 
 impl GameKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Board(BoardKind::ConnectFour),
         Self::Board(BoardKind::Chess),
         Self::Board(BoardKind::Ludo),
         Self::Arena,
         Self::Scrapyard,
         Self::Derby,
+        Self::Race,
     ];
 
     pub fn max_players(self) -> usize {
@@ -60,7 +63,7 @@ impl GameKind {
             Self::Board(kind) => kind.max_players(),
             Self::Arena => arena::MAX_PLAYERS,
             Self::Scrapyard => scrapyard::MAX_PLAYERS,
-            Self::Derby => derby::MAX_PLAYERS,
+            Self::Derby | Self::Race => derby::MAX_PLAYERS,
         }
     }
 
@@ -68,7 +71,7 @@ impl GameKind {
     pub fn has_bots(self) -> bool {
         match self {
             Self::Board(_) | Self::Scrapyard => false,
-            Self::Arena | Self::Derby => true,
+            Self::Arena | Self::Derby | Self::Race => true,
         }
     }
 }
@@ -118,6 +121,8 @@ pub enum Stage {
     Scrapyard,
     /// Wie [`Self::Arena`].
     Derby,
+    /// Wie [`Self::Arena`], mit denselben Zuständen wie [`Self::Derby`].
+    Race,
 }
 
 /// Öffentlicher Stand eines Spiels. Damit kann jedes Mitglied auch zusehen.
@@ -135,6 +140,7 @@ impl MatchInfo {
             Stage::Arena => GameKind::Arena,
             Stage::Scrapyard => GameKind::Scrapyard,
             Stage::Derby => GameKind::Derby,
+            Stage::Race => GameKind::Race,
         }
     }
 
@@ -142,7 +148,7 @@ impl MatchInfo {
     pub fn turn(&self) -> Option<u16> {
         match &self.stage {
             Stage::Board(board) => Some(board.turn()),
-            Stage::Arena | Stage::Scrapyard | Stage::Derby => None,
+            Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => None,
         }
     }
 
@@ -219,6 +225,10 @@ impl Hosted {
                 (Stage::Scrapyard, Some(Realtime::Scrapyard(Box::new(Simulation::new()))))
             }
             GameKind::Derby => (Stage::Derby, Some(Realtime::Derby(Staffed::new()))),
+            GameKind::Race => {
+                let race = Staffed::with(derby::World::race(rand::random()));
+                (Stage::Race, Some(Realtime::Derby(race)))
+            }
         };
         let info = MatchInfo { id: MatchId(rand::random()), players: Vec::new(), stage };
         let mut hosted = Self { info, realtime };
@@ -356,7 +366,7 @@ impl Hosted {
     fn board(&mut self) -> Option<&mut Board> {
         match &mut self.info.stage {
             Stage::Board(board) => Some(board),
-            Stage::Arena | Stage::Scrapyard | Stage::Derby => None,
+            Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => None,
         }
     }
 
@@ -488,7 +498,11 @@ struct Staffed<W: World, B> {
 
 impl<W: World, B: Robot<W>> Staffed<W, B> {
     fn new() -> Self {
-        Self { simulation: Simulation::new(), bots: BTreeMap::new() }
+        Self::with(W::new(rand::random()))
+    }
+
+    fn with(world: W) -> Self {
+        Self { simulation: Simulation::with(world), bots: BTreeMap::new() }
     }
 
     fn add_bot(&mut self, level: Level) -> Option<PlayerId> {
@@ -528,7 +542,11 @@ struct Simulation<W: World> {
 
 impl<W: World> Simulation<W> {
     fn new() -> Self {
-        Self { world: W::new(rand::random()), queues: BTreeMap::new(), tick: 0 }
+        Self::with(W::new(rand::random()))
+    }
+
+    fn with(world: W) -> Self {
+        Self { world, queues: BTreeMap::new(), tick: 0 }
     }
 
     fn join(&mut self) -> Option<PlayerId> {
@@ -610,7 +628,9 @@ mod tests {
     fn board(hosted: &Hosted) -> &Board {
         match &hosted.info.stage {
             Stage::Board(board) => board,
-            Stage::Arena | Stage::Scrapyard | Stage::Derby => panic!("kein Brettspiel"),
+            Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => {
+                panic!("kein Brettspiel")
+            }
         }
     }
 
@@ -965,7 +985,7 @@ mod tests {
     }
 
     /// Echtzeitspiele, in denen Bots freie Plätze füllen.
-    const STAFFED: [GameKind; 2] = [GameKind::Arena, GameKind::Derby];
+    const STAFFED: [GameKind; 3] = [GameKind::Arena, GameKind::Derby, GameKind::Race];
 
     #[test]
     fn only_the_starter_sets_bots() {
@@ -1170,7 +1190,7 @@ mod tests {
 
     #[test]
     fn realtime_games_refuse_players_until_a_seat_is_free() {
-        for kind in [GameKind::Arena, GameKind::Scrapyard, GameKind::Derby] {
+        for kind in [GameKind::Arena, GameKind::Scrapyard, GameKind::Derby, GameKind::Race] {
             let guest = member();
             let mut hosted = Hosted::new(kind, member(), "A".into());
             assert_eq!(ask(&mut hosted, guest, Request::Join), Outcome::Changed);

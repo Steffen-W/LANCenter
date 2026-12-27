@@ -1,11 +1,13 @@
 //! Verbindliche Spielwelt und ihre Regeln.
 //!
 //! Hier stehen die Spieler, ihre Fahrt und wer auf wen trifft. Was ein Treffer kostet, steht
-//! in [`damage`], Hindernisse in [`props`] und der Ablauf der Runden in [`flow`].
+//! in [`damage`], Hindernisse in [`props`], der Ablauf der Runden in [`flow`] und was nur ein
+//! Rennen braucht, in [`race`].
 
 mod damage;
 mod flow;
 mod props;
+mod race;
 #[cfg(test)]
 mod tests;
 
@@ -15,8 +17,8 @@ use lancenter_realtime::Rng;
 
 use crate::{
     Body, CarClass, CarState, Dents, Event, EventKind, FULL_HEALTH, FULL_NITRO, FULL_PATIENCE,
-    Input, Layout, MAX_EVENTS, MAX_PLAYERS, Phase, PlayerId, State, TICK_RATE, TICK_SECONDS,
-    TICKS_PER_SNAPSHOT,
+    Input, Layout, MAX_EVENTS, MAX_PLAYERS, Phase, PlayerId, Position, State, TICK_RATE,
+    TICK_SECONDS, TICKS_PER_SNAPSHOT,
     body::{boosts, drive, roll},
     contact::{
         Crash, Ease, Surface, Touch, car_touches_round, cars_touch, collide, confine, dot,
@@ -67,18 +69,21 @@ struct Player {
     singed: u8,
     /// Ob der Totalschaden schon gewertet ist.
     wrecked: bool,
+    /// Schritte, bis ein Wrack im Rennen weiterfährt.
+    repair: u16,
+    /// Stelle beim letzten Blick auf die Tore.
+    before: Position,
 }
 
 impl Player {
-    fn new(id: PlayerId) -> Self {
+    fn new(id: PlayerId, body: Body) -> Self {
         let class = CarClass::default();
-        let (position, heading) = Layout::start(usize::from(id.0));
         let car = CarState {
             id,
             class,
             next_class: class,
             present: true,
-            body: Body::resting(position, heading),
+            body,
             health: FULL_HEALTH,
             nitro: START_NITRO as u8,
             boosting: false,
@@ -86,6 +91,8 @@ impl Player {
             patience: FULL_PATIENCE,
             points: 0,
             wrecks: 0,
+            gates: 0,
+            place: 0,
             wins: 0,
         };
         Self {
@@ -97,12 +104,14 @@ impl Player {
             echo: Echo::default(),
             singed: 0,
             wrecked: false,
+            repair: 0,
+            before: body.position,
         }
     }
 
-    /// Zurück an den Start, im gewählten Auto. Die gewonnenen Runden bleiben.
-    fn restart(&mut self) {
-        let fresh = Self::new(self.car.id);
+    /// Zurück an diesen Startplatz, im gewählten Auto. Die gewonnenen Runden bleiben.
+    fn restart(&mut self, start: Body) {
+        let fresh = Self::new(self.car.id, start);
         let (class, wins) = (self.car.next_class, self.car.wins);
         *self = Self {
             car: CarState { class, next_class: class, wins, ..fresh.car },
@@ -127,6 +136,8 @@ impl Player {
 #[derive(Debug)]
 pub struct World {
     rng: Rng,
+    /// Schauplätze, die sich abwechseln.
+    venues: &'static [Layout],
     round: u16,
     layout: Layout,
     phase: Phase,
@@ -179,29 +190,21 @@ impl lancenter_realtime::World for World {
 
     /// Derselbe Startwert ergibt dieselbe Folge von Aufstellungen.
     fn new(seed: u64) -> Self {
-        let mut world = Self {
-            rng: Rng::new(seed),
-            round: 0,
-            layout: Layout::default(),
-            phase: Phase::Free,
-            players: BTreeMap::new(),
-            items: Vec::new(),
-            settled: BTreeMap::new(),
-            rest: 0,
-            log: Log::default(),
-        };
-        world.start_round();
-        world
+        Self::among(&Layout::ARENAS, seed)
     }
 
     /// Setzt einen neuen Spieler auf den ersten freien Platz. `None`, wenn das Spiel voll ist.
     ///
     /// Der zweite Spieler beginnt die erste Runde. Vor dem Start ist jeder sofort dabei; wer in
-    /// eine laufende Runde platzt, sieht zu und fährt ab der nächsten mit.
+    /// eine laufende Runde platzt, sieht zu und fährt ab der nächsten mit; nur in ein Rennen
+    /// kann er noch hinten einsteigen.
     fn spawn(&mut self) -> Option<PlayerId> {
         let id = (0..MAX_PLAYERS as u8).map(PlayerId).find(|id| !self.players.contains_key(id))?;
-        let mut player = Player::new(id);
-        player.car.present = matches!(self.phase, Phase::Free | Phase::Countdown { .. });
+        let mut player = Player::new(id, self.start(id));
+        // Ein Rennen dauert lange, und wer hinten anfängt, stört niemanden.
+        let is_open = self.track().is_some() && matches!(self.phase, Phase::Playing { .. });
+        let waits = matches!(self.phase, Phase::Playing { .. } | Phase::Over { .. });
+        player.car.present = is_open || !waits;
         self.players.insert(id, player);
         if self.phase == Phase::Free && self.players.len() > 1 {
             self.start_round();
@@ -263,6 +266,28 @@ struct Mover {
 }
 
 impl World {
+    /// Wie [`lancenter_realtime::World::new`], aber mit Rennen statt Derbys.
+    pub fn race(seed: u64) -> Self {
+        Self::among(&Layout::TRACKS, seed)
+    }
+
+    fn among(venues: &'static [Layout], seed: u64) -> Self {
+        let mut world = Self {
+            rng: Rng::new(seed),
+            venues,
+            round: 0,
+            layout: Layout::default(),
+            phase: Phase::Free,
+            players: BTreeMap::new(),
+            items: Vec::new(),
+            settled: BTreeMap::new(),
+            rest: 0,
+            log: Log::default(),
+        };
+        world.start_round();
+        world
+    }
+
     /// Der Zustand ohne seine Listen: billig genug für jede Eingabe.
     fn outline(&self) -> State {
         State {

@@ -29,7 +29,7 @@ fn connect<const N: usize>(devices: &[Device; N]) -> [Group; N] {
 fn board(info: &MatchInfo) -> &Board {
     match &info.stage {
         Stage::Board(board) => board,
-        Stage::Arena | Stage::Scrapyard | Stage::Derby => panic!("kein Brettspiel"),
+        Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => panic!("kein Brettspiel"),
     }
 }
 
@@ -415,6 +415,24 @@ fn scrapyard_moves_everyone_and_continues_after_an_interruption() {
     let me = id(&a);
     newest(&mut b, key, me);
     assert_eq!(b.view().playing, Some(key));
+}
+
+#[test]
+fn a_race_sends_everyone_to_the_same_track() {
+    let devices = ["A", "B"].map(Device::new);
+    let [mut a, mut b] = connect(&devices);
+    a.start_match(GameKind::Race);
+    let (key, _) = wait_match(&b, "Rennen", |info| info.kind() == GameKind::Race);
+    b.join_match(key);
+    let layouts = [&mut a, &mut b].map(|group| {
+        wait_for("Startaufstellung", || {
+            std::iter::from_fn(|| group.poll_derby_snapshot())
+                .map(|(_, snapshot)| snapshot.state)
+                .find(|state| state.cars.len() == 2)
+                .map(|state| state.layout)
+        })
+    });
+    assert!(layouts[0] == layouts[1] && layouts[0].track().is_some(), "{layouts:?}");
 }
 
 #[test]

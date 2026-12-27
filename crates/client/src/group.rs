@@ -184,7 +184,7 @@ impl GroupScreen {
                         yard.frame(ui, &mut self.group, view, (key, info));
                     }
                 }
-                Stage::Derby => {
+                Stage::Derby | Stage::Race => {
                     if self.derby.as_ref().is_none_or(|derby| derby.id() != key.id) {
                         self.derby = Some(Derby::new(key.id));
                     }
@@ -212,7 +212,7 @@ impl GroupScreen {
         let asked = self.escape_asked.is_some_and(recent);
         let running = view.playing.is_some()
             && view.match_info(key).is_some_and(|info| match &info.stage {
-                Stage::Arena | Stage::Scrapyard | Stage::Derby => true,
+                Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => true,
                 Stage::Board(board) => info.is_full() && !board.is_over(),
             });
         let mut back = false;
@@ -296,20 +296,20 @@ impl GroupScreen {
         const MATCH: f32 = 46.0;
         /// Die Spiele stehen in Spalten nebeneinander.
         const COLUMNS: usize = 2;
-        const CELL: Vec2 = Vec2::new(360.0, 64.0);
-        const GAP: f32 = 10.0;
+        const CELL: Vec2 = Vec2::new(360.0, 52.0);
+        const GAP: f32 = 6.0;
         ui.text("Spiel starten", 490.0, top + 34.0, 17.0, MUTED, Align::Left);
         for (index, kind) in GameKind::ALL.into_iter().enumerate() {
             let x = 490.0 + (index % COLUMNS) as f32 * (CELL.x + GAP);
             let y = top + 48.0 + (index / COLUMNS) as f32 * (CELL.y + GAP);
             let guide = guide(kind);
             ui.panel(Rect::new(x, y, CELL.x, CELL.y), FIELD);
-            ui.text(guide.name, x + 14.0, y + 27.0, 19.0, TEXT, Align::Left);
-            ui.text(guide.summary, x + 14.0, y + 51.0, 12.0, MUTED, Align::Left);
-            if ui.link(x + 172.0, y + 26.0, "Anleitung") {
+            ui.text(guide.name, x + 14.0, y + 22.0, 18.0, TEXT, Align::Left);
+            ui.text(guide.summary, x + 14.0, y + 43.0, 12.0, MUTED, Align::Left);
+            if ui.link(x + 172.0, y + 22.0, "Anleitung") {
                 self.explained = Some(kind);
             }
-            if ui.button(Rect::new(x + 252.0, y + 7.0, 100.0, 30.0), "Starten", true) {
+            if ui.button(Rect::new(x + 252.0, y + 4.0, 100.0, 26.0), "Starten", true) {
                 self.group.start_match(kind);
             }
         }
@@ -456,7 +456,7 @@ fn player_names(info: &MatchInfo) -> String {
             format!("{} und {} weitere", names.join(", "), info.players.len() - VISIBLE)
         }
         Stage::Board(_) => names.join(" gegen "),
-        Stage::Arena | Stage::Scrapyard | Stage::Derby => names.join(", "),
+        Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => names.join(", "),
     }
 }
 

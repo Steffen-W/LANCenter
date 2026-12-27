@@ -12,16 +12,19 @@ pub enum CarClass {
     Medium,
     /// Träge, aber mit Masse.
     Heavy,
+    /// Rennwagen mit Triebwerk: braucht Anlauf, ist dann der Schnellste und hält nichts aus.
+    Jet,
 }
 
 impl CarClass {
-    pub const ALL: [Self; 3] = [Self::Light, Self::Medium, Self::Heavy];
+    pub const ALL: [Self; 4] = [Self::Light, Self::Medium, Self::Heavy, Self::Jet];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Light => "Flitzer",
             Self::Medium => "Muskelauto",
             Self::Heavy => "Panzerlimousine",
+            Self::Jet => "Düsenrenner",
         }
     }
 
@@ -53,6 +56,15 @@ impl CarClass {
                 grip: 12.0,
                 slide: 27.0,
                 armor: 1.2,
+            },
+            Self::Jet => Tuning {
+                mass: 0.7,
+                speed: 14.5,
+                thrust: 18.0,
+                turn: 2.7,
+                grip: 11.0,
+                slide: 28.0,
+                armor: 0.85,
             },
         }
     }

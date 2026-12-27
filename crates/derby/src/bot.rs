@@ -8,14 +8,15 @@
 //! ist das der Punkt, an dem er sein Ziel abfängt. Ist es zu nah für einen harten Treffer,
 //! setzt er zurück oder fährt vorbei und nimmt neuen Anlauf. Die schwere Stufe spielt den
 //! Plan und einige Abwandlungen vorher mit der echten Fahrphysik durch ([`Bot::rehearse`]).
+//! Im Rennen folgt er der Strecke ([`Bot::race`]).
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
 use lancenter_realtime::{Level, Rng};
 
 use crate::{
-    Body, CAR_LENGTH, CAR_WIDTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, GRID_HEIGHT,
-    GRID_WIDTH, Input, Phase, PlayerId, Position, PropKind, Side, State, WRECK_POINTS,
+    BARRIER_RADIUS, Body, CAR_LENGTH, CAR_WIDTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, Input,
+    Layout, Phase, PlayerId, Position, PropKind, Side, State, Track, WRECK_POINTS,
     body::{Course, step, turn_between},
     contact::{cars_touch, side_towards},
 };
@@ -174,10 +175,49 @@ impl Bot {
             // Ungleiche Pausen, damit gleichartige Bots nicht im Gleichschritt fahren.
             let reaction = u32::from(self.tuning.reaction);
             self.wait = (reaction + self.rng.draw() % (reaction / 2 + 1)) as u8;
-            let plan = self.think(state, me, body);
-            self.plan = Some(self.rehearse(state, me, body, plan));
+            self.plan = Some(if let Some(track) = state.layout.track() {
+                // Auf der Strecke kommt alle halbe Sekunde eine Kurve.
+                self.wait /= 3;
+                self.race(track, state, me, body)
+            } else {
+                let plan = self.think(state, me, body);
+                self.rehearse(state, me, body, plan)
+            });
         }
         self.plan.map_or(Input::default(), |plan| drive(plan, body)).with_class(self.class)
+    }
+
+    /// Folgt der Strecke auf einer eigenen Spur und bremst vor Kurven.
+    fn race(&mut self, track: &Track, state: &State, me: &CarState, body: Body) -> Plan {
+        let ground = Ground { state, me: me.id, tuning: self.tuning };
+        // Auch die leichte Stufe soll nicht hinterherschleichen.
+        let top = me.class.tuning().speed * (0.35 + 0.65 * self.tuning.pace);
+        let look = 2.5 + 0.4 * body.speed();
+        let (mut goal, (x, y)) = track.ahead(me.gates, body.position, look);
+        let spread = track.width / 2.0 - 1.6;
+        let lane = f32::from(self.whim(u32::from(me.gates))) / 32767.5 - 1.0;
+        goal = Position { x: goal.x - y * lane * spread, y: goal.y + x * lane * spread };
+        if let Some(gate) = track.next_gate(me.gates)
+            && track.has_missed(me.gates, body.position)
+        {
+            // Zurück vor das Tor, sonst zählt keines mehr.
+            let (x, y) = gate.direction;
+            goal = Position { x: gate.position.x - x * 4.0, y: gate.position.y - y * 4.0 };
+        }
+        let (dx, dy) = delta(body.position, goal);
+        let blur = 0.6 * self.tuning.blur * self.whim_now();
+        let mut heading = ground.way_towards(body, dy.atan2(dx) + blur, dx.hypot(dy));
+        if self.tuning.cunning
+            && let Some(rival) = ground.rival_ahead(body, heading)
+        {
+            // Wer direkt vor der Haube fährt, bekommt einen Stoß mit.
+            heading = rival;
+        }
+        let turn = turn_between(body.heading, heading).abs();
+        let (_, (x, y)) = track.ahead(me.gates, body.position, look + 0.45 * body.speed());
+        let curve = turn_between(body.heading, y.atan2(x)).abs().max(turn);
+        let nitro = curve < 0.3 && me.nitro > if me.boosting { 0 } else { 30 };
+        Plan { heading, speed: top * (1.25 - 0.5 * curve).clamp(0.4, 1.0), nitro }
     }
 
     /// Entscheidet, wohin es als Nächstes geht.
@@ -337,11 +377,12 @@ impl Bot {
         self.target = None;
         let goal = self.stroll.filter(|goal| goal.distance(body.position) > 3.0);
         let goal = goal.unwrap_or_else(|| {
-            let mut within = |size: u8| {
+            let mut within = |size: f32| {
                 let part = (self.rng.draw() >> 16) as f32 / 65535.0;
-                f32::from(size) * (0.2 + 0.6 * part)
+                size * (0.2 + 0.6 * part)
             };
-            Position { x: within(GRID_WIDTH), y: within(GRID_HEIGHT) }
+            let (width, height) = ground.state.layout.size();
+            Position { x: within(width), y: within(height) }
         });
         self.stroll = Some(goal);
         let (dx, dy) = delta(body.position, goal);
@@ -480,6 +521,18 @@ impl Ground<'_> {
             .map_or(body.heading, |(_, heading)| heading)
     }
 
+    /// Richtung zum nächsten Gegner, der fast genau in Fahrtrichtung liegt.
+    fn rival_ahead(&self, body: Body, heading: f32) -> Option<f32> {
+        self.state
+            .cars
+            .iter()
+            .filter(|car| car.id != self.me && car.drives())
+            .map(|car| delta(body.position, car.body.position))
+            .filter(|(dx, dy)| dx.hypot(*dy) < 4.0)
+            .map(|(dx, dy)| dy.atan2(dx))
+            .find(|&towards| turn_between(heading, towards).abs() < 0.3)
+    }
+
     /// Wracks und Hindernisse, die es zu meiden gilt: Mitte und Halbmesser.
     fn loose(&self) -> impl Iterator<Item = (Position, f32)> {
         let State { cars, props, .. } = self.state;
@@ -503,10 +556,14 @@ impl Ground<'_> {
     fn clearance(&self, from: Position, direction: (f32, f32)) -> f32 {
         let pillars =
             self.state.layout.pillars().iter().map(|pillar| (pillar.position, pillar.radius));
+        // Eine Leitplanke ist für den Blick nach vorn eine dichte Reihe von Pfosten.
+        let posts = self.state.layout.track().map_or(&[][..], |track| &track.barriers);
+        let posts = posts.iter().map(|barrier| (barrier.from, BARRIER_RADIUS));
         pillars
+            .chain(posts)
             .chain(self.loose())
             .map(|(center, radius)| reach(from, direction, center, radius + 0.6 * CAR_WIDTH))
-            .fold(to_wall(from, direction), f32::min)
+            .fold(to_wall(self.state.layout, from, direction), f32::min)
     }
 }
 
@@ -521,8 +578,9 @@ fn reach(from: Position, (x, y): (f32, f32), center: Position, radius: f32) -> f
 }
 
 /// Weg bis zum Rand der Arena, abzüglich der eigenen Nase.
-fn to_wall(from: Position, (x, y): (f32, f32)) -> f32 {
-    let (half_width, half_height) = (f32::from(GRID_WIDTH) / 2.0, f32::from(GRID_HEIGHT) / 2.0);
+fn to_wall(layout: Layout, from: Position, (x, y): (f32, f32)) -> f32 {
+    let (width, height) = layout.size();
+    let (half_width, half_height) = (width / 2.0, height / 2.0);
     let (px, py) = (from.x - half_width, from.y - half_height);
     let corner = (half_width + half_height - CHAMFER) * FRAC_1_SQRT_2;
     let slant = FRAC_1_SQRT_2;
@@ -545,7 +603,7 @@ fn to_wall(from: Position, (x, y): (f32, f32)) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EventKind, FULL_HEALTH, ROUND_TICKS, TICK_RATE, World};
+    use crate::{EventKind, FULL_HEALTH, RACE_TICKS, ROUND_TICKS, TICK_RATE, World};
     use Level::{Easy, Hard, Medium};
     use lancenter_realtime::World as _;
     use std::time::Instant;
@@ -804,6 +862,176 @@ mod tests {
         let total = play(&[Hard; 8], 1, 1);
         let per_step = started.elapsed() / ((total.playing + 1) * 8);
         assert!(per_step.as_micros() < 300, "{per_step:?} je Schritt");
+    }
+
+    /// Wie ein Rennen ausging.
+    struct Finish {
+        layout: Layout,
+        ticks: u32,
+        /// So viele kamen an.
+        home: usize,
+        ranking: Vec<PlayerId>,
+        /// Ihre Autos, in derselben Reihenfolge.
+        classes: Vec<CarClass>,
+        wrecks: u32,
+        /// Treffer von Auto zu Auto.
+        hits: u32,
+    }
+
+    /// Lässt diese Stufen auf jeder Strecke ein Rennen fahren.
+    fn races(levels: &[Level], seed: u64) -> Vec<Finish> {
+        let mut world = World::race(seed);
+        let mut bots: Vec<_> = levels
+            .iter()
+            .zip(seed * 100..)
+            .map(|(&level, seed)| (world.spawn().unwrap(), Bot::new(level, seed)))
+            .collect();
+        let mut results = Vec::new();
+        let (mut ticks, mut wrecks, mut hits, mut next) = (0, 0, 0, 0_u8);
+        while results.len() < Layout::TRACKS.len() {
+            let state = world.state();
+            for (id, bot) in &mut bots {
+                let body = state.car(*id).unwrap().body;
+                world.apply(*id, bot.step(&state, *id, body));
+            }
+            let before = state.phase;
+            world.advance();
+            let state = world.state();
+            for event in &state.events {
+                // Jedes Ereignis steht in mehreren Zuständen.
+                if event.number.wrapping_sub(next) >= 128 {
+                    continue;
+                }
+                next = event.number.wrapping_add(1);
+                wrecks += u32::from(matches!(event.kind, EventKind::Wrecked { .. }));
+                hits += u32::from(matches!(event.kind, EventKind::Hit { .. }));
+            }
+            match (before, state.phase) {
+                (Phase::Playing { .. }, Phase::Over { .. }) => {
+                    let home = state.cars.iter().filter(|car| car.place > 0).count();
+                    let (layout, ranking) = (state.layout, state.ranking());
+                    let class = |&id: &PlayerId| state.car(id).unwrap().class;
+                    let classes = ranking.iter().map(class).collect();
+                    results.push(Finish { layout, ticks, home, ranking, classes, wrecks, hits });
+                    (ticks, wrecks, hits) = (0, 0, 0);
+                }
+                (Phase::Playing { .. }, _) => ticks += 1,
+                _ => {}
+            }
+        }
+        results
+    }
+
+    fn assert_finishing(level: Level, seed: u64) {
+        for Finish { layout, ticks, home, .. } in races(&[level; 4], seed) {
+            assert!(ticks < u32::from(RACE_TICKS) - 600, "{level:?} {layout:?}: {ticks}");
+            assert!(home >= 2, "{level:?} {layout:?}: {home} im Ziel");
+        }
+    }
+
+    // Je Stufe ein Test, damit sie gleichzeitig laufen.
+    #[test]
+    fn easy_bots_finish_every_track_in_time() {
+        assert_finishing(Easy, 1);
+    }
+
+    #[test]
+    fn medium_bots_finish_every_track_in_time() {
+        assert_finishing(Medium, 2);
+    }
+
+    #[test]
+    fn hard_bots_finish_every_track_in_time() {
+        assert_finishing(Hard, 3);
+    }
+
+    /// Zahlen zu den Rennen: `cargo test -p lancenter-derby --release -- --ignored --nocapture
+    /// race_times`.
+    #[test]
+    #[ignore = "Messung, dauert"]
+    fn race_times() {
+        for levels in [vec![Easy; 8], vec![Medium; 8], vec![Hard; 8], vec![Hard; 1 + 1]] {
+            let runs: Vec<_> = (1..=6).flat_map(|seed| races(&levels, seed)).collect();
+            for layout in Layout::TRACKS {
+                let runs: Vec<_> = runs.iter().filter(|run| run.layout == layout).collect();
+                let mean = |of: &dyn Fn(&Finish) -> f32| {
+                    runs.iter().map(|run| of(run)).sum::<f32>() / runs.len() as f32
+                };
+                println!(
+                    "{:?} x {}: {layout:?} {:.0} s, {:.1} im Ziel, {:.0} Treffer, \
+                     {:.1} Totalschäden",
+                    levels[0],
+                    levels.len(),
+                    mean(&|run| run.ticks as f32 / TICK_RATE as f32),
+                    mean(&|run| run.home as f32),
+                    mean(&|run| run.hits as f32),
+                    mean(&|run| run.wrecks as f32),
+                );
+            }
+        }
+        // Wer auf welchem Platz startet, soll nicht entscheiden: Die Stufen sitzen gemischt.
+        let mixed = [Easy, Hard, Medium, Easy, Hard, Medium];
+        let mut places = [0_usize; 3];
+        for Finish { ranking, .. } in (1..=12).flat_map(|seed| races(&mixed, seed)) {
+            for (place, id) in ranking.iter().enumerate() {
+                places[mixed[usize::from(id.0)] as usize] += place + 1;
+            }
+        }
+        println!(
+            "Mittlerer Platz (leicht, mittel, schwer): {:?}",
+            places.map(|sum| sum as f32 / 96.0)
+        );
+    }
+
+    /// Ob ein Auto zu gut ist: `cargo test -p lancenter-derby --release -- --ignored --nocapture
+    /// class_balance`. Bots wählen zufällig.
+    #[test]
+    #[ignore = "Messung, dauert"]
+    fn class_balance() {
+        let mut places = [(0, 0); CarClass::ALL.len()];
+        for Finish { classes, .. } in (1..=12).flat_map(|seed| races(&[Hard; 8], seed)) {
+            for (place, class) in classes.into_iter().enumerate() {
+                let (sum, count) = &mut places[class as usize];
+                (*sum, *count) = (*sum + place + 1, *count + 1);
+            }
+        }
+        // Siege und Teilnahmen im Derby.
+        let mut wins = [(0, 0); CarClass::ALL.len()];
+        for seed in 1..=12 {
+            let mut world = World::new(seed);
+            let mut bots: Vec<_> = (0..8)
+                .map(|seat| (world.spawn().unwrap(), Bot::new(Hard, seed * 100 + seat)))
+                .collect();
+            let mut rounds = 0;
+            while rounds < 8 {
+                let state = world.state();
+                for (id, bot) in &mut bots {
+                    let body = state.car(*id).unwrap().body;
+                    world.apply(*id, bot.step(&state, *id, body));
+                }
+                world.advance();
+                let after = world.state();
+                let (Phase::Playing { .. }, Phase::Over { winner, .. }) =
+                    (state.phase, after.phase)
+                else {
+                    continue;
+                };
+                rounds += 1;
+                for car in &after.cars {
+                    let (won, count) = &mut wins[car.class as usize];
+                    *won += u32::from(winner == Some(car.id));
+                    *count += 1;
+                }
+            }
+        }
+        for class in CarClass::ALL {
+            let ((sum, starts), (won, rounds)) = (places[class as usize], wins[class as usize]);
+            println!(
+                "{class:?}: im Rennen Platz {:.2} von 8, im Derby {:.1} % Siege",
+                sum as f32 / starts as f32,
+                100.0 * won as f32 / rounds as f32,
+            );
+        }
     }
 
     /// Zahlen zur Tabelle der Stufen: `cargo test -p lancenter-derby --release -- --ignored

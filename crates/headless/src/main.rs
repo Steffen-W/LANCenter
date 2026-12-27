@@ -36,6 +36,7 @@ Aufruf:
   --arena       selbst die Bombenarena starten
   --scrapyard   selbst Schrottwache starten
   --derby       selbst Blechschaden starten
+  --race        selbst Blechrennen starten
   --four        selbst „Vier gewinnt“ starten
   --chess       selbst Schach starten
   --ludo        selbst das Würfelrennen starten und beginnen, sobald jemand mitspielt
@@ -83,6 +84,7 @@ fn run() -> Result<(), String> {
             "--arena" => options.start = Some(GameKind::Arena),
             "--scrapyard" => options.start = Some(GameKind::Scrapyard),
             "--derby" => options.start = Some(GameKind::Derby),
+            "--race" => options.start = Some(GameKind::Race),
             "--four" => options.start = Some(GameKind::Board(BoardKind::ConnectFour)),
             "--chess" => options.start = Some(GameKind::Board(BoardKind::Chess)),
             "--ludo" => options.start = Some(GameKind::Board(BoardKind::Ludo)),
@@ -230,7 +232,7 @@ impl Bot {
         match &info.stage {
             Stage::Arena => self.walk(view, info),
             Stage::Scrapyard => self.guard(view, info, tick),
-            Stage::Derby => self.ram(view, info),
+            Stage::Derby | Stage::Race => self.ram(view, info),
             // Vier Züge pro Sekunde, damit man zusehen kann.
             Stage::Board(board) if tick.is_multiple_of(TICK_RATE / 4) => {
                 let Some(player) = info.seat(view.me).map(|seat| usize::from(seat.id.0)) else {
@@ -288,7 +290,7 @@ impl Bot {
         self.group.send_scrapyard_input(info.id, session.predictor.advance(input, 0.0));
     }
 
-    /// Spielt in Blechschaden mit.
+    /// Spielt in Blechschaden oder Blechrennen mit.
     fn ram(&mut self, view: &GroupView, info: &MatchInfo) {
         let session = Session::enter(&mut self.derby, view, info);
         while let Some((id, snapshot)) = self.group.poll_derby_snapshot() {
@@ -341,12 +343,14 @@ impl Bot {
                     });
                     format!("Schrottwache, {}", status.unwrap_or_default())
                 }
-                Stage::Derby => {
+                Stage::Derby | Stage::Race => {
                     let status = self.derby.as_mut().map(|session| {
                         let snapshots = std::mem::take(&mut session.snapshots);
                         format!("{}, {snapshots} Zustände/s", session.pilot.status(session.me))
                     });
-                    format!("Blechschaden, {}", status.unwrap_or_default())
+                    let race = matches!(info.stage, Stage::Race);
+                    let name = if race { "Blechrennen" } else { "Blechschaden" };
+                    format!("{name}, {}", status.unwrap_or_default())
                 }
             });
         println!("{:?} | {} | {}", view.status, members.join(" "), game.unwrap_or_default());

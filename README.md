@@ -11,6 +11,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 | Schrottwache (gemeinsam einen Recyclinghof gegen Wellen von Maschinen halten) | 1 bis 8 |
 | Blechschaden (Autos rammen, bis nur noch eines fährt) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
+| Blechrennen (dieselben Autos auf vier Strecken, Rammen erlaubt) | bis zu 8, auf Wunsch mit Bots; allein auf Zeit |
 
 ## Spielen
 
@@ -26,8 +27,8 @@ jemand mitten in der Partie, spielen die anderen sie zu Ende.
 
 Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
 
-In der Bombenarena und in Blechschaden füllt, wer das Spiel gestartet hat, freie Plätze
-mit Bots: Unter dem Spielstand holt ein Klick auf **leicht**, **mittel** oder **schwer**
+In der Bombenarena, in Blechschaden und im Blechrennen füllt, wer das Spiel gestartet
+hat, freie Plätze mit Bots: Unter dem Spielstand holt ein Klick auf **leicht**, **mittel** oder **schwer**
 hinter „Bot hinzufügen“ einen Bot dieser Stufe, **„Bot entfernen“** schickt den zuletzt
 gekommenen wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt
 und ein Mensch will mitspielen, macht ein Bot Platz.
@@ -172,7 +173,7 @@ cargo test --workspace
 | `realtime` | Gemeinsames der Echtzeitspiele: Eingabepuffer, Bewegung, Vorhersage, Glättung; ohne Netz und Grafik |
 | `arena` | Regeln und Bots der Bombenarena; ohne Netz und Grafik |
 | `scrapyard` | Regeln der Schrottwache; ohne Netz und Grafik |
-| `derby` | Fahrphysik, Regeln und Bots von Blechschaden; ohne Netz und Grafik |
+| `derby` | Fahrphysik, Strecken, Regeln und Bots von Blechschaden und Blechrennen; ohne Netz und Grafik |
 | `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |
@@ -182,7 +183,7 @@ cargo test --workspace
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 
 ```sh
-cargo run -p lancenter-headless -- create --four      # oder --chess, --ludo, --arena, --scrapyard, --derby
+cargo run -p lancenter-headless -- create --four      # oder --chess, --ludo, --arena, --scrapyard, --derby, --race
 cargo run -p lancenter-headless -- join CODE
 ```
 
@@ -210,13 +211,22 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
 ### Wie Blechschaden aufgebaut ist
 
 - **Fahren und Rammen sind getrennt:** Ein Schritt in `derby/src/body.rs` bewegt ein einzelnes
-  Auto über Boden, Rand und Pfeiler. Ihn benutzen Vorhersage und ausrichtender Rechner
+  Auto über Boden, Rand, Pfeiler und Leitplanken. Ihn benutzen Vorhersage und ausrichtender Rechner
   gemeinsam. Zusammenstöße (`contact.rs`) rechnet nur der ausrichtende Rechner.
+- **Gelenkt wird vorn:** Der Einschlag der Vorderräder gehört zum Auto und wird mit übertragen.
+  Aus ihm und dem Radstand folgt die Kurve, die Hinterachse läuft nach.
 - **Fremde Autos** werden bis zu 0,1 s vorausgezeichnet (`interpolation.rs`). Sonst sähe man das
   eigene schon im anderen stecken, bevor der Treffer zählt.
 - **Autos:** Masse, Tempo, Haftung und Panzerung jeder Klasse stehen in `class.rs`.
 - **Kamera:** Übersicht oder mitfahrend (`client/src/games/derby/camera.rs`). Die Wahl gilt nur für
   einen selbst und bleibt gespeichert.
+
+- **Blechrennen** ist dasselbe Spiel mit anderem Schauplatz (`World::race`). Zustände, Bots und
+  Darstellung teilen sich beide; was nur das Rennen braucht, steht in `world/race.rs`.
+- **Strecken** stehen in `track.rs`. Eine Strecke ist eine Liste von Punkten, durch die der Weg
+  führt. An jedem steht ein Tor, und nur das jeweils nächste zählt. Fahrbahn, Leitplanken,
+  Startplätze und Karte entstehen daraus. Eine neue Strecke braucht ihre Punkte dort und Einträge
+  in `Layout` (`field.rs`).
 
 Regeln für Schaden, Hindernisse und den Ablauf der Runden liegen in `world/`.
 
