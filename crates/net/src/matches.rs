@@ -248,8 +248,8 @@ impl Hosted {
             Request::Begin => {
                 let players = self.info.players.len();
                 let hosts = self.info.starter() == Some(from);
-                if hosts && let Some(derby) = self.derby() {
-                    derby.begin();
+                if hosts && let Some(realtime) = &mut self.realtime {
+                    realtime.begin();
                 }
                 if hosts && self.board().is_some_and(|board| board.begin(players)) {
                     Outcome::Changed
@@ -277,9 +277,9 @@ impl Hosted {
             Request::RemoveBot => self.remove_bot(from),
             Request::Abort => {
                 if self.info.starter() == Some(from)
-                    && let Some(derby) = self.derby()
+                    && let Some(realtime) = &mut self.realtime
                 {
-                    derby.abort();
+                    realtime.abort();
                 }
                 Outcome::Unchanged
             }
@@ -328,9 +328,16 @@ impl Hosted {
         Outcome::Changed
     }
 
-    /// Bots setzt nur der Starter ein, und nur in Spielen, die sie kennen.
+    /// Ob dieses Mitglied die Bots gerade umstellen darf: nur der Starter, und nie während
+    /// einer Runde.
+    fn may_staff(&self, member: MemberId) -> bool {
+        self.info.starter() == Some(member)
+            && !self.realtime.as_ref().is_some_and(Realtime::is_running)
+    }
+
+    /// Bots gibt es nur in Spielen, die sie kennen.
     fn add_bot(&mut self, from: MemberId, level: Level) -> Outcome {
-        if self.info.starter() != Some(from) || self.info.is_crowded() {
+        if !self.may_staff(from) || self.info.is_crowded() {
             return Outcome::Unchanged;
         }
         // Nur unter Bots: Ein Mensch, der sich so nennt, nimmt keinem den Namen weg.
@@ -344,11 +351,7 @@ impl Hosted {
     }
 
     fn remove_bot(&mut self, from: MemberId) -> Outcome {
-        if self.info.starter() == Some(from) && self.drop_bot() {
-            Outcome::Changed
-        } else {
-            Outcome::Unchanged
-        }
+        if self.may_staff(from) && self.drop_bot() { Outcome::Changed } else { Outcome::Unchanged }
     }
 
     /// Nimmt den zuletzt gekommenen Bot aus dem Spiel.
@@ -486,6 +489,33 @@ impl Realtime {
             Self::Arena(arena) => arena.add_bot(level),
             Self::Scrapyard(_) => None,
             Self::Derby(derby) => derby.add_bot(level),
+        }
+    }
+
+    /// Ob gerade eine Runde läuft, in der niemand die Bots umstellt. Schrottwache kennt keine.
+    fn is_running(&self) -> bool {
+        match self {
+            Self::Arena(arena) => arena.simulation.world.is_running(),
+            Self::Scrapyard(_) => false,
+            Self::Derby(derby) => derby.simulation.world.is_running(),
+        }
+    }
+
+    /// Beginnt die Runde, auch wenn noch nicht alle bereit sind. In Schrottwache wartet niemand.
+    fn begin(&mut self) {
+        match self {
+            Self::Arena(arena) => arena.simulation.world.begin(),
+            Self::Scrapyard(_) => {}
+            Self::Derby(derby) => derby.simulation.world.begin(),
+        }
+    }
+
+    /// Bricht die laufende Runde ab. In Schrottwache spielen alle gemeinsam weiter.
+    fn abort(&mut self) {
+        match self {
+            Self::Arena(arena) => arena.simulation.world.abort(),
+            Self::Scrapyard(_) => {}
+            Self::Derby(derby) => derby.simulation.world.abort(),
         }
     }
 }
@@ -961,6 +991,7 @@ mod tests {
         let (a, b) = (member(), member());
         let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
         assert_eq!(ask(&mut hosted, b, Request::Join), Outcome::Changed);
+        ask(&mut hosted, a, Request::Begin);
         let position = |hosted: &mut Hosted| {
             arena_tick(hosted)[0].1.state.player(PlayerId(1)).map(|player| player.position)
         };
@@ -987,6 +1018,8 @@ mod tests {
         assert_eq!(alone.len(), 1);
         assert_eq!(alone[0].1.state.phase, Phase::Free);
         ask(&mut hosted, b, Request::Join);
+        assert_eq!(arena_tick(&mut hosted)[0].1.state.phase, Phase::Waiting);
+        ask(&mut hosted, a, Request::Begin);
         let bomb = Input::default().with_bomb(true);
         let id = hosted.info.id;
         let input = InputPacket { newest: 1, inputs: vec![bomb] };
@@ -1049,6 +1082,56 @@ mod tests {
     }
 
     #[test]
+    fn bots_stay_as_they_are_during_a_round() {
+        for kind in STAFFED {
+            let a = member();
+            let mut hosted = Hosted::new(kind, a, "A".into());
+            let (add, remove) = (Request::AddBot(Level::Easy), Request::RemoveBot);
+            // Allein und vor dem Start.
+            for _ in 0..2 {
+                assert_eq!(ask(&mut hosted, a, add), Outcome::Changed);
+            }
+            assert_eq!(ask(&mut hosted, a, remove), Outcome::Changed);
+            assert_eq!(ask(&mut hosted, a, add), Outcome::Changed);
+            ask(&mut hosted, a, Request::Begin);
+            for request in [add, remove] {
+                assert_eq!(ask(&mut hosted, a, request), Outcome::Unchanged, "{kind:?}");
+            }
+            assert_eq!(bots(&hosted).len(), 2);
+
+            // Für einen Menschen macht trotzdem einer Platz.
+            ask(&mut hosted, a, Request::Abort);
+            while !hosted.info.is_crowded() {
+                assert_eq!(ask(&mut hosted, a, add), Outcome::Changed);
+            }
+            ask(&mut hosted, a, Request::Begin);
+            assert_eq!(ask(&mut hosted, member(), Request::Join), Outcome::Changed);
+            assert_eq!(bots(&hosted).len(), kind.max_players() - 2);
+            assert_eq!(ask(&mut hosted, a, remove), Outcome::Unchanged, "{kind:?}");
+
+            ask(&mut hosted, a, Request::Abort);
+            assert_eq!(ask(&mut hosted, a, remove), Outcome::Changed);
+        }
+    }
+
+    #[test]
+    fn bots_may_change_in_the_break_after_a_round() {
+        let a = member();
+        let mut hosted = Hosted::new(GameKind::Arena, a, "A".into());
+        ask(&mut hosted, a, Request::AddBot(Level::Easy));
+        ask(&mut hosted, a, Request::Begin);
+        // Der Mensch bleibt auf seiner Bombe stehen.
+        let input = InputPacket { newest: 1, inputs: vec![Input::default().with_bomb(true)] };
+        hosted.input(a, &Packet::ArenaInput { id: hosted.info.id, input });
+        let over = std::iter::repeat_with(|| arena_tick(&mut hosted))
+            .take(usize::from(FUSE_TICKS) + 1)
+            .any(|states| matches!(states[0].1.state.phase, Phase::Over { .. }));
+        assert!(over);
+        assert_eq!(ask(&mut hosted, a, Request::AddBot(Level::Hard)), Outcome::Changed);
+        assert_eq!(ask(&mut hosted, a, Request::RemoveBot), Outcome::Changed);
+    }
+
+    #[test]
     fn other_games_know_no_bots() {
         for kind in GameKind::ALL.into_iter().filter(|kind| !STAFFED.contains(kind)) {
             let a = member();
@@ -1101,11 +1184,27 @@ mod tests {
             let to: Vec<_> = states.iter().map(|(member, _)| *member).collect();
             (to, states[0].1.state.clone())
         };
+        state(&mut hosted);
         let (to, first) = state(&mut hosted);
         assert_eq!(to, [a, b]);
-        // Ein Mensch mit Bots spielt Runden wie unter Menschen.
-        assert!(matches!(first.phase, Phase::Playing { .. }));
-        assert_eq!(first.players.len(), 4);
+        // Auf die Bots wartet niemand, auf die Menschen schon.
+        assert_eq!(first.phase, Phase::Waiting);
+        let ready: Vec<_> = first.players.iter().map(|player| player.ready).collect();
+        assert_eq!(ready, [false, true, true, false]);
+
+        // Nur der Starter wartet nicht länger, und nur er bricht ab. Danach sind alle noch da.
+        let round = first.round;
+        ask(&mut hosted, b, Request::Begin);
+        assert_eq!(state(&mut hosted).1.phase, Phase::Waiting);
+        ask(&mut hosted, a, Request::Begin);
+        ask(&mut hosted, b, Request::Abort);
+        let running = state(&mut hosted).1;
+        assert!(running.phase.is_running() && running.round == round);
+        ask(&mut hosted, a, Request::Abort);
+        let again = state(&mut hosted).1;
+        assert_eq!((again.phase, again.players.len()), (Phase::Waiting, 4));
+        ask(&mut hosted, a, Request::Begin);
+        let first = state(&mut hosted).1;
 
         assert_eq!(hosted.lost(b), Outcome::Changed);
         assert_eq!(ask(&mut hosted, b, Request::Leave), Outcome::Unchanged);

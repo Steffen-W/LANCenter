@@ -71,6 +71,7 @@ mod tests {
         let position = Position { x, y: 2.5 };
         PlayerState {
             id: PlayerId(1),
+            ready: false,
             position,
             alive,
             bombs: 1,

@@ -1,6 +1,6 @@
 //! Vorhersage der eigenen Bewegung.
 
-use crate::{Input, Obstacles, PlayerId, Position, State, step};
+use crate::{Input, Obstacles, Phase, PlayerId, Position, State, step};
 
 pub type Predictor = lancenter_realtime::Predictor<Motion>;
 
@@ -18,7 +18,9 @@ impl lancenter_realtime::Motion for Motion {
 
     fn of(state: &State, me: PlayerId) -> Option<(Position, Self)> {
         let player = state.player(me).filter(|player| player.alive)?;
-        Some((player.position, Self { speed: player.speed(), obstacles: state.obstacles() }))
+        // Vor dem Start läuft niemand los.
+        let speed = if state.phase == Phase::Waiting { 0.0 } else { player.speed() };
+        Some((player.position, Self { speed, obstacles: state.obstacles() }))
     }
 
     fn step(&self, position: Position, input: Input) -> Position {
@@ -34,6 +36,23 @@ mod tests {
 
     use super::*;
     use crate::{InputQueue, Snapshot, World};
+
+    #[test]
+    fn nobody_is_predicted_to_leave_the_start() {
+        let mut world = World::new(11);
+        let me = world.spawn().unwrap();
+        world.spawn().unwrap();
+        let walked = |world: &World| {
+            let mut predictor = Predictor::default();
+            let state = Arc::new(world.state());
+            predictor.reconcile(me, &Snapshot { tick: 1, acknowledged_input: 0, state });
+            (0..5).for_each(|_| drop(predictor.advance(Input::towards(1.0, 0.0), 0.0)));
+            predictor.position(0.0).unwrap().x - world.state().players[0].position.x
+        };
+        assert_eq!(walked(&world), 0.0);
+        world.begin();
+        assert!(walked(&world) > 0.0);
+    }
 
     #[test]
     fn prediction_matches_host_despite_delay_and_loss() {

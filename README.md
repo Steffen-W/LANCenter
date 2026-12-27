@@ -30,8 +30,12 @@ Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitgli
 In der Bombenarena, in Blechschaden und im Blechrennen füllt, wer das Spiel gestartet
 hat, freie Plätze mit Bots: Solange keine Runde läuft, holt unter dem Spielstand ein Klick auf
 **leicht**, **mittel** oder **schwer** hinter „Bot hinzufügen“ einen Bot dieser Stufe,
-**„Bot entfernen“** schickt den zuletzt gekommenen wieder weg. Bots spielen um Punkte wie alle anderen. Ist jeder Platz besetzt
-und ein Mensch will mitspielen, macht ein Bot Platz.
+**„Bot entfernen“** schickt den zuletzt gekommenen wieder weg. Bots spielen um Punkte wie alle
+anderen. Ist jeder Platz besetzt und ein Mensch will mitspielen, macht ein Bot Platz.
+
+In diesen drei Spielen beginnt eine Runde erst, wenn alle mit **B** bereit sind; Bots sind es
+immer. Wer das Spiel gestartet hat, kann auch ohne die anderen beginnen. Allein spielt man
+frei, ohne Runden.
 
 In der Gruppe sind alle gleichberechtigt. Geht jemand, bleibt sie für die anderen
 bestehen, auch wenn es der Ersteller war. Nur ein laufendes Spiel endet, wenn der geht,
@@ -235,7 +239,8 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
 - **Bereit:** Eine Runde beginnt erst, wenn alle bereit sind (`Phase::Waiting`); Bots sind es immer.
   Wer das Spiel gestartet hat, kann ohne die anderen beginnen und wählt den Schauplatz: vor dem
   Start sofort, sonst für die nächste Runde. Ohne Wahl geht es reihum. Er kann eine Runde auch
-  abbrechen; dann stehen alle wieder am Start und warten.
+  abbrechen; dann stehen alle wieder am Start und warten. In der Bombenarena ist es ebenso, nur
+  ohne Countdown und ohne Wahl des Schauplatzes.
 - **Tafeln:** Unterwegs steht rechts nur, was für die Fahrt zählt. Die Auswahl von Auto,
   Schauplatz und Bots erscheint von selbst, solange keine Runde läuft.
 - **Kamera:** Übersicht oder mitfahrend (`client/src/games/derby/camera.rs`). Die Wahl gilt nur für

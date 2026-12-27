@@ -222,6 +222,12 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Ob gerade um Punkte gefahren wird, der Countdown eingeschlossen. Sonst lässt sich in
+    /// Ruhe umstellen, wer mitfährt.
+    pub fn is_running(self) -> bool {
+        matches!(self, Self::Countdown { .. } | Self::Playing { .. })
+    }
+
     /// Sekunden bis zum nächsten Abschnitt.
     pub fn seconds_left(self) -> Option<f32> {
         match self {

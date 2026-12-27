@@ -310,10 +310,15 @@ impl World {
     /// Bricht die laufende Runde ohne Sieger ab. Alle stehen wieder auf demselben Schauplatz am
     /// Start und können in Ruhe umstellen, was ihnen nicht gefällt.
     pub fn abort(&mut self) {
-        if matches!(self.phase, Phase::Countdown { .. } | Phase::Playing { .. }) {
+        if self.is_running() {
             self.next = self.layout;
             self.start_round();
         }
+    }
+
+    /// Siehe [`Phase::is_running`].
+    pub fn is_running(&self) -> bool {
+        self.phase.is_running()
     }
 
     /// Beginnt den Countdown, auch wenn noch nicht alle bereit sind.

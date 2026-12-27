@@ -184,7 +184,7 @@ impl Pause {
         let opened = hint(ui);
         ui.unmute();
         if self.page.is_some() {
-            ui.dim();
+            Ui::dim();
         }
         match self.page {
             None if opened => self.turn_to(Some(Page::Entries)),

@@ -163,16 +163,17 @@ pub(crate) enum Request {
     },
     Rematch,
     /// Nur vom Starter: Die Partie beginnt mit denen, die Platz genommen haben. Für
-    /// Brettspiele, die ihre Mitspieler vorher kennen müssen, und Autos, die noch nicht alle
-    /// bereit sind.
+    /// Brettspiele, die ihre Mitspieler vorher kennen müssen, und für Runden, zu denen noch
+    /// nicht alle bereit sind.
     Begin,
-    /// Nur vom Starter: ein Bot dieser Stufe kommt ins Spiel.
+    /// Nur vom Starter und nicht während einer Runde: ein Bot dieser Stufe kommt ins Spiel.
     AddBot(Level),
-    /// Nur vom Starter: der zuletzt gekommene Bot geht.
+    /// Wie [`Self::AddBot`]: der zuletzt gekommene Bot geht.
     RemoveBot,
     /// Nur vom Starter: Arena oder Strecke für Blechschaden und Blechrennen.
     Choose(derby::Layout),
-    /// Nur vom Starter: Die laufende Runde in Blechschaden oder Blechrennen endet ohne Sieger.
+    /// Nur vom Starter: Die laufende Runde in Bombenarena, Blechschaden oder Blechrennen endet
+    /// ohne Sieger.
     Abort,
 }
 
@@ -316,6 +317,7 @@ mod tests {
         // Jeder Wert so, dass er die meisten Bytes braucht.
         let player = |id| PlayerState {
             id: PlayerId(id),
+            ready: true,
             position: Position { x: f32::MAX, y: f32::MAX },
             alive: true,
             bombs: u8::MAX,
@@ -345,7 +347,8 @@ mod tests {
         let fullest = postcard::to_stdvec(&Packet::ArenaSnapshot { id, snapshot }).unwrap();
         assert!(fullest.len() > MAX_PACKET / 3 && fullest.len() <= MAX_PACKET, "{}", fullest.len());
 
-        let inputs = vec![Input::towards(-1.0, -1.0).with_bomb(true); MAX_INPUTS_PER_PACKET];
+        let input = Input::towards(-1.0, -1.0).with_bomb(true).with_ready(true);
+        let inputs = vec![input; MAX_INPUTS_PER_PACKET];
         let input = arena::InputPacket { newest: u32::MAX, inputs };
         let fullest = postcard::to_stdvec(&Packet::ArenaInput { id, input }).unwrap();
         assert!(fullest.len() <= MAX_PACKET / 10, "{}", fullest.len());

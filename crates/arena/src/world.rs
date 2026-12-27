@@ -45,12 +45,16 @@ struct Player {
     state: PlayerState,
     /// Schritte bis zur Rückkehr; zählt nur, wenn jemand allein spielt.
     respawn: u16,
+    /// Ob er seit Beginn der Runde schon einmal nicht bereit war. Sonst zählte eine verspätete
+    /// Eingabe von vorher.
+    asked: bool,
 }
 
 impl Player {
     fn new(id: PlayerId) -> Self {
         let state = PlayerState {
             id,
+            ready: false,
             position: spawn_position(id),
             alive: true,
             bombs: START_BOMBS,
@@ -58,7 +62,7 @@ impl Player {
             speed_extras: 0,
             score: 0,
         };
-        Self { state, respawn: 0 }
+        Self { state, respawn: 0, asked: false }
     }
 
     /// Zurück an den Start, mit der Ausstattung vom Anfang. Die Punkte bleiben.
@@ -119,14 +123,14 @@ impl lancenter_realtime::World for World {
     /// Setzt einen neuen Spieler auf den ersten freien Platz. `None`, wenn das Spiel
     /// voll ist.
     ///
-    /// Der zweite Spieler beginnt die erste Runde. Wer in eine Runde hineinplatzt, sieht
-    /// zu und spielt ab der nächsten mit; nur ganz am Anfang ([`JOIN_TICKS`]) ist er
-    /// sofort dabei.
+    /// Der zweite Spieler beginnt die erste Runde. Vor dem Start ist jeder sofort dabei. Wer
+    /// in eine laufende Runde platzt, sieht zu und spielt ab der nächsten mit; nur ganz am
+    /// Anfang ([`JOIN_TICKS`]) kommt er noch hinein.
     fn spawn(&mut self) -> Option<PlayerId> {
         let id = (0..MAX_PLAYERS as u8).map(PlayerId).find(|id| !self.players.contains_key(id))?;
         let mut player = Player::new(id);
         player.state.alive = match self.phase {
-            Phase::Free => true,
+            Phase::Free | Phase::Waiting => true,
             Phase::Playing { ticks_left } => ticks_left > ROUND_TICKS - JOIN_TICKS,
             Phase::Over { .. } => false,
         };
@@ -142,8 +146,10 @@ impl lancenter_realtime::World for World {
         let Some(player) = self.players.remove(&id) else { return };
         match self.phase {
             // Ein Punkt für eine verlassene Runde wäre geschenkt. Der Letzte spielt frei
-            // weiter; warten noch andere, beginnt für alle eine neue Runde.
-            Phase::Playing { .. } if self.players.len() < 2 => self.phase = Phase::Free,
+            // weiter; warten noch andere, stehen nach der Pause alle wieder am Start.
+            Phase::Waiting | Phase::Playing { .. } if self.players.len() < 2 => {
+                self.phase = Phase::Free;
+            }
             Phase::Playing { .. } if player.state.alive && self.alive() < 2 => {
                 self.phase = Phase::Over { winner: None, ticks_left: PAUSE_TICKS };
             }
@@ -155,9 +161,16 @@ impl lancenter_realtime::World for World {
         }
     }
 
-    /// Führt eine Eingabe aus: bewegen, Extra aufsammeln, Bombe legen. Tote und
-    /// Unbekannte bleiben ohne Wirkung.
+    /// Führt eine Eingabe aus: bewegen, Extra aufsammeln, Bombe legen; vor dem Start zählt
+    /// nur, ob jemand bereit ist. Tote und Unbekannte bleiben ohne Wirkung.
     fn apply(&mut self, id: PlayerId, input: Input) {
+        if self.phase == Phase::Waiting {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.state.ready = input.ready() && player.asked;
+                player.asked |= !input.ready();
+            }
+            return;
+        }
         let obstacles = self.obstacles();
         let Some(player) = self.players.get_mut(&id).filter(|player| player.state.alive) else {
             return;
@@ -200,6 +213,25 @@ impl lancenter_realtime::World for World {
 }
 
 impl World {
+    /// Beginnt die Runde, auch wenn noch nicht alle bereit sind.
+    pub fn begin(&mut self) {
+        if self.phase == Phase::Waiting {
+            self.phase = Phase::Playing { ticks_left: ROUND_TICKS };
+        }
+    }
+
+    /// Bricht die laufende Runde ohne Sieger ab. Alle stehen wieder am Start und warten.
+    pub fn abort(&mut self) {
+        if self.is_running() {
+            self.start_round();
+        }
+    }
+
+    /// Siehe [`Phase::is_running`].
+    pub fn is_running(&self) -> bool {
+        self.phase.is_running()
+    }
+
     fn alive(&self) -> usize {
         self.players.values().filter(|player| player.state.alive).count()
     }
@@ -271,6 +303,11 @@ impl World {
                     self.start_round();
                 }
             }
+            Phase::Waiting => {
+                if self.players.values().all(|player| player.state.ready) {
+                    self.begin();
+                }
+            }
             Phase::Playing { ticks_left } => {
                 let mut alive = self.players.values_mut().filter(|player| player.state.alive);
                 let (winner, other) = (alive.next(), alive.next());
@@ -319,11 +356,7 @@ impl World {
             }
         }
         self.players.values_mut().for_each(Player::restart);
-        self.phase = if self.players.len() > 1 {
-            Phase::Playing { ticks_left: ROUND_TICKS }
-        } else {
-            Phase::Free
-        };
+        self.phase = if self.players.len() > 1 { Phase::Waiting } else { Phase::Free };
     }
 }
 
@@ -349,13 +382,14 @@ mod tests {
         Tile::new(x, y).unwrap()
     }
 
-    /// Frische Runde mit so vielen Spielern und nur einem Block.
+    /// Eben begonnene Runde mit so vielen Spielern und nur einem Block.
     fn cleared(players: usize) -> World {
         let mut world = World::new(7);
         for _ in 0..players {
             world.spawn().unwrap();
         }
         world.start_round();
+        world.begin();
         world.blocks = [tile(REST.0, REST.1)].into_iter().collect();
         world.hidden.clear();
         world
@@ -611,11 +645,12 @@ mod tests {
         assert_eq!(world.state().round, round);
         world.advance();
         let state = world.state();
-        assert_eq!(state.phase, Phase::Playing { ticks_left: ROUND_TICKS });
+        assert_eq!(state.phase, Phase::Waiting);
         assert_eq!(state.round, round + 1);
         assert!(state.players.iter().all(|player| player.alive));
         assert!(state.flames.is_empty() && state.blocks.len() > 40);
         assert_eq!([a, b, c].map(|id| player(&world, id).score), [0, 1, 0]);
+        world.begin();
         // Niemand wird nach dem Tod zurückgeholt, solange es um Punkte geht.
         world.flames.insert(Tile::containing(player(&world, a).position), 5);
         wait(&mut world, u32::from(RESPAWN_TICKS) + 10);
@@ -648,11 +683,94 @@ mod tests {
         assert_eq!(world.state().phase, Phase::Free);
         let b = world.spawn().unwrap();
         let state = world.state();
-        assert_eq!(state.phase, Phase::Playing { ticks_left: ROUND_TICKS });
+        assert_eq!(state.phase, Phase::Waiting);
         assert_eq!(state.round, round + 1);
         assert_ne!(state.blocks, field);
         assert_eq!(player(&world, a).position, tile(0, 0).center());
         assert!(player(&world, b).alive);
+    }
+
+    /// Alle geben dieselbe Eingabe, so viele Schritte lang.
+    fn all(world: &mut World, input: Input, ticks: u32) {
+        for _ in 0..ticks {
+            let ids: Vec<_> = world.players.keys().copied().collect();
+            for id in ids {
+                world.apply(id, input);
+            }
+            world.advance();
+        }
+    }
+
+    #[test]
+    fn a_round_starts_once_everyone_is_ready() {
+        let mut world = World::new(5);
+        let [a, b] = [0, 1].map(|_| world.spawn().unwrap());
+        let ready = Input::towards(1.0, 0.0).with_bomb(true).with_ready(true);
+        // Was noch von vorher unterwegs war, zählt nicht.
+        all(&mut world, ready, 30);
+        assert_eq!((world.phase, player(&world, a).ready), (Phase::Waiting, false));
+        all(&mut world, Input::default(), 1);
+        // Einer allein genügt nicht, und wer es sich anders überlegt, hält alle auf.
+        for input in [ready, Input::default()] {
+            world.apply(a, input);
+            world.advance();
+            assert_eq!((world.phase, player(&world, a).ready), (Phase::Waiting, input == ready));
+        }
+        assert_eq!(player(&world, a).position, tile(0, 0).center(), "niemand läuft vorher los");
+        assert_eq!(world.bombs, []);
+        all(&mut world, ready, 1);
+        assert_eq!(world.phase, Phase::Playing { ticks_left: ROUND_TICKS });
+        all(&mut world, ready, 1);
+        assert!(player(&world, a).position.x > 0.5 && world.bombs.len() == 2);
+
+        // Auf jemanden, der geht, wartet keiner mehr.
+        let mut world = World::new(5);
+        let c = [0, 1, 2].map(|_| world.spawn().unwrap())[2];
+        for input in [Input::default(), ready] {
+            for id in [a, b] {
+                world.apply(id, input);
+            }
+            world.advance();
+        }
+        assert_eq!(world.phase, Phase::Waiting);
+        world.remove(c);
+        world.advance();
+        assert!(world.is_running());
+    }
+
+    #[test]
+    fn the_starter_need_not_wait() {
+        let mut world = World::new(5);
+        world.spawn().unwrap();
+        world.begin();
+        assert_eq!(world.phase, Phase::Free, "allein gibt es nichts zu beginnen");
+        world.spawn().unwrap();
+        world.begin();
+        assert_eq!(world.phase, Phase::Playing { ticks_left: ROUND_TICKS });
+        world.advance();
+        world.begin();
+        assert_eq!(world.phase, Phase::Playing { ticks_left: ROUND_TICKS - 1 });
+    }
+
+    #[test]
+    fn an_aborted_round_has_no_winner_and_everyone_waits_again() {
+        let mut world = cleared(3);
+        let round = world.round;
+        world.flames.insert(Tile::containing(player(&world, PlayerId(0)).position), 5);
+        world.apply(PlayerId(1), drop_bomb());
+        world.advance();
+        world.abort();
+        let state = world.state();
+        assert_eq!((state.phase, state.round), (Phase::Waiting, round + 1));
+        assert!(state.players.iter().all(|p| p.alive && !p.ready && p.score == 0));
+        assert!(state.players.len() == 3 && state.bombs.is_empty() && state.flames.is_empty());
+        // Wer wartet oder allein spielt, hat nichts abzubrechen.
+        world.abort();
+        world.remove(PlayerId(2));
+        world.remove(PlayerId(1));
+        assert_eq!(world.phase, Phase::Free);
+        world.abort();
+        assert_eq!(world.round, round + 1);
     }
 
     #[test]
@@ -679,7 +797,12 @@ mod tests {
         let later = world.spawn().unwrap();
         assert!(!player(&world, later).alive);
         wait(&mut world, u32::from(PAUSE_TICKS));
+        assert_eq!(world.phase, Phase::Waiting);
         assert!(player(&world, late).alive && player(&world, later).alive);
+        // Vor dem Start ist jeder sofort dabei.
+        let early = world.spawn().unwrap();
+        assert!(player(&world, early).alive);
+        world.begin();
         walk(&mut world, late, DOWN, 10);
         assert!(player(&world, late).position.y > waiting.position.y);
     }
@@ -713,7 +836,7 @@ mod tests {
         world.remove(b);
         assert_eq!(world.state().phase, Phase::Over { winner: None, ticks_left: PAUSE_TICKS });
         wait(&mut world, u32::from(PAUSE_TICKS));
-        assert_eq!(world.state().phase, Phase::Playing { ticks_left: ROUND_TICKS });
+        assert_eq!(world.state().phase, Phase::Waiting);
         assert_eq!(
             [a, c].map(|id| (player(&world, id).alive, player(&world, id).score)),
             [(true, 0); 2]

@@ -93,7 +93,7 @@ impl Table<'_> {
     /// Ob zu sehen ist, was man nur zwischen den Runden braucht: die Auswahl von Auto,
     /// Schauplatz und Bots. Unterwegs zählt der Blick auf die Strecke.
     fn is_choosing(&self) -> bool {
-        !self.state.is_some_and(in_round)
+        !self.state.is_some_and(|state| state.phase.is_running())
     }
 
     fn is_waiting(&self) -> bool {
@@ -103,11 +103,6 @@ impl Table<'_> {
     fn name(&self, id: PlayerId) -> &str {
         self.info.players.iter().find(|seat| seat.id == id).map_or("?", |seat| seat.name.as_str())
     }
-}
-
-/// Ob eine Runde läuft, der Countdown davor eingeschlossen.
-pub(super) fn in_round(state: &State) -> bool {
-    matches!(state.phase, Phase::Countdown { .. } | Phase::Playing { .. })
 }
 
 fn color(id: PlayerId) -> Color {
@@ -272,8 +267,8 @@ fn race_clock(table: &Table, state: &State, track: &Track) -> (String, String, C
 fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     const HEAD: f32 = 34.0;
     let rows = table.info.players.len() as f32;
-    let controls = table.is_choosing().then(|| BotControls::new(table.view, table.key, table.info));
-    let extra = controls.as_ref().map_or(0.0, BotControls::height);
+    let controls = BotControls::new(table.view, table.key, table.info, !table.is_choosing());
+    let extra = controls.height();
     let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, HEAD + rows * ROW + 6.0 + extra);
     ui.card(area);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
@@ -324,7 +319,7 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
             number(car.wins, wins, 14.0, if winner == Some(place.id) { GOOD } else { MUTED });
         }
     }
-    let wish = controls.and_then(|controls| controls.show(ui, top + HEAD + rows * ROW - 2.0));
+    let wish = controls.show(ui, top + HEAD + rows * ROW - 2.0);
     (area.bottom(), wish)
 }
 

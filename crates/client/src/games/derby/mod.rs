@@ -78,7 +78,7 @@ impl Derby {
 
     /// Ob gerade eine Runde läuft, der Countdown davor eingeschlossen.
     pub(crate) fn in_round(&self) -> bool {
-        self.interpolator.state().is_some_and(hud::in_round)
+        self.interpolator.state().is_some_and(|state| state.phase.is_running())
     }
 
     /// `chase` ist die Einstellung, ob die Kamera mitfährt.

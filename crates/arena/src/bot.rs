@@ -14,8 +14,8 @@ use std::{cmp::Reverse, collections::VecDeque};
 use lancenter_realtime::{Level, Rng};
 
 use crate::{
-    Bomb, FLAME_TICKS, FUSE_TICKS, Input, PLAYER_SIZE, PlayerId, PlayerState, Position, State,
-    TICK_SECONDS, Tile, TileKind, TileSet, blast,
+    Bomb, FLAME_TICKS, FUSE_TICKS, Input, PLAYER_SIZE, Phase, PlayerId, PlayerState, Position,
+    State, TICK_SECONDS, Tile, TileKind, TileSet, blast,
 };
 
 /// Worin sich die Stufen unterscheiden. Der Ablauf ist für alle derselbe.
@@ -100,6 +100,8 @@ pub struct Bot {
     wait: Option<u8>,
     /// Bomben und Flammen, wie der Bot sie zuletzt gesehen hat.
     seen: (TileSet, TileSet),
+    /// Runde, die er zuletzt gesehen hat.
+    round: Option<u16>,
 }
 
 impl Bot {
@@ -113,15 +115,20 @@ impl Bot {
             target: None,
             wait: Some(0),
             seen: (TileSet::EMPTY, TileSet::EMPTY),
+            round: None,
         }
     }
 
     /// Eingabe für den nächsten Schritt. `position` ist die eigene, bei Mitspielern
     /// über das Netz die vorhergesagte.
     pub fn step(&mut self, state: &State, me: PlayerId, position: Position) -> Input {
-        let Some(me) = state.player(me).filter(|me| me.alive) else {
+        let waiting = state.phase == Phase::Waiting;
+        // Erst ab dem zweiten Schritt, siehe `World::apply`.
+        let ready = waiting && self.round == Some(state.round);
+        self.round = Some(state.round);
+        let Some(me) = state.player(me).filter(|me| me.alive && !waiting) else {
             (self.target, self.wait) = (None, Some(0));
-            return Input::default();
+            return Input::default().with_ready(ready);
         };
         let seen = (state.obstacles().bombs, state.flames);
         if seen != self.seen {

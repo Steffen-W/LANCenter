@@ -44,6 +44,7 @@ impl Pilot {
         let Some(state) = &self.state else { return "warte auf Zustand".into() };
         let phase = match state.phase {
             Phase::Free => "allein".into(),
+            Phase::Waiting => "wartet auf alle".into(),
             Phase::Playing { .. } => {
                 let seconds = state.phase.seconds_left().unwrap_or_default() as u32;
                 format!("noch {}:{:02}", seconds / 60, seconds % 60)

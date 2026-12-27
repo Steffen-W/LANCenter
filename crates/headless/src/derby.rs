@@ -60,7 +60,9 @@ impl Pilot {
                 Some(track) => {
                     let rank = state.ranking().iter().position(|&id| id == me.id);
                     let rank = rank.map_or(0, |rank| rank + 1);
-                    format!("Fahrt {}/{}, Rang {rank}", track.lap(me.gates), track.laps)
+                    let lap = track.lap(me.gates);
+                    // Allein bleibt es bei der ersten Fahrt, nur die Tore zählen weiter.
+                    format!("Fahrt {lap}/{}, Tor {}, Rang {rank}", track.laps, me.gates)
                 }
                 None => format!("{} Punkte", me.points),
             };

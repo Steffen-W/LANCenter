@@ -86,6 +86,7 @@ const ARENA: Guide = Guide {
         ("WASD oder Pfeiltasten", "laufen"),
         ("Linke Maustaste halten", "zum Zeiger laufen, die Figur sucht den Weg selbst"),
         ("Leertaste oder Rechtsklick", "Bombe legen"),
+        ("B", "bereit: Die Runde beginnt, sobald es alle sind"),
     ],
     tips: &[
         "Extras aus Kisten geben mehr Bomben, größere Reichweite oder höheres Tempo.",

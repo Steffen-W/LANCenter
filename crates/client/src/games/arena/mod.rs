@@ -12,13 +12,13 @@ mod layout;
 mod render;
 mod steer;
 
-use lancenter_arena::{Input, Interpolator, PlayerId, Position, Predictor, TICK_SECONDS};
+use lancenter_arena::{Input, Interpolator, Phase, PlayerId, Position, Predictor, TICK_SECONDS};
 use lancenter_net::{Group, GroupView, MatchId, MatchInfo, MatchKey};
 use macroquad::prelude::*;
 
 use self::{
     effects::Effects,
-    hud::Table,
+    hud::{Call, Table},
     render::{Scenery, Shot},
 };
 use crate::{
@@ -30,6 +30,10 @@ use crate::{
 pub(crate) struct Arena {
     id: MatchId,
     predictor: Predictor,
+    /// Runde des letzten Zustands.
+    round: u16,
+    /// Ob man für die nächste Runde bereit ist.
+    ready: bool,
     interpolator: Interpolator,
     pace: Pace,
     /// Die Bombe wurde verlangt, steht aber noch in keiner Eingabe. So geht ein
@@ -46,6 +50,8 @@ impl Arena {
         Self {
             id,
             predictor: Predictor::default(),
+            round: 0,
+            ready: false,
             interpolator: Interpolator::default(),
             pace: Pace::new(),
             bomb_wanted: false,
@@ -61,7 +67,7 @@ impl Arena {
 
     /// Ob gerade eine Runde läuft.
     pub(crate) fn in_round(&self) -> bool {
-        self.interpolator.state().is_some_and(hud::in_round)
+        self.interpolator.state().is_some_and(|state| state.phase.is_running())
     }
 
     pub(crate) fn frame(
@@ -100,7 +106,7 @@ impl Arena {
         }
         stage.end();
 
-        let table = Table { view, key, info, state: world, me };
+        let table = Table { view, key, info, state: world, me, ready: self.ready };
         hud::labels(ui, &stage, &table, &self.scenery, &self.effects);
         drop(stage);
         match hud::sidebar(ui, &table) {
@@ -108,8 +114,13 @@ impl Arena {
             Some(Wish::RemoveBot) => group.remove_bot(),
             None => {}
         }
-        hud::banner(ui, &table);
+        let call = hud::banner(ui, &table);
         hud::notice(ui, &table, self.pace.is_stalled());
+        match call {
+            Some(Call::Ready) => self.ready = !self.ready,
+            Some(Call::Begin) => group.begin_match(),
+            None => {}
+        }
     }
 
     /// Merkt sich, was Tastatur und Maus in diesem Bild verlangen. Zuschauer steuern nichts.
@@ -117,6 +128,9 @@ impl Arena {
         if me.is_none() {
             (self.bomb_wanted, self.goal) = (false, None);
             return;
+        }
+        if self.is_waiting() && ui.key_pressed(KeyCode::B) {
+            self.ready = !self.ready;
         }
         self.bomb_wanted |= ui.key_pressed(KeyCode::Space) || ui.mouse_pressed(MouseButton::Right);
         // Ein Klick auf die Tafeln daneben gilt den Schaltflächen dort.
@@ -127,6 +141,10 @@ impl Arena {
         .map(layout::position);
     }
 
+    fn is_waiting(&self) -> bool {
+        self.interpolator.state().is_some_and(|state| state.phase == Phase::Waiting)
+    }
+
     fn simulate(&mut self, ui: &Ui, group: &mut Group, me: Option<PlayerId>) {
         while let Some((id, snapshot)) = group.poll_arena_snapshot() {
             // Verspätete Zustände würden die Vorhersage zurückwerfen.
@@ -134,6 +152,11 @@ impl Arena {
                 continue;
             }
             self.pace.hear();
+            // Bereit ist man immer nur für eine Runde.
+            if snapshot.state.phase != Phase::Waiting || snapshot.state.round != self.round {
+                self.ready = false;
+            }
+            self.round = snapshot.state.round;
             if let Some(me) = me {
                 self.predictor.reconcile(me, &snapshot);
             }
@@ -143,7 +166,8 @@ impl Arena {
         for alpha in self.pace.steps(elapsed, TICK_SECONDS) {
             if me.is_some() {
                 // Nur die erste Eingabe nach dem Druck legt die Bombe.
-                let input = self.read_input(ui).with_bomb(std::mem::take(&mut self.bomb_wanted));
+                let bomb = std::mem::take(&mut self.bomb_wanted);
+                let input = self.read_input(ui).with_bomb(bomb).with_ready(self.ready);
                 group.send_arena_input(self.id, self.predictor.advance(input, alpha));
             }
         }

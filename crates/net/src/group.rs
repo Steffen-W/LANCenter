@@ -223,19 +223,21 @@ impl Group {
         self.command(Command::Rematch);
     }
 
-    /// Beginnt die Partie eines selbst gestarteten Spiels, das auf seine Mitspieler wartet, mit
-    /// denen, die Platz genommen haben. Von anderen bleibt das ohne Wirkung.
+    /// Beginnt im selbst gestarteten Spiel, was auf Mitspieler wartet: die Partie des
+    /// Würfelrennens mit denen, die Platz genommen haben, oder in Bombenarena, Blechschaden und
+    /// Blechrennen die Runde, auch wenn noch nicht alle bereit sind. Von anderen bleibt das ohne
+    /// Wirkung.
     pub fn begin_match(&self) {
         self.command(Command::Begin);
     }
 
-    /// Setzt einen Bot in das selbst gestartete Spiel, sofern es Bots kennt. Von anderen bleibt
-    /// das ohne Wirkung.
+    /// Setzt einen Bot in das selbst gestartete Spiel, sofern es Bots kennt. Von anderen und
+    /// während einer laufenden Runde bleibt das ohne Wirkung.
     pub fn add_bot(&self, level: Level) {
         self.command(Command::AddBot(level));
     }
 
-    /// Nimmt den zuletzt gekommenen Bot wieder heraus.
+    /// Nimmt den zuletzt gekommenen Bot wieder heraus, unter denselben Bedingungen.
     pub fn remove_bot(&self) {
         self.command(Command::RemoveBot);
     }
@@ -246,8 +248,9 @@ impl Group {
         self.command(Command::Choose(layout));
     }
 
-    /// Bricht im selbst gestarteten Spiel die Runde ab, siehe [`lancenter_derby::World::abort`].
-    /// Alle bleiben dabei. Von anderen bleibt das ohne Wirkung.
+    /// Bricht in der selbst gestarteten Bombenarena, in Blechschaden oder Blechrennen die
+    /// laufende Runde ohne Sieger ab. Alle bleiben dabei und stehen wieder am Start. Von anderen
+    /// bleibt das ohne Wirkung.
     pub fn abort_round(&self) {
         self.command(Command::Abort);
     }

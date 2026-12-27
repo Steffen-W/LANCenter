@@ -308,12 +308,11 @@ impl Ui {
     }
 
     /// Dunkelt alles bisher Gezeichnete im ganzen Fenster ab.
-    pub(crate) fn dim(&self) {
-        // Mit den Rändern neben der virtuellen Fläche.
-        let margin = self.offset / self.scale + Vec2::ONE;
-        let size = SURFACE + 2.0 * margin;
+    pub(crate) fn dim() {
+        // Das ganze Fenster, auch die Ränder neben der virtuellen Fläche. Ein schlichtes
+        // Rechteck: Die Fläche mit weichem Rand zeigte hier ihre Nähte.
         let veil = palette::with_alpha(SHADOW, 0.62);
-        self.fill(Rect::new(-margin.x, -margin.y, size.x, size.y), 0.0, [veil; 2]);
+        draw_rectangle(0.0, 0.0, screen_width(), screen_height(), veil);
     }
 
     pub(crate) fn outline(&self, area: Rect, color: Color) {

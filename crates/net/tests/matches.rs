@@ -324,6 +324,13 @@ fn arena_moves_everyone_and_continues_after_an_interruption() {
         info.seat(devices[1].id()).unwrap().id
     };
     let me = id(&b);
+    // Vor dem Start läuft niemand los.
+    a.begin_match();
+    wait_for("Beginn", || {
+        std::iter::from_fn(|| b.poll_arena_snapshot())
+            .any(|(_, snapshot)| snapshot.state.phase.is_running())
+            .then_some(())
+    });
     let (before, _) = position(&mut a, key, me);
     // Platz 1 startet in der Ecke unten rechts; eine Kachel daneben ist immer frei.
     let left = Input::new(false, false, true, false);

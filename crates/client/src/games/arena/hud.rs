@@ -34,6 +34,16 @@ pub(super) struct Table<'a> {
     pub state: Option<&'a State>,
     /// Der eigene Platz; `None` für Zuschauer.
     pub me: Option<PlayerId>,
+    /// Ob man für die Runde bereit ist, wie zuletzt gedrückt.
+    pub ready: bool,
+}
+
+/// Was vor dem Start gedrückt wurde.
+pub(super) enum Call {
+    /// Bereit oder doch nicht.
+    Ready,
+    /// Nur vom Starter: nicht länger warten.
+    Begin,
 }
 
 impl Table<'_> {
@@ -44,12 +54,6 @@ impl Table<'_> {
     fn name(&self, id: PlayerId) -> &str {
         self.info.players.iter().find(|seat| seat.id == id).map_or("?", |seat| seat.name.as_str())
     }
-}
-
-/// Ob eine Runde läuft. Jede Phase, die hier fehlt, ist eine Pause, in der der Starter Bots
-/// holen und wegschicken kann.
-pub(super) fn in_round(state: &State) -> bool {
-    matches!(state.phase, Phase::Playing { .. })
 }
 
 /// Die Spalte rechts neben dem Feld: Zeit, Spielstand, eigene Ausstattung.
@@ -92,6 +96,11 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
             medium("Freies Spiel");
             small("Ab zwei Spielern geht es um Punkte");
         }
+        Some(Phase::Waiting) => {
+            title("Bombenarena");
+            medium("Alle bereit?");
+            small("Wer als Letzter übrig bleibt, gewinnt");
+        }
         Some(phase @ Phase::Playing { .. }) => {
             title("Bombenarena");
             let seconds = phase.seconds_left().unwrap_or_default();
@@ -111,10 +120,10 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
 /// Spielstand und darunter, nur beim Starter und zwischen den Runden, die Zeilen für Bots.
 fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     let rows = table.info.players.len() as f32;
-    let controls = (!table.state.is_some_and(in_round))
-        .then(|| BotControls::new(table.view, table.key, table.info));
-    let extra = controls.as_ref().map_or(0.0, BotControls::height);
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + extra);
+    let running = table.state.is_some_and(|state| state.phase.is_running());
+    let waiting = table.state.is_some_and(|state| state.phase == Phase::Waiting);
+    let controls = BotControls::new(table.view, table.key, table.info, running);
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 40.0 + rows * ROW + 8.0 + controls.height());
     ui.card(area);
     ui.text("Spieler", area.x + PADDING, top + 27.0, 14.0, MUTED, Align::Left);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
@@ -140,7 +149,10 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
         let left = swatch.right() + 10.0;
         let tone = if out { MUTED } else { TEXT };
         ui.text(place.name.as_str(), left, y + 18.0, 15.0, tone, Align::Left);
-        let status = if let Some(level) = place.bot() {
+        let status = if let Some(player) = player.filter(|_| waiting) {
+            let ready = ("bereit".into(), GOOD);
+            Some(if player.ready { ready } else { ("noch nicht bereit".into(), WARNING) })
+        } else if let Some(level) = place.bot() {
             Some((format!("Computer, {}", level_name(level)), MUTED))
         } else if out {
             Some(("wartet auf die nächste Runde".into(), MUTED))
@@ -161,7 +173,7 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
         }
     }
 
-    let wish = controls.and_then(|controls| controls.show(ui, top + 40.0 + rows * ROW));
+    let wish = controls.show(ui, top + 40.0 + rows * ROW);
     (area.bottom(), wish)
 }
 
@@ -201,11 +213,47 @@ pub(super) fn labels(ui: &Ui, stage: &Stage, table: &Table, scenery: &Scenery, e
     }
 }
 
-/// Ergebnis einer Runde, groß über dem Feld, bis die nächste beginnt.
-pub(super) fn banner(ui: &Ui, table: &Table) {
-    let Some(Phase::Over { winner, ticks_left }) = table.state.map(|state| state.phase) else {
-        return;
-    };
+/// Bereitschaft vor und Ergebnis nach einer Runde, groß über dem Feld.
+pub(super) fn banner(ui: &Ui, table: &Table) -> Option<Call> {
+    let state = table.state?;
+    match state.phase {
+        Phase::Waiting => return muster(ui, table, state),
+        Phase::Over { winner, ticks_left } => result(ui, table, winner, ticks_left),
+        Phase::Free | Phase::Playing { .. } => {}
+    }
+    None
+}
+
+/// Tafel vor dem Start: wer noch fehlt, und der Knopf, mit dem man sich bereit meldet. Sie
+/// steht mitten im Feld, wo sie keinen Startplatz verdeckt.
+fn muster(ui: &Ui, table: &Table, state: &State) -> Option<Call> {
+    let area = Rect::new(FIELD_MIDDLE - 190.0, 254.0, 380.0, 190.0);
+    ui.card(area);
+    ui.text("Alle bereit?", FIELD_MIDDLE, area.y + 38.0, 26.0, TEXT, Align::Center);
+    let all = state.players.len();
+    let ready = state.players.iter().filter(|player| player.ready).count();
+    let count = format!("{ready} von {all} sind bereit");
+    ui.text(&count, FIELD_MIDDLE, area.y + 62.0, 15.0, MUTED, Align::Center);
+    table.mine()?;
+    let label = if table.ready { "Doch nicht (B)" } else { "Bereit (B)" };
+    let button = Rect::new(FIELD_MIDDLE - 110.0, area.y + 78.0, 220.0, 44.0);
+    let pressed = ui.button(button, label, true).then_some(Call::Ready);
+    let missing = state.players.iter().filter(|player| !player.ready);
+    let others: Vec<_> =
+        missing.filter(|p| Some(p.id) != table.me).map(|p| table.name(p.id)).collect();
+    if ready < all {
+        let whom = if others.is_empty() { "dich".into() } else { others.join(", ") };
+        let line = ui.shortened(&format!("Warten auf {whom}"), area.w - 40.0, 14.0);
+        ui.text(&line, FIELD_MIDDLE, area.y + 146.0, 14.0, MUTED, Align::Center);
+    }
+    // Damit jemand, der gerade nicht da ist, nicht alle aufhält.
+    let begin = table.key.starter == table.view.me && table.ready && ready < all;
+    let begin = begin && ui.link(FIELD_MIDDLE - 78.0, area.y + 172.0, "Nicht länger warten");
+    pressed.or(begin.then_some(Call::Begin))
+}
+
+/// Sieger einer Runde, bis die Pause vorbei ist.
+fn result(ui: &Ui, table: &Table, winner: Option<PlayerId>, ticks_left: u16) {
     let shown = f32::from(PAUSE_TICKS.saturating_sub(ticks_left)) * TICK_SECONDS;
     // Die Tafel rutscht von oben an ihren Platz.
     let top = 262.0 - 30.0 * (1.0 - ease_out(shown / 0.3));

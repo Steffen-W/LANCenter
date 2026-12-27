@@ -71,7 +71,8 @@ pub(super) fn level_name(level: Level) -> &'static str {
     }
 }
 
-/// Zeilen unter dem Spielstand, mit denen nur der Starter Bots holt oder wegschickt.
+/// Zeilen unter dem Spielstand, mit denen nur der Starter Bots holt oder wegschickt, und nur
+/// solange keine Runde läuft.
 pub(super) struct BotControls {
     add: bool,
     remove: bool,
@@ -80,11 +81,11 @@ pub(super) struct BotControls {
 impl BotControls {
     const LINE: f32 = 26.0;
 
-    pub(super) fn new(view: &GroupView, key: MatchKey, info: &MatchInfo) -> Self {
-        let hosting = key.starter == view.me;
+    pub(super) fn new(view: &GroupView, key: MatchKey, info: &MatchInfo, running: bool) -> Self {
+        let open = key.starter == view.me && !running;
         Self {
-            add: hosting && !info.is_crowded(),
-            remove: hosting && info.players.iter().any(|seat| seat.bot().is_some()),
+            add: open && !info.is_crowded(),
+            remove: open && info.players.iter().any(|seat| seat.bot().is_some()),
         }
     }
 

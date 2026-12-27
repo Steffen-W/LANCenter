@@ -14,6 +14,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PlayerState {
     pub id: PlayerId,
+    /// Ob der Spieler in [`Phase::Waiting`] beginnen will.
+    pub ready: bool,
     /// Bei toten Spielern die Stelle, an der sie zuletzt standen.
     pub position: Position,
     /// `false` auch für Nachzügler, die erst in der nächsten Runde mitspielen.
@@ -75,18 +77,25 @@ pub enum Phase {
     /// Ein Spieler allein: Runden und Punkte gibt es nicht, wer stirbt, steht kurz
     /// darauf wieder am Start.
     Free,
+    /// Alle stehen am Start, bis jeder bereit ist oder der Starter nicht länger wartet.
+    Waiting,
     /// Die Runde läuft noch höchstens so viele Schritte.
     Playing { ticks_left: u16 },
-    /// Die Runde ist entschieden, nach so vielen Schritten beginnt die nächste.
+    /// Die Runde ist entschieden, nach so vielen Schritten stehen alle wieder am Start.
     /// Ohne Sieger endete sie unentschieden.
     Over { winner: Option<PlayerId>, ticks_left: u16 },
 }
 
 impl Phase {
-    /// Sekunden bis zum Zeitlimit oder bis zur nächsten Runde.
+    /// Ob gerade um Punkte gespielt wird. Sonst lässt sich in Ruhe umstellen, wer mitspielt.
+    pub fn is_running(self) -> bool {
+        matches!(self, Self::Playing { .. })
+    }
+
+    /// Sekunden bis zum Zeitlimit oder bis zum Ende der Pause.
     pub fn seconds_left(self) -> Option<f32> {
         match self {
-            Self::Free => None,
+            Self::Free | Self::Waiting => None,
             Self::Playing { ticks_left } | Self::Over { ticks_left, .. } => {
                 Some(f32::from(ticks_left) * TICK_SECONDS)
             }
