@@ -3,7 +3,7 @@
 use super::{TICK_RATE, World};
 use crate::{
     Body, EventKind, FULL_PATIENCE, Phase, PlayerId, Position, Side, Spot, WRECK_POINTS,
-    contact::{Crash, Touch, side_towards},
+    contact::{Crash, Touch, Vector, side_towards},
 };
 
 /// Langsamer ist es Schieben und kostet nichts (Kacheln pro Sekunde).
@@ -14,6 +14,10 @@ const DAMAGE_PER_SPEED: f32 = 3.3;
 const MAX_DAMAGE: f32 = 40.0;
 /// So lange nach einem Treffer zählt derselbe Gegner nicht noch einmal (0,35 s).
 const PAIR_TICKS: u8 = 21;
+
+/// Ab diesem Aufpralltempo hebt es Getroffene von den Rädern; wen es von der Seite erwischt, der
+/// kann sich überschlagen.
+const UPSETTING: f32 = 9.0;
 
 /// Erst ab diesem Tempo leidet ein Auto an Rand, Pfeilern und Wracks.
 pub(super) const HARD_CRASH: f32 = 7.0;
@@ -98,6 +102,8 @@ pub(super) struct Hit {
     a: Party,
     b: Party,
     at: Position,
+    /// Von A nach B, Länge 1.
+    normal: Vector,
 }
 
 impl Hit {
@@ -108,6 +114,7 @@ impl Hit {
             a: Party { id: a.0, side: side_towards(a.1, (x, y)), approach: a.2 },
             b: Party { id: b.0, side: side_towards(b.1, (-x, -y)), approach: b.2 },
             at: touch.at,
+            normal: touch.normal,
         }
     }
 }
@@ -137,12 +144,19 @@ impl World {
         let cost = |victim: Party, other: Party, own: f32, foreign: f32| {
             base * taken(victim.side) * dealt(other.side) * (2.0 * foreign / (own + foreign)).sqrt()
         };
+        let (x, y) = hit.normal;
         let blows = [
-            (hit.a, hit.b, cost(hit.a, hit.b, mass_a, mass_b)),
-            (hit.b, hit.a, cost(hit.b, hit.a, mass_b, mass_a)),
+            (hit.a, hit.b, cost(hit.a, hit.b, mass_a, mass_b), ((-x, -y), mass_b / mass_a)),
+            (hit.b, hit.a, cost(hit.b, hit.a, mass_b, mass_a), ((x, y), mass_a / mass_b)),
         ];
         let mut noticed = false;
-        for (victim, other, cost) in blows {
+        for (victim, other, cost, (towards, weight)) in blows {
+            let force = (speed - UPSETTING).max(0.0) * weight.sqrt();
+            if let Some(player) = self.players.get_mut(&victim.id)
+                && victim.side != Side::Front
+            {
+                player.car.body.upset(towards, force);
+            }
             let by = (other.approach >= OWN_SHARE * speed).then_some(other.id);
             let damage = self.hurt(victim.id, victim.side, cost, by);
             if let Some(by) = by.filter(|_| damage > 0) {

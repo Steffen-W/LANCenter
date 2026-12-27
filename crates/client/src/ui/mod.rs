@@ -51,6 +51,8 @@ const FONT: &[u8] = include_bytes!("../../assets/DejaVuSans.ttf");
 
 pub(crate) struct Ui {
     font: Font,
+    /// Schriftgröße, für die [`Self::reserve_glyphs`] schon Platz gemacht hat.
+    reserved: u16,
     scale: f32,
     offset: Vec2,
     active_until: Cell<f64>,
@@ -79,6 +81,7 @@ impl Ui {
         let font = load_ttf_font_from_bytes(FONT).expect("mitgelieferte Schrift ist gültig");
         Self {
             font,
+            reserved: 0,
             scale: 1.0,
             offset: Vec2::ZERO,
             active_until: Cell::new(0.0),
@@ -97,9 +100,21 @@ impl Ui {
         let screen = vec2(screen_width(), screen_height());
         self.scale = (screen.x / SURFACE.x).min(screen.y / SURFACE.y).max(0.1);
         self.offset = (screen - SURFACE * self.scale) / 2.0;
+        self.reserve_glyphs();
         clear_background(BACKGROUND);
         self.stage.get_mut().tick(self.scale, get_frame_time());
         self.read_keyboard();
+    }
+
+    /// Macht Platz für die Schrift, bevor etwas gezeichnet ist. Wüchse ihre Textur erst mitten im
+    /// Bild, wäre darin aller Text schwarz, der schon gezeichnet ist. Ein breites, flaches
+    /// Zeichen lässt sie wachsen und braucht selbst kaum etwas davon.
+    fn reserve_glyphs(&mut self) {
+        let size = (700.0 * self.scale).clamp(700.0, 1500.0) as u16;
+        if size > self.reserved {
+            self.reserved = size;
+            self.font.populate_font_cache(&['—'], size);
+        }
     }
 
     /// Etwas bewegt sich, also vorerst jedes Bild zeichnen.
@@ -421,6 +436,11 @@ impl Ui {
             self.text(text, at.x + dx, at.y + dy, size, dark, Align::Center);
         }
         self.text(text, at.x, at.y, size, color, Align::Center);
+    }
+
+    /// Breite eines einzeiligen Textes.
+    pub(crate) fn width(&self, text: &str, size: f32) -> f32 {
+        self.text_width(text, size) / self.scale
     }
 
     /// Kürzt einen Text mit „…“, bis er in die Breite passt.

@@ -11,7 +11,9 @@ use crate::{
     CHASERS_TICKS, COUNTDOWN_TICKS, InputQueue, MAX_PROPS, MAX_STEER, PAUSE_TICKS, Position,
     Predictor, PropKind, RACE_TICKS, ROUND_TICKS, SURVIVOR_POINTS, Side, Snapshot, Spot,
     WRECK_POINTS,
+    bot::safe_speed,
     contact::{clearance, corners},
+    turn_between,
 };
 
 const A: PlayerId = PlayerId(0);
@@ -24,6 +26,7 @@ fn lined_up(players: usize) -> World {
     for _ in 0..players {
         world.spawn().unwrap();
     }
+    world.begin();
     world
 }
 
@@ -418,7 +421,7 @@ fn starts_are_clear_of_walls_pillars_and_each_other() {
             let Body { position, heading, .. } = layout.start(seat);
             let start = Body::resting(position, heading);
             let mut confined = start;
-            assert_eq!(confine(&mut confined, Ease::car(1.0), layout), None);
+            assert_eq!(confine(&mut confined, Ease::car(1.0, CarClass::Medium), layout), None);
             assert_eq!(confined, start, "{layout:?} {seat}");
             for other in 0..seat {
                 assert!(position.distance(layout.start(other).position) > 3.0);
@@ -549,8 +552,7 @@ fn the_round_ends_with_the_last_one_driving() {
     assert_eq!(car(&world, C).points, SURVIVOR_POINTS);
     world.advance();
     let state = world.state();
-    assert_eq!(state.phase, Phase::Countdown { ticks_left: COUNTDOWN_TICKS });
-    assert_eq!(state.round, round + 1);
+    assert_eq!((state.phase, state.round), (Phase::Waiting, round + 1));
     assert!(state.cars.iter().all(|car| car.health == FULL_HEALTH && car.points == 0));
     assert_eq!([A, B, C].map(|id| car(&world, id).wins), [0, 1, 0]);
     assert_ne!(state.props, []);
@@ -599,6 +601,76 @@ fn everyone_waits_for_the_countdown() {
     drive_all(&mut world, gas, 20);
     assert!(car(&world, A).body.speed() > 3.0 && car(&world, A).boosting);
     assert!(car(&world, A).nitro < START_NITRO as u8);
+}
+
+#[test]
+fn a_round_starts_once_everyone_is_ready() {
+    let mut world = World::new(5);
+    let ids = [world.spawn().unwrap(), world.spawn().unwrap()];
+    let ready = Input::new(1.0, 0.0).with_ready(true);
+    // Was noch von vorher unterwegs war, zählt nicht.
+    drive_all(&mut world, ready, 30);
+    assert_eq!((world.phase, car(&world, A).ready), (Phase::Waiting, false));
+    drive_all(&mut world, Input::default(), 1);
+    // Einer allein genügt nicht, und wer es sich anders überlegt, hält alle auf.
+    for input in [ready, Input::default()] {
+        world.apply(ids[0], input);
+        world.advance();
+        assert_eq!((world.phase, car(&world, A).ready), (Phase::Waiting, input == ready));
+    }
+    let start = world.layout.start(0).position;
+    assert!(car(&world, A).body.position.distance(start) < 3.0, "niemand fährt vorher los");
+    drive_all(&mut world, ready, 1);
+    assert_eq!(world.phase, Phase::Countdown { ticks_left: COUNTDOWN_TICKS });
+
+    // Auf jemanden, der geht, wartet keiner mehr.
+    let mut world = World::new(5);
+    let ids: Vec<_> = (0..3).map(|_| world.spawn().unwrap()).collect();
+    for input in [Input::default(), ready] {
+        ids[1..].iter().for_each(|&id| world.apply(id, input));
+        world.advance();
+    }
+    assert_eq!(world.phase, Phase::Waiting);
+    world.remove(ids[0]);
+    world.advance();
+    assert!(matches!(world.phase, Phase::Countdown { .. }));
+}
+
+#[test]
+fn an_aborted_round_has_no_winner_and_everyone_waits_again() {
+    let mut world = racing(Layout::Eight, 3);
+    pass_next_gate(&mut world, B);
+    world.abort();
+    let state = world.state();
+    assert_eq!((state.phase, state.layout), (Phase::Waiting, Layout::Eight));
+    assert!(state.cars.iter().all(|car| car.wins == 0 && car.gates == 0 && !car.ready));
+    assert_eq!(state.cars.len(), 3);
+    // Wer allein fährt oder wartet, hat nichts abzubrechen.
+    let round = world.round;
+    world.abort();
+    assert_eq!(world.round, round);
+}
+
+#[test]
+fn a_chosen_venue_comes_at_once_or_after_the_round() {
+    let mut world = World::race(5);
+    world.spawn().unwrap();
+    world.choose(Layout::Eight);
+    assert_eq!((world.layout, world.phase), (Layout::Eight, Phase::Free));
+    world.choose(Layout::Pit);
+    assert_eq!(world.layout, Layout::Eight, "keine Arena im Rennen");
+    world.spawn().unwrap();
+    world.choose(Layout::Needle);
+    assert_eq!((world.layout, world.phase), (Layout::Needle, Phase::Waiting));
+    world.begin();
+    world.choose(Layout::Flyover);
+    assert_eq!((world.layout, world.state().next), (Layout::Needle, Layout::Flyover));
+    world.start_round();
+    assert_eq!((world.layout, world.next), (Layout::Flyover, Layout::Eight), "dann reihum");
+    for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
+        assert_eq!(layout.following().preceding(), layout);
+        assert_eq!(layout.following().track().is_some(), layout.track().is_some());
+    }
 }
 
 #[test]
@@ -694,8 +766,8 @@ fn joining_works_in_every_phase() {
     let mut world = lined_up(1);
     let round = world.round;
     world.spawn().unwrap();
-    assert_eq!(world.phase, Phase::Countdown { ticks_left: COUNTDOWN_TICKS });
-    assert_eq!(world.round, round + 1);
+    assert_eq!((world.phase, world.round), (Phase::Waiting, round + 1));
+    world.begin();
     wait(&mut world, 60);
     let third = world.spawn().unwrap();
     assert!(car(&world, third).present);
@@ -754,7 +826,7 @@ fn leaving_works_in_every_phase_and_gifts_nothing() {
     assert_eq!(world.phase, Phase::Over { winner: None, ticks_left: PAUSE_TICKS });
     assert_eq!(car(&world, A).wins, 0);
     wait(&mut world, u32::from(PAUSE_TICKS));
-    assert_eq!(world.phase, Phase::Countdown { ticks_left: COUNTDOWN_TICKS });
+    assert_eq!(world.phase, Phase::Waiting);
 
     // Unbekannte bleiben ohne Wirkung, und eine leere Welt läuft weiter.
     for id in [A, B, C, PlayerId(200)] {
@@ -832,7 +904,7 @@ fn over_the_net(world: &mut World, me: PlayerId, mut disturb: impl FnMut(&mut Wo
 
 #[test]
 fn prediction_matches_host_despite_delay_and_loss() {
-    for layout in Layout::ARENAS {
+    for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
         let mut world = lined_up(1);
         world.layout = layout;
         world.items.clear();
@@ -850,7 +922,7 @@ fn prediction_matches_host_despite_delay_and_loss() {
 fn prediction_repeats_exactly_what_the_host_does() {
     // Ohne Kontakt muss jeder einzelne Schritt übereinstimmen, auch an Rand und Pfeilern und
     // wenn mal keine und mal zwei Eingaben je Schritt ankommen.
-    for layout in Layout::ARENAS {
+    for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
         let mut world = lined_up(1);
         world.layout = layout;
         world.items.clear();
@@ -917,13 +989,14 @@ fn missing_inputs_pause_briefly_and_then_let_the_car_roll() {
 
 #[test]
 fn rounds_of_every_size_end_in_reasonable_time() {
-    let (mut ticks, mut rounds) = (0, 0);
+    let (mut ticks, mut rounds, mut earned) = (0, 0, 0);
     for players in [4, 6, 8] {
         for seed in 0..6 {
             let mut world = World::new(seed);
             for _ in 0..players {
                 world.spawn().unwrap();
             }
+            world.begin();
             let mut length = 0;
             loop {
                 let state = world.state();
@@ -938,13 +1011,16 @@ fn rounds_of_every_size_end_in_reasonable_time() {
                 length += 1;
             }
             let points: u16 = world.players.values().map(|player| player.car.points).sum();
-            assert!(points > 100, "{players}/{seed}: {points}");
+            // Diese Fahrer sind schlicht: Manchmal schieben sie sich eine Runde lang nur herum.
+            assert!(points > 0, "{players}/{seed}");
+            earned += u32::from(points);
             ticks += length;
             rounds += 1;
         }
     }
     let average = ticks / rounds / TICK_RATE;
     assert!((30..120).contains(&average), "{average} s");
+    assert!(earned / rounds > 300, "{} Punkte je Runde", earned / rounds);
 }
 
 /// Rennen auf dieser Strecke, das gerade beginnt.
@@ -1052,6 +1128,63 @@ fn a_wreck_continues_at_its_last_gate() {
 }
 
 #[test]
+fn holding_reset_brings_a_car_back_to_its_last_gate_once() {
+    let mut world = racing(Layout::Needle, 2);
+    world.items.clear();
+    for _ in 0..4 {
+        pass_next_gate(&mut world, A);
+    }
+    set_health(&mut world, A, 40);
+    put(&mut world, A, (30.0, 10.0), 0.0, 0.0);
+    let gate = world.layout.track().unwrap().gates[3].position;
+    let hold = Input::default().with_reset(true);
+    let is_back = |world: &World| car(world, A).body.position.distance(gate) < 0.01;
+    // Ein kurzer Druck bewirkt nichts.
+    drive_all(&mut world, hold, u32::from(race::RESET_TICKS) - 1);
+    drive_all(&mut world, Input::default(), 1);
+    drive_all(&mut world, hold, u32::from(race::RESET_TICKS) - 1);
+    assert!(!is_back(&world));
+    drive_all(&mut world, hold, 1);
+    assert!(is_back(&world));
+    // Der Schaden bleibt, sonst wäre es eine Werkstatt. Auch die Tore zählen weiter.
+    assert_eq!((car(&world, A).health, car(&world, A).gates), (40, 4));
+    // Wer weiter hält, hängt nicht am Tor fest.
+    drive_all(&mut world, hold, 5);
+    put(&mut world, A, (30.0, 10.0), 0.0, 0.0);
+    drive_all(&mut world, hold, 2 * u32::from(race::RESET_TICKS));
+    assert!(!is_back(&world));
+}
+
+#[test]
+fn before_the_first_gate_everyone_returns_to_the_own_start() {
+    let mut world = racing(Layout::Dirt, 2);
+    world.items.clear();
+    let start = world.start(B).position;
+    // Versetzt, ohne dass der Weg dorthin als Fahrt durch das erste Tor zählt.
+    let stray = |world: &mut World| {
+        put(world, B, (30.0, 10.0), 0.0, 0.0);
+        world.players.get_mut(&B).unwrap().before = at(30.0, 10.0);
+    };
+    stray(&mut world);
+    drive_all(&mut world, Input::default().with_reset(true), race::RESET_TICKS.into());
+    assert_eq!(car(&world, B).gates, 0);
+    assert!(car(&world, B).body.position.distance(start) < 0.01);
+    stray(&mut world);
+    wreck(&mut world, B);
+    wait(&mut world, u32::from(race::REPAIR_TICKS) + 1);
+    let again = car(&world, B);
+    assert!(again.drives() && again.body.position.distance(start) < 0.01, "{again:?}");
+}
+
+#[test]
+fn in_a_derby_reset_does_nothing() {
+    let mut world = playing(2);
+    let before = car(&world, A).body.position;
+    drive_all(&mut world, Input::default().with_reset(true), 60);
+    assert_eq!(car(&world, A).body.position, before);
+}
+
+#[test]
 fn alone_the_laps_never_end_and_nobody_is_idle() {
     let mut world = racing(Layout::Dirt, 1);
     world.items.clear();
@@ -1088,4 +1221,199 @@ fn beside_an_open_road_it_is_slow() {
         car(&world, A).body.speed()
     };
     assert!(after(5.5) > 1.6 * after(14.0), "{} {}", after(5.5), after(14.0));
+}
+
+#[test]
+fn a_gate_on_the_bridge_does_not_count_from_below() {
+    for (height, counts) in [(0.0, 11), (2.2, 12)] {
+        let mut world = racing(Layout::Flyover, 2);
+        let gate = Layout::Flyover.track().unwrap().gates[11];
+        assert!(gate.height > 2.0);
+        let (x, y) = gate.direction;
+        let player = world.players.get_mut(&A).unwrap();
+        player.car.gates = 11;
+        let start = Position { x: gate.position.x - x * 0.2, y: gate.position.y - y * 0.2 };
+        player.car.body = Body { height, velocity: (x * 9.0, y * 9.0), ..gate.place(0.0) };
+        (player.car.body.position, player.before) = (start, start);
+        world.apply(A, Input::new(1.0, 0.0));
+        world.apply(A, Input::new(1.0, 0.0));
+        world.advance();
+        assert_eq!(car(&world, A).gates, counts, "Höhe {height}");
+    }
+}
+
+#[test]
+fn cars_on_and_below_the_bridge_do_not_meet() {
+    let mut world = racing(Layout::Flyover, 2);
+    let crossing = Layout::Flyover.track().unwrap().gates[11];
+    for (id, height) in [(A, 0.0), (B, crossing.height)] {
+        let body = Body { height, ..crossing.place(0.0) };
+        world.players.get_mut(&id).unwrap().car.body = body;
+    }
+    wait(&mut world, 10);
+    assert_eq!(car(&world, A).body.position, car(&world, B).body.position);
+}
+
+#[test]
+fn a_hard_hit_in_the_side_lifts_a_car_and_flying_fills_the_tank() {
+    let world = ram((CarClass::Heavy, CarClass::Light), 14.0, FRAC_PI_2);
+    let (attacker, victim) = (car(&world, A).body, car(&world, B).body);
+    assert!(victim.climb > 1.0 && victim.tilting.1.abs() > 1.0, "{victim:?}");
+    assert!(attacker.climb <= 0.0, "die Front bleibt unten");
+
+    let mut world = playing(2);
+    world.players.get_mut(&A).unwrap().car.body.height = 3.0;
+    let before = car(&world, A).nitro;
+    drive_all(&mut world, Input::new(1.0, 0.0), 20);
+    assert!(car(&world, A).nitro > before);
+}
+
+#[test]
+fn things_pushed_over_an_edge_fall_down() {
+    let mut world = playing(2);
+    world.layout = Layout::Hills;
+    put_item(&mut world, PropKind::Barrel, 13.0, 5.0);
+    let item = &mut world.items[0];
+    (item.body.height, item.body.velocity) = (0.5, (6.0, 0.0));
+    wait(&mut world, 40);
+    let body = world.items[0].body;
+    assert!(body.position.x > 14.0 && body.height <= 0.0, "{body:?}");
+}
+
+/// Ein Auto dieser Klasse auf der Mitte der leeren Arena.
+fn parked(class: CarClass) -> World {
+    let mut world = playing(2);
+    world.apply(A, Input::default().with_class(class));
+    let player = world.players.get_mut(&A).unwrap();
+    player.car.class = class;
+    put(&mut world, A, (12.0, 10.0), 0.0, 8.0);
+    world.players.get_mut(&A).unwrap().car.body.class = class;
+    world
+}
+
+#[test]
+fn long_cars_hit_with_their_whole_length() {
+    let hits = |class: CarClass, gap: f32| {
+        let mut world = parked(class);
+        put(&mut world, B, (12.0 + class.size().0 / 2.0 + 0.5 + gap, 10.0), FRAC_PI_2, 0.0);
+        world.advance();
+        car(&world, B).body.speed() > 1.0
+    };
+    for class in CarClass::ALL {
+        assert!(hits(class, -0.02) && !hits(class, 0.02), "{class:?}");
+    }
+}
+
+#[test]
+fn the_roller_flattens_what_stops_others() {
+    let after = |class: CarClass, kind| {
+        let mut world = parked(class);
+        put_item(&mut world, kind, 14.0, 10.0);
+        let input = Input::new(1.0, 0.0).with_class(class);
+        for _ in 0..30 {
+            world.apply(A, input);
+            world.advance();
+        }
+        (world.items.len(), car(&world, A).body.speed())
+    };
+    for kind in [PropKind::Tyres, PropKind::Crate] {
+        let (left, speed) = after(CarClass::Roller, kind);
+        assert!(left == 0 && speed > 7.0, "{kind:?}: {speed}");
+    }
+    assert_eq!(after(CarClass::Bus, PropKind::Tyres).0, 1);
+    let (left, _) = after(CarClass::Roller, PropKind::Barrel);
+    assert_eq!(left, 0, "Fässer gehen auch bei ihr hoch");
+}
+
+#[test]
+fn every_class_fits_on_every_start_and_gate() {
+    for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
+        let starts: Vec<_> = (0..MAX_PLAYERS).map(|slot| layout.start(slot)).collect();
+        let gates = layout.track().map_or(&[][..], |track| &track.gates);
+        let places = [0.0, -1.5, 1.5];
+        let gates = gates.iter().flat_map(|gate| places.map(|aside| gate.place(aside)));
+        for class in CarClass::ALL {
+            for place in starts.iter().copied().chain(gates.clone()) {
+                let mut held = place.of(class);
+                let crash = confine(&mut held, Ease::car(1.0, class), layout);
+                assert_eq!((crash, held), (None, place.of(class)), "{layout:?} {class:?}");
+            }
+            for (slot, body) in starts.iter().enumerate() {
+                let longest =
+                    |other: &Body| cars_touch(&body.of(class), &other.of(CarClass::Truck));
+                let near = starts[..slot].iter().position(|other| longest(other).is_some());
+                assert_eq!(near, None, "{layout:?} {class:?} {slot}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reset_car_keeps_its_size() {
+    let mut world = racing(Layout::Needle, 2);
+    world.items.clear();
+    world.players.get_mut(&A).unwrap().car.class = CarClass::Bus;
+    pass_next_gate(&mut world, A);
+    drive_all(&mut world, Input::default().with_reset(true), race::RESET_TICKS.into());
+    assert_eq!(car(&world, A).body.class, CarClass::Bus);
+}
+
+/// Wie es einem allein auf der Strecke ergeht.
+#[derive(Debug, Default)]
+struct Drive {
+    seconds: f32,
+    /// Harte Stöße gegen Leitplanken und Pfeiler.
+    crashes: u32,
+    /// So weit war es höchstens neben der Fahrbahn.
+    astray: f32,
+    fastest: f32,
+    health: u8,
+}
+
+/// Folgt der Fahrbahn bis ins Ziel, mit dauerndem Vollgas oder mit Bremsen vor Kurven.
+fn alone_on(layout: Layout, class: CarClass, brakes: bool) -> Drive {
+    let track = layout.track().unwrap();
+    let mut world = racing(layout, 1);
+    world.players.get_mut(&A).unwrap().car.class = class;
+    let mut result = Drive { health: 100, ..Drive::default() };
+    // Allein zählt das Spiel nach dem Ziel von vorn.
+    let mut passed = 0;
+    while passed < track.goal() && result.seconds < 150.0 {
+        world.items.clear();
+        let CarState { body, gates, .. } = car(&world, A);
+        let goal = if track.has_missed(gates, body.position) {
+            track.next_gate(gates).unwrap().place(0.0).position
+        } else {
+            track.ahead(gates, body.position, 2.5 + 0.3 * body.speed()).0
+        };
+        let (dx, dy) = (goal.x - body.position.x, goal.y - body.position.y);
+        let turn = turn_between(body.heading, dy.atan2(dx));
+        let throttle =
+            if brakes { 1.5 * (safe_speed(track, gates, &body) - body.speed()) } else { 1.0 };
+        world.apply(A, Input::new(throttle, 2.5 * turn - 0.15 * body.spin).with_class(class));
+        world.advance();
+        let CarState { body: after, gates: now, health, .. } = car(&world, A);
+        passed += u8::from(now != gates);
+        result.health = result.health.min(health);
+        result.seconds += 1.0 / TICK_RATE as f32;
+        result.astray = result.astray.max(track.distance(after.position) - track.width / 2.0);
+        result.fastest = result.fastest.max(after.speed());
+        result.crashes += u32::from(body.speed() - after.speed() > 2.0);
+    }
+    result
+}
+
+#[test]
+fn only_the_jet_has_to_brake_for_curves() {
+    for layout in Layout::TRACKS {
+        let [full, careful] = [false, true].map(|brakes| alone_on(layout, CarClass::Jet, brakes));
+        assert!(full.crashes > 0 || full.astray > 2.0, "{layout:?}: {full:?}");
+        assert!(full.seconds > careful.seconds + 0.5, "{layout:?}: {full:?} {careful:?}");
+        assert!(careful.astray < 1.5 && careful.crashes == 0, "{layout:?}: {careful:?}");
+        assert!(careful.fastest > 15.0 && careful.health == 100, "{layout:?}: {careful:?}");
+        // Mit einem gewöhnlichen Auto geht es auch ohne Bremse.
+        let usual = alone_on(layout, CarClass::Light, false);
+        assert!(usual.crashes == 0 && usual.astray < 1.0, "{layout:?}: {usual:?}");
+        assert!(usual.seconds > careful.seconds, "{layout:?}: {usual:?} {careful:?}");
+    }
 }

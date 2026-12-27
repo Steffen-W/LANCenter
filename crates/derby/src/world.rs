@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use lancenter_realtime::Rng;
 
 use crate::{
-    Body, CarClass, CarState, Dents, Event, EventKind, FULL_HEALTH, FULL_NITRO, FULL_PATIENCE,
-    Input, Layout, MAX_EVENTS, MAX_PLAYERS, Phase, PlayerId, Position, State, TICK_RATE,
-    TICK_SECONDS, TICKS_PER_SNAPSHOT,
+    Body, COUNTDOWN_TICKS, CarClass, CarState, Dents, Event, EventKind, FULL_HEALTH, FULL_NITRO,
+    FULL_PATIENCE, Input, Layout, MAX_EVENTS, MAX_PLAYERS, Phase, PlayerId, Position, PropKind,
+    Signal, State, TICK_RATE, TICK_SECONDS, TICKS_PER_SNAPSHOT,
     body::{boosts, drive, roll},
     contact::{
         Crash, Ease, Surface, Touch, car_touches_round, cars_touch, collide, confine, dot,
@@ -33,6 +33,8 @@ const START_NITRO: f32 = 40.0;
 /// Verbrauch und was ein Drift bringt, je Sekunde.
 const NITRO_USE: f32 = 40.0;
 const DRIFT_NITRO: f32 = 9.0;
+/// Was ein Sprung je Sekunde in der Luft bringt.
+const FLIGHT_NITRO: f32 = 18.0;
 /// Ab diesem Rutschen und diesem Tempo nach vorn ist es ein Drift.
 const DRIFT_SLIP: f32 = 2.5;
 const DRIFT_SPEED: f32 = 3.0;
@@ -71,6 +73,11 @@ struct Player {
     wrecked: bool,
     /// Schritte, bis ein Wrack im Rennen weiterfährt.
     repair: u16,
+    /// Schritte, die [`Input::reset`] schon gehalten wird; siehe [`race::RESET_TICKS`].
+    reset: u16,
+    /// Ob er seit Beginn der Runde schon einmal nicht bereit war. Sonst zählte eine verspätete
+    /// Eingabe von vorher.
+    asked: bool,
     /// Stelle beim letzten Blick auf die Tore.
     before: Position,
 }
@@ -82,6 +89,7 @@ impl Player {
             id,
             class,
             next_class: class,
+            ready: false,
             present: true,
             body,
             health: FULL_HEALTH,
@@ -105,6 +113,8 @@ impl Player {
             singed: 0,
             wrecked: false,
             repair: 0,
+            reset: 0,
+            asked: false,
             before: body.position,
         }
     }
@@ -113,8 +123,9 @@ impl Player {
     fn restart(&mut self, start: Body) {
         let fresh = Self::new(self.car.id, start);
         let (class, wins) = (self.car.next_class, self.car.wins);
+        let body = start.of(class);
         *self = Self {
-            car: CarState { class, next_class: class, wins, ..fresh.car },
+            car: CarState { class, next_class: class, body, wins, ..fresh.car },
             input: self.input,
             silence: self.silence,
             ..fresh
@@ -124,6 +135,10 @@ impl Player {
     fn fuel(&mut self, amount: f32) {
         self.tank = (self.tank + amount).clamp(0.0, f32::from(FULL_NITRO));
         self.car.nitro = self.tank.ceil() as u8;
+    }
+
+    fn ease(&self) -> Ease {
+        Ease::car(self.mass(), self.car.body.class)
     }
 
     /// Masse im Verhältnis zum heilen mittleren Auto.
@@ -140,6 +155,8 @@ pub struct World {
     venues: &'static [Layout],
     round: u16,
     layout: Layout,
+    /// Schauplatz der nächsten Runde.
+    next: Layout,
     phase: Phase,
     players: BTreeMap<PlayerId, Player>,
     /// Aufsteigend nach Nummer.
@@ -224,8 +241,15 @@ impl lancenter_realtime::World for World {
     fn apply(&mut self, id: PlayerId, input: Input) {
         let Some(player) = self.players.get_mut(&id) else { return };
         (player.input, player.silence) = (input, 0);
+        player.hold_reset(input.signal == Signal::Reset);
         player.car.next_class = input.class;
         match self.phase {
+            Phase::Waiting => {
+                let ready = input.signal == Signal::Ready;
+                player.car.class = input.class;
+                player.car.ready = ready && player.asked;
+                player.asked |= !ready;
+            }
             Phase::Countdown { .. } => player.car.class = input.class,
             // Allein gibt es keinen Start, auf den man warten könnte.
             Phase::Free if player.car.class != input.class => self.swap_car(id),
@@ -271,12 +295,41 @@ impl World {
         Self::among(&Layout::TRACKS, seed)
     }
 
+    /// Wählt den Schauplatz: vor dem Start und allein sofort, sonst für die nächste Runde.
+    /// Danach geht es reihum weiter.
+    pub fn choose(&mut self, layout: Layout) {
+        if !self.venues.contains(&layout) {
+            return;
+        }
+        self.next = layout;
+        if matches!(self.phase, Phase::Free | Phase::Waiting) {
+            self.start_round();
+        }
+    }
+
+    /// Bricht die laufende Runde ohne Sieger ab. Alle stehen wieder auf demselben Schauplatz am
+    /// Start und können in Ruhe umstellen, was ihnen nicht gefällt.
+    pub fn abort(&mut self) {
+        if matches!(self.phase, Phase::Countdown { .. } | Phase::Playing { .. }) {
+            self.next = self.layout;
+            self.start_round();
+        }
+    }
+
+    /// Beginnt den Countdown, auch wenn noch nicht alle bereit sind.
+    pub fn begin(&mut self) {
+        if self.phase == Phase::Waiting {
+            self.phase = Phase::Countdown { ticks_left: COUNTDOWN_TICKS };
+        }
+    }
+
     fn among(venues: &'static [Layout], seed: u64) -> Self {
         let mut world = Self {
             rng: Rng::new(seed),
             venues,
             round: 0,
             layout: Layout::default(),
+            next: venues.first().copied().unwrap_or_default(),
             phase: Phase::Free,
             players: BTreeMap::new(),
             items: Vec::new(),
@@ -293,6 +346,7 @@ impl World {
         State {
             round: self.round,
             layout: self.layout,
+            next: self.next,
             phase: self.phase,
             cars: Vec::new(),
             props: Vec::new(),
@@ -312,6 +366,8 @@ impl World {
         player.car.boosting = boosts(input, course);
         if player.car.boosting {
             player.fuel(-NITRO_USE * TICK_SECONDS);
+        } else if body.is_flying(course.layout) {
+            player.fuel(FLIGHT_NITRO * TICK_SECONDS);
         } else if body.slip().abs() > DRIFT_SLIP && body.forward_speed() > DRIFT_SPEED {
             player.fuel(DRIFT_NITRO * TICK_SECONDS);
         }
@@ -362,7 +418,7 @@ impl World {
             .map(|player| Mover {
                 id: player.car.id,
                 body: player.car.body,
-                ease: Ease::car(player.mass()),
+                ease: player.ease(),
                 touched: false,
             })
             .collect();
@@ -431,7 +487,17 @@ fn meet(a: &mut Mover, b: &mut Mover) -> Option<Hit> {
 
 /// Lässt ein Auto auf ein Hindernis treffen.
 fn knock(mover: &mut Mover, item: &mut Item) -> Option<Knock> {
+    if !item.is_level_with(mover.body.height) {
+        return None;
+    }
     let touch: Touch = car_touches_round(&mover.body, item.body.position, item.kind.radius())?;
+    if mover.body.class.flattens() && item.kind != PropKind::Barrel {
+        let speed = dot(velocity_at(&mover.body, touch.at), touch.normal);
+        item.spent = speed > 0.5;
+        if item.spent {
+            return Some(Knock { car: mover.id, item: item.id, speed, at: touch.at });
+        }
+    }
     mover.touched = true;
     let ease = item.ease();
     let closing = collide((&mut mover.body, mover.ease), (&mut item.body, ease), &touch, BODYWORK);

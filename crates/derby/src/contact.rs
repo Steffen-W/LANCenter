@@ -6,12 +6,13 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 
 use crate::{
-    BARRIER_RADIUS, Barrier, Body, CAR_LENGTH, CAR_WIDTH, CHAMFER, Layout, Position, Side,
+    BARRIER_RADIUS, Barrier, Body, CAR_HEIGHT, CAR_LENGTH, CAR_WIDTH, CHAMFER, CarClass, Layout,
+    Position, Side,
 };
 
 pub(crate) type Vector = (f32, f32);
 
-/// Trägheitsmoment eines Autos je Masse. Etwas mehr als bei einem echten Rechteck, sonst
+/// Trägheitsmoment eines gewöhnlichen Autos je Masse. Etwas mehr als bei einem echten Rechteck, sonst
 /// drehte jeder Streifschuss das Auto um.
 const INERTIA: f32 = 0.55;
 /// Langsamere Stöße federn nicht zurück, sonst zitterte alles, was aneinander lehnt.
@@ -60,8 +61,16 @@ impl Ease {
     /// Rand und Pfeiler.
     const FIXED: Self = Self { push: 0.0, turn: 0.0 };
 
-    pub(crate) fn car(mass: f32) -> Self {
-        Self { push: 1.0 / mass, turn: 1.0 / (mass * INERTIA) }
+    /// Je länger, desto schwerer lässt es sich drehen.
+    pub(crate) fn car(mass: f32, class: CarClass) -> Self {
+        let square = |(length, width): Vector| length * length + width * width;
+        let inertia = INERTIA * square(class.size()) / square((CAR_LENGTH, CAR_WIDTH));
+        Self { push: 1.0 / mass, turn: 1.0 / (mass * inertia) }
+    }
+
+    /// Kehrwert der Masse.
+    pub(crate) fn lightness(self) -> f32 {
+        self.push
     }
 
     /// Rundes dreht sich beim Stoß nicht sichtbar.
@@ -79,7 +88,7 @@ pub(crate) struct Surface {
     pub friction: f32,
 }
 
-const WALL: Surface = Surface { bounce: 0.3, friction: 0.12 };
+const WALL: Surface = Surface { bounce: 0.3, friction: 0.5 };
 
 /// Tempo eines Punkts am Auto.
 pub(crate) fn velocity_at(body: &Body, at: Position) -> Vector {
@@ -139,11 +148,18 @@ pub(crate) fn separate(
     *b = moved(*b, touch.normal, share * ease_b.push);
 }
 
+/// Halbe Länge und halbe Breite eines Autos.
+fn halves(body: &Body) -> Vector {
+    let (length, width) = body.class.size();
+    (length / 2.0, width / 2.0)
+}
+
 /// Alle vier Ecken eines Autos.
 pub(crate) fn corners(body: &Body) -> [Position; 4] {
     let (x, y) = body.forward();
-    let (dx, dy) = (x * CAR_LENGTH / 2.0, y * CAR_LENGTH / 2.0);
-    let (sx, sy) = (-y * CAR_WIDTH / 2.0, x * CAR_WIDTH / 2.0);
+    let (length, width) = halves(body);
+    let (dx, dy) = (x * length, y * length);
+    let (sx, sy) = (-y * width, x * width);
     let Position { x, y } = body.position;
     [
         Position { x: x + dx + sx, y: y + dy + sy },
@@ -182,22 +198,29 @@ fn middle(points: impl Iterator<Item = Position>) -> Option<Position> {
     (count > 0.0).then_some(Position { x: x / count, y: y / count })
 }
 
+/// Ob sich zwei Dinge in diesen Höhen treffen können, statt dass eines über das andere fliegt.
+pub(crate) fn level(a: f32, b: f32) -> bool {
+    (a - b).abs() < CAR_HEIGHT
+}
+
 /// Ob und wo sich zwei Autos berühren: Zwei Rechtecke sind getrennt, sobald sie es entlang
 /// einer ihrer Kanten sind. Sonst zeigt die flachste Überlappung, wie es auseinander geht.
 pub(crate) fn cars_touch(a: &Body, b: &Body) -> Option<Touch> {
     let offset = between(a.position, b.position);
-    if offset.0.hypot(offset.1) > CAR_LENGTH.hypot(CAR_WIDTH) {
+    let is_apart = !level(a.height, b.height);
+    let (half_a, half_b) = (halves(a), halves(b));
+    if is_apart || offset.0.hypot(offset.1) > half_a.0.hypot(half_a.1) + half_b.0.hypot(half_b.1) {
         return None;
     }
     let (ahead_a, ahead_b) = (a.forward(), b.forward());
     let right = |(x, y): Vector| (-y, x);
-    let reach = |ahead: Vector, axis: Vector| {
-        dot(ahead, axis).abs() * CAR_LENGTH / 2.0 + cross(ahead, axis).abs() * CAR_WIDTH / 2.0
+    let reach = |ahead: Vector, half: Vector, axis: Vector| {
+        dot(ahead, axis).abs() * half.0 + cross(ahead, axis).abs() * half.1
     };
     let mut best: Option<(Vector, f32)> = None;
     for axis in [ahead_a, right(ahead_a), ahead_b, right(ahead_b)] {
         let distance = dot(offset, axis);
-        let depth = reach(ahead_a, axis) + reach(ahead_b, axis) - distance.abs();
+        let depth = reach(ahead_a, half_a, axis) + reach(ahead_b, half_b, axis) - distance.abs();
         if depth <= 0.0 {
             return None;
         }
@@ -208,8 +231,8 @@ pub(crate) fn cars_touch(a: &Body, b: &Body) -> Option<Touch> {
         }
     }
     let inside = |body: &Body, at: &Position| {
-        let (along, across) = local(body, *at);
-        along.abs() <= CAR_LENGTH / 2.0 + NEAR && across.abs() <= CAR_WIDTH / 2.0 + NEAR
+        let ((along, across), half) = (local(body, *at), halves(body));
+        along.abs() <= half.0 + NEAR && across.abs() <= half.1 + NEAR
     };
     let of_a = corners(a).into_iter().filter(|at| inside(b, at));
     let of_b = corners(b).into_iter().filter(|at| inside(a, at));
@@ -220,9 +243,8 @@ pub(crate) fn cars_touch(a: &Body, b: &Body) -> Option<Touch> {
 
 /// Stelle des Autos, die diesem Punkt am nächsten liegt.
 pub(crate) fn nearest_point(body: &Body, to: Position) -> Position {
-    let (along, across) = local(body, to);
-    let along = along.clamp(-CAR_LENGTH / 2.0, CAR_LENGTH / 2.0);
-    let across = across.clamp(-CAR_WIDTH / 2.0, CAR_WIDTH / 2.0);
+    let ((along, across), half) = (local(body, to), halves(body));
+    let (along, across) = (along.clamp(-half.0, half.0), across.clamp(-half.1, half.1));
     let (x, y) = body.forward();
     moved(body.position, (x * along - y * across, y * along + x * across), 1.0)
 }
@@ -242,7 +264,8 @@ pub(crate) fn car_touches_round(body: &Body, center: Position, radius: f32) -> O
     // Die Mitte liegt schon im Auto: über die nächste Kante hinaus.
     let (along, across) = local(body, center);
     let (x, y) = body.forward();
-    let (ahead, aside) = (CAR_LENGTH / 2.0 - along.abs(), CAR_WIDTH / 2.0 - across.abs());
+    let half = halves(body);
+    let (ahead, aside) = (half.0 - along.abs(), half.1 - across.abs());
     let (axis, sign, depth) =
         if ahead < aside { ((x, y), along, ahead) } else { ((-y, x), across, aside) };
     let sign = if sign < 0.0 { -1.0 } else { 1.0 };
@@ -278,11 +301,20 @@ fn walls(layout: Layout) -> [(Vector, f32); 8] {
     ]
 }
 
-/// Leitplanken im Umkreis einer Stelle.
-fn barriers_near(layout: Layout, at: Position, reach: f32) -> impl Iterator<Item = Barrier> {
+/// Leitplanken und Flanken von Schanzen im Umkreis einer Stelle, die in dieser Höhe aufhalten.
+fn barriers_near(
+    layout: Layout,
+    (at, height): (Position, f32),
+    reach: f32,
+) -> impl Iterator<Item = Barrier> {
     let barriers = layout.track().map_or(&[][..], |track| &track.barriers);
+    let ramps = layout.ramps().iter().flat_map(move |ramp| ramp.walls(at, height));
     let reach = reach + BARRIER_RADIUS;
-    barriers.iter().filter(move |barrier| barrier.nearest(at).distance(at) < reach).copied()
+    barriers
+        .iter()
+        .copied()
+        .chain(ramps)
+        .filter(move |barrier| barrier.blocks(height) && barrier.nearest(at).distance(at) < reach)
 }
 
 /// Abstand eines Punkts zum nächsten Stück Rand; draußen negativ.
@@ -291,6 +323,19 @@ pub(crate) fn clearance(layout: Layout, at: Position) -> f32 {
         .into_iter()
         .map(|(inward, distance)| dot((at.x, at.y), inward) - distance)
         .fold(f32::INFINITY, f32::min)
+}
+
+/// Wo ein Auto gerade an Rand, Leitplanke oder Pfeiler entlangschrammt.
+pub fn scrape(body: &Body, layout: Layout) -> Option<Position> {
+    const TOUCHING: f32 = 0.05;
+    corners(body).into_iter().find(|&corner| {
+        clearance(layout, corner) < TOUCHING
+            || barriers_near(layout, (corner, body.height), TOUCHING).next().is_some()
+            || layout
+                .pillars()
+                .iter()
+                .any(|pillar| pillar.position.distance(corner) < pillar.radius + TOUCHING)
+    })
 }
 
 /// Berührung eines Autos mit einer Wand. Je tiefer eine Ecke steckt, desto mehr zählt sie.
@@ -333,6 +378,7 @@ pub(crate) struct Crash {
 pub(crate) fn confine(body: &mut Body, ease: Ease, layout: Layout) -> Option<Crash> {
     let mut hardest: Option<Crash> = None;
     let walls = walls(layout);
+    let (length, _) = body.class.size();
     let mut meet = |body: &mut Body, touch: &Touch| {
         let mut wall = Body::resting(touch.at, 0.0);
         let side = side_towards(body, touch.normal);
@@ -357,7 +403,7 @@ pub(crate) fn confine(body: &mut Body, ease: Ease, layout: Layout) -> Option<Cra
                 free &= touch.depth < 1e-4;
             }
         }
-        for barrier in barriers_near(layout, body.position, CAR_LENGTH) {
+        for barrier in barriers_near(layout, (body.position, body.height), length) {
             if let Some(touch) = barrier_touch(body, &barrier) {
                 meet(body, &touch);
                 free &= touch.depth < 1e-4;
@@ -372,12 +418,8 @@ pub(crate) fn confine(body: &mut Body, ease: Ease, layout: Layout) -> Option<Cra
 
 /// Hält etwas Rundes im Rand, vor Pfeilern und Leitplanken und lässt es abprallen. Liefert das Tempo
 /// des Aufpralls, sonst 0.
-pub(crate) fn confine_round(
-    position: &mut Position,
-    velocity: &mut Vector,
-    radius: f32,
-    layout: Layout,
-) -> f32 {
+pub(crate) fn confine_round(body: &mut Body, radius: f32, layout: Layout) -> f32 {
+    let Body { position, velocity, height, .. } = body;
     let mut hardest = 0.0_f32;
     let mut meet = |position: &mut Position, inward: Vector, depth: f32| {
         *position = moved(*position, inward, depth);
@@ -388,7 +430,7 @@ pub(crate) fn confine_round(
             *velocity = (velocity.0 + inward.0 * back, velocity.1 + inward.1 * back);
         }
     };
-    for barrier in barriers_near(layout, *position, radius) {
+    for barrier in barriers_near(layout, (*position, *height), radius) {
         let on = barrier.nearest(*position);
         if let Some(touch) = rounds_touch((*position, radius), (on, BARRIER_RADIUS)) {
             meet(position, (-touch.normal.0, -touch.normal.1), touch.depth);
@@ -456,8 +498,12 @@ mod tests {
             let Some(touch) = cars_touch(&a, &b) else { continue };
             touched += 1;
             assert!((touch.normal.0.hypot(touch.normal.1) - 1.0).abs() < 1e-3);
-            let light = Ease::car(0.75);
-            separate((&mut a.position, light), (&mut b.position, Ease::car(1.45)), &touch);
+            let light = Ease::car(0.75, CarClass::Medium);
+            separate(
+                (&mut a.position, light),
+                (&mut b.position, Ease::car(1.45, CarClass::Medium)),
+                &touch,
+            );
             let rest = cars_touch(&a, &b).map_or(0.0, |touch| touch.depth);
             assert!(rest < SLOP * 2.0, "{touch:?} {rest}");
         }
@@ -469,7 +515,7 @@ mod tests {
         let mut heavy = moving(car(10.0, 10.0, 0.0), (10.0, 0.0));
         let mut light = car(11.4, 10.3, FRAC_PI_2);
         let touch = cars_touch(&heavy, &light).unwrap();
-        let (a, b) = (Ease::car(1.45), Ease::car(0.75));
+        let (a, b) = (Ease::car(1.45, CarClass::Medium), Ease::car(0.75, CarClass::Medium));
         let closing = collide((&mut heavy, a), (&mut light, b), &touch, STEEL);
         assert!((closing - 10.0).abs() < 1e-3);
         let momentum = heavy.velocity.0 * 1.45 + light.velocity.0 * 0.75;
@@ -518,8 +564,8 @@ mod tests {
             let velocity = (any(40.0) - 20.0, any(40.0) - 20.0);
             let mut body = moving(car(position.x, position.y, any(6.3)), velocity);
             for layout in Layout::ARENAS {
-                confine(&mut body, Ease::car(1.0), layout);
-                confine(&mut body, Ease::car(1.0), layout);
+                confine(&mut body, Ease::car(1.0, CarClass::Medium), layout);
+                confine(&mut body, Ease::car(1.0, CarClass::Medium), layout);
                 for corner in corners(&body) {
                     assert!(clearance(layout, corner) > -0.01, "{round}: {body:?}");
                 }
@@ -533,10 +579,10 @@ mod tests {
 
     #[test]
     fn round_things_bounce_off_the_edge() {
-        let (mut position, mut velocity) = (Position { x: 0.4, y: 10.0 }, (-8.0, 1.0));
-        let speed = confine_round(&mut position, &mut velocity, 0.5, Layout::Pit);
-        assert!((speed - 8.0).abs() < 1e-5 && velocity.0 > 1.0, "{velocity:?}");
-        assert!((position.x - 0.5).abs() < 1e-5);
-        assert!(confine_round(&mut position, &mut velocity, 0.5, Layout::Pit) < 1e-6);
+        let mut body = moving(car(0.4, 10.0, 0.0), (-8.0, 1.0));
+        let speed = confine_round(&mut body, 0.5, Layout::Pit);
+        assert!((speed - 8.0).abs() < 1e-5 && body.velocity.0 > 1.0, "{body:?}");
+        assert!((body.position.x - 0.5).abs() < 1e-5);
+        assert!(confine_round(&mut body, 0.5, Layout::Pit) < 1e-6);
     }
 }

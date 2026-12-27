@@ -6,7 +6,8 @@
 use std::collections::VecDeque;
 
 use lancenter_derby::{
-    AXLE, Body, CarState, Event, EventKind, Layout, MAX_PLAYERS, Phase, PlayerId, PropKind, State,
+    Body, CarClass, CarState, Event, EventKind, Layout, MAX_PLAYERS, Phase, PlayerId, Position,
+    PropKind, Spot, State, scrape, turn_between,
 };
 use macroquad::prelude::*;
 
@@ -28,8 +29,17 @@ const NOTE_MERGE_SECONDS: f32 = 0.45;
 const SHAKE_REACH: f32 = 7.0;
 /// Ab diesem Tempo quer zur Fahrtrichtung (Kacheln pro Sekunde) rutschen die Reifen.
 const SLIDING: f32 = 2.2;
-/// Höchsttempo ohne Nitro, ungefähr; für die Drehzahl.
-const TOP_SPEED: f32 = 11.0;
+
+/// Sprünge ab dieser Dauer (Sekunden) und Drehungen ab diesem Winkel bekommen einen Text.
+const PROUD_JUMP: f32 = 0.45;
+const FULL_ROLL: f32 = 4.7;
+/// So lange bleibt der Rußfleck einer Explosion.
+const SCORCH_SECONDS: f32 = 25.0;
+const MAX_SCORCHES: usize = 16;
+/// Ab diesem Tempo wirbelt loser Boden Staub auf.
+const DUSTY_SPEED: f32 = 5.0;
+/// Schneller als das wirkt es wie Rasen, siehe [`Effects::rush`].
+const RUSHING: f32 = 11.5;
 
 /// Wer zusieht und zuhört, und von wo.
 #[derive(Clone, Copy)]
@@ -40,11 +50,14 @@ pub(super) struct Viewer<'a> {
     pub own: Option<Body>,
     /// Wie weit das eigene Gaspedal gedrückt ist, rückwärts negativ.
     pub throttle: f32,
+    pub layout: Layout,
+    /// Ob das eigene Auto ein Triebwerk hat.
+    pub jet: bool,
 }
 
 impl Viewer<'_> {
     fn near(&self) -> Option<Vec3> {
-        self.own.map(|own| layout::ground(own.position))
+        self.own.map(|own| layout::place(&own))
     }
 
     /// Spielt einen Klang; Entferntes ist leiser. Wer nicht fährt, hört alles mittellaut.
@@ -230,6 +243,48 @@ impl Tracks {
     }
 }
 
+/// Was ein Auto gerade in der Luft oder auf dem Dach treibt.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stunt {
+    /// Sekunden ohne Bodenkontakt.
+    airborne: f32,
+    /// Drehung um die Längsachse seit dem letzten festen Stand.
+    rolled: f32,
+    roll: f32,
+    climb: f32,
+}
+
+/// Was beim Aufkommen zu melden ist.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Landing {
+    /// Mit diesem Tempo, nach so vielen Sekunden.
+    Touchdown { speed: f32, airborne: f32 },
+    /// Wieder auf den Rädern nach mindestens einer Drehung.
+    Rolled,
+}
+
+impl Stunt {
+    fn follow(&mut self, body: &Body, flies: bool, seconds: f32) -> Option<Landing> {
+        let before = std::mem::replace(self, Self { roll: body.roll, climb: body.climb, ..*self });
+        if flies || body.is_tipped() {
+            self.rolled += turn_between(before.roll, body.roll);
+        }
+        if flies {
+            self.airborne += seconds;
+            return None;
+        }
+        self.airborne = 0.0;
+        if !body.is_tipped() {
+            let rolled = std::mem::take(&mut self.rolled);
+            if rolled.abs() > FULL_ROLL {
+                return Some(Landing::Rolled);
+            }
+        }
+        (before.airborne > 0.12)
+            .then_some(Landing::Touchdown { speed: -before.climb, airborne: before.airborne })
+    }
+}
+
 /// Lichtblitz einer Explosion, der sich bis `radius` ausbreitet und verblasst.
 struct Flash {
     place: Vec3,
@@ -245,8 +300,17 @@ pub(super) struct Effects {
     flashes: Vec<Flash>,
     notes: Vec<Note>,
     tracks: Tracks,
-    /// Angefangener Anteil der nächsten Staubwolke je Platz.
+    /// Angefangener Anteil der nächsten Staubwolke und des nächsten Funkens je Platz.
     dust: [f32; MAX_PLAYERS],
+    grind: [f32; MAX_PLAYERS],
+    stunts: [Stunt; MAX_PLAYERS],
+    /// Rußflecken und ihr Alter.
+    scorches: VecDeque<(Vec3, f32)>,
+    /// Wer schon im Ziel gefeiert wurde.
+    cheered: [bool; MAX_PLAYERS],
+    /// Fahrtwind und Schmerz des eigenen Autos von 0 bis 1.
+    rush: f32,
+    pain: f32,
     motor: Motor,
 }
 
@@ -268,6 +332,8 @@ impl Effects {
         let now = Situation::of(world, viewer.me);
         if now.round != self.before.round {
             self.tracks = Tracks::default();
+            self.scorches.clear();
+            (self.stunts, self.cheered) = Default::default();
         }
         let first = !self.played.started;
         for event in self.played.fresh(&world.events) {
@@ -278,8 +344,15 @@ impl Effects {
         }
         self.before = now;
         for car in cars {
-            self.slide(stage, car, world.layout, seconds);
+            let flies = car.body.is_flying(world.layout);
+            self.slide(stage, car, world.layout, flies, seconds);
+            self.scrape(stage, car, world.layout, flies, seconds);
+            self.land(stage, car, flies, viewer, seconds);
+            self.cheer(stage, car, first, viewer);
         }
+        let speed = viewer.own.map_or(0.0, |own| own.speed());
+        self.rush = approach(self.rush, ((speed - RUSHING) / 7.0).clamp(0.0, 1.0), 6.0, seconds);
+        self.pain = approach(self.pain, 0.0, 3.5, seconds);
         self.run_motor(viewer, seconds);
     }
 
@@ -287,8 +360,22 @@ impl Effects {
         &self.notes
     }
 
-    /// Reifenspuren; sie gehören unter alles andere.
+    /// Wie sehr das eigene Auto rast, von 0 bis 1.
+    pub(super) fn rush(&self) -> f32 {
+        self.rush
+    }
+
+    /// Wie frisch und hart es zuletzt getroffen wurde, von 0 bis 1.
+    pub(super) fn pain(&self) -> f32 {
+        self.pain
+    }
+
+    /// Ruß und Reifenspuren; sie gehören unter alles andere.
     pub(super) fn draw_tracks(&self, stage: &mut Stage) {
+        for &(place, age) in &self.scorches {
+            let strength = 0.4 * ((SCORCH_SECONDS - age) / 6.0).min(1.0);
+            stage.shadow(place, Vec2::splat(1.7), strength);
+        }
         self.tracks.draw(stage);
     }
 
@@ -306,6 +393,8 @@ impl Effects {
     fn advance(&mut self, seconds: f32) {
         self.debris.advance(seconds);
         self.tracks.advance(seconds);
+        self.scorches.iter_mut().for_each(|(_, age)| *age += seconds);
+        self.scorches.retain(|&(_, age)| age < SCORCH_SECONDS);
         self.notes.iter_mut().for_each(|note| note.age += seconds);
         self.notes.retain(|note| note.age < NOTE_SECONDS);
     }
@@ -337,7 +426,7 @@ impl Effects {
             let seat = usize::from(car.id.0);
             let burns = |situation: &Situation| situation.boosting.get(seat) == Some(&true);
             if burns(now) && !burns(&self.before) {
-                viewer.hear(Sound::Boost, layout::ground(car.body.position), 0.8);
+                viewer.hear(Sound::Boost, layout::place(&car.body), 0.8);
             }
         }
     }
@@ -350,9 +439,13 @@ impl Effects {
         cars: &[CarState],
         viewer: Viewer,
     ) {
+        let spot = |at: Spot| {
+            let at = at.position();
+            layout::ground(at) + Vec3::Y * height_at(at, cars, world.layout)
+        };
         match event {
             EventKind::Hit { by, victim, damage, at, .. } => {
-                let place = layout::ground(at.position()) + Vec3::Y * 0.4;
+                let place = spot(at) + Vec3::Y * 0.4;
                 let force = (f32::from(damage) / 25.0).min(1.0);
                 let count = 6 + (18.0 * force) as usize;
                 let sparks = Burst::sparks(place, FLAME_CORE);
@@ -368,12 +461,15 @@ impl Effects {
                 let involved = viewer.me == Some(by) || viewer.me == Some(victim);
                 let strength = if involved { 0.25 + 0.45 * force } else { 0.3 * force };
                 viewer.quake(stage, place, strength);
+                if viewer.me == Some(victim) {
+                    self.pain = self.pain.max(0.35 + 0.65 * force);
+                }
                 if viewer.me == Some(by) && by != victim {
                     self.count_damage(victim, damage, place);
                 }
             }
             EventKind::Bump { at, strength } => {
-                let place = layout::ground(at.position()) + Vec3::Y * 0.3;
+                let place = spot(at) + Vec3::Y * 0.3;
                 let force = f32::from(strength) / 255.0;
                 let soft = is_soft(world, place);
                 if soft {
@@ -388,13 +484,13 @@ impl Effects {
                 viewer.quake(stage, place, 0.35 * force);
             }
             EventKind::Broken { at } => {
-                let place = layout::ground(at.position()) + Vec3::Y * 0.3;
+                let place = spot(at) + Vec3::Y * 0.3;
                 self.debris.scatter(stage, place, WOOD, 7);
                 stage.burst(&Burst { count: 4, ..Burst::dust(place) });
                 viewer.hear(Sound::Splinter, place, 0.9);
             }
             EventKind::Explosion { at } => {
-                let place = layout::ground(at.position());
+                let place = spot(at);
                 self.explode(stage, place, 1.0);
                 self.debris.scatter(stage, place, palette::EMBER, 5);
                 viewer.quake(stage, place, 0.7);
@@ -402,7 +498,7 @@ impl Effects {
             }
             EventKind::Wrecked { victim, by } => {
                 let Some(car) = cars.iter().find(|car| car.id == victim) else { return };
-                let place = layout::ground(car.body.position);
+                let place = layout::place(&car.body);
                 self.explode(stage, place, 0.8);
                 self.debris.scatter(stage, place + Vec3::Y * 0.4, seat_color(victim), 9);
                 self.debris.scatter(stage, place + Vec3::Y * 0.4, COAL, 4);
@@ -425,6 +521,13 @@ impl Effects {
         let flames = Burst::flame(middle);
         stage.burst(&Burst { count: 12, speed: 3.0, size: 1.1 * size, spread: 0.7, ..flames });
         self.flashes.push(Flash { place: middle, radius: 3.2 * size, age: 0.0 });
+        // Rauch steht noch eine Weile über der Stelle.
+        let smoke = Burst { color: COAL, spread: 0.6, life: 2.2, lift: 1.6, ..Burst::dust(middle) };
+        stage.burst(&Burst { count: 7, size: 1.0 * size, speed: 0.8, ..smoke });
+        if self.scorches.len() >= MAX_SCORCHES {
+            self.scorches.pop_front();
+        }
+        self.scorches.push_back((place + Vec3::Y * 0.02, 0.0));
     }
 
     /// Lässt den selbst angerichteten Schaden aufsteigen. Mehrere Treffer kurz hintereinander
@@ -446,20 +549,139 @@ impl Effects {
         self.notes.push(Note { text, position: at + Vec3::Y * 0.7, color, age: 0.0, damage });
     }
 
-    /// Spuren und Staub hinter rutschenden Reifen.
-    fn slide(&mut self, stage: &mut Stage, car: &CarState, ground: Layout, seconds: f32) {
-        let seat = usize::from(car.id.0);
-        let slip = car.body.slip().abs();
-        let slides = car.drives() && slip > SLIDING;
-        let wheels = slides.then(|| rear_wheels(&car.body));
-        self.tracks.follow(seat, wheels);
-        let Some(due) = self.dust.get_mut(seat) else { return };
-        let Some(wheels) = wheels else {
+    /// Funken, wo Blech an Leitplanken oder auf dem Boden entlangschrammt.
+    fn scrape(
+        &mut self,
+        stage: &mut Stage,
+        car: &CarState,
+        ground: Layout,
+        flies: bool,
+        seconds: f32,
+    ) {
+        let Some(due) = self.grind.get_mut(usize::from(car.id.0)) else { return };
+        let speed = car.body.speed();
+        // Ein weicher Rand aus Reifen gibt keine Funken.
+        let rim = || {
+            if ground == Layout::Pit || ground == Layout::Hills {
+                None
+            } else {
+                scrape(&car.body, ground)
+            }
+        };
+        let at = if !car.present || flies || speed < 2.5 {
+            None
+        } else if car.body.is_tipped() {
+            Some(layout::place(&car.body) + Vec3::Y * 0.08)
+        } else {
+            rim().map(|at| layout::ground(at) + Vec3::Y * (car.body.height + 0.3))
+        };
+        let Some(place) = at else {
             *due = 0.0;
             return;
         };
-        *due += seconds * (4.0 * slip).min(26.0);
-        let color = if ground == Layout::Pit { palette::mix(DUST, WOOD, 0.5) } else { DUST };
+        *due += seconds * (4.0 * speed).min(45.0);
+        let count = due.floor();
+        *due -= count;
+        let sparks = Burst {
+            life: 0.45,
+            size: 0.1,
+            speed: 3.0,
+            lift: 1.6,
+            ..Burst::sparks(place, FLAME_CORE)
+        };
+        stage.burst(&Burst { count: count as usize, ..sparks });
+    }
+
+    /// Staub, Klang und Stoß beim Aufkommen, und Lob für Sprünge und Überschläge.
+    fn land(
+        &mut self,
+        stage: &mut Stage,
+        car: &CarState,
+        flies: bool,
+        viewer: Viewer,
+        seconds: f32,
+    ) {
+        let Some(stunt) = self.stunts.get_mut(usize::from(car.id.0)) else { return };
+        let Some(landing) = stunt.follow(&car.body, flies, seconds).filter(|_| car.present) else {
+            return;
+        };
+        let (place, own) = (layout::place(&car.body), viewer.me == Some(car.id));
+        let above = place + Vec3::Y * 0.9;
+        match landing {
+            Landing::Touchdown { speed, airborne } => {
+                let force = ((speed - 0.8) / 5.0).clamp(0.0, 1.0);
+                if force <= 0.0 {
+                    return;
+                }
+                let dust = Burst {
+                    size: 0.55,
+                    speed: 2.4,
+                    lift: 0.5,
+                    ..Burst::dust(place + Vec3::Y * 0.1)
+                };
+                stage.burst(&Burst { count: 3 + (11.0 * force) as usize, ..dust });
+                viewer.hear(Sound::Bump, place, 0.3 + 0.5 * force);
+                if own {
+                    stage.shake(0.15 + 0.3 * force);
+                    if airborne > PROUD_JUMP && car.drives() {
+                        let text = format!("Sprung {airborne:.1} s").replace('.', ",");
+                        self.note(text, above, palette::GOOD, None);
+                    }
+                }
+            }
+            Landing::Rolled if own && car.drives() => {
+                self.note("Überschlag!".into(), above, WARNING, None);
+            }
+            Landing::Rolled => {}
+        }
+    }
+
+    /// Konfetti für jeden, der im Rennen ankommt.
+    fn cheer(&mut self, stage: &mut Stage, car: &CarState, first: bool, viewer: Viewer) {
+        let Some(cheered) = self.cheered.get_mut(usize::from(car.id.0)) else { return };
+        let arrived = car.place > 0;
+        if std::mem::replace(cheered, arrived) || !arrived || first {
+            return;
+        }
+        let place = layout::place(&car.body) + Vec3::Y * 1.2;
+        let colors =
+            [seat_color(car.id), palette::GOOD, WARNING, FLAME_CORE, palette::ACCENT_HOVER];
+        for color in colors {
+            let paper = Burst { life: 1.6, size: 0.17, spread: 0.8, ..Burst::sparks(place, color) };
+            stage.burst(&Burst { count: 12, speed: 4.0, lift: 6.0, ..paper });
+        }
+        if viewer.me != Some(car.id) {
+            viewer.hear(Sound::Bonus, place, 0.5);
+        }
+    }
+
+    /// Spuren hinter rutschenden Reifen und Staub, wo sie rutschen oder der Boden lose ist.
+    fn slide(
+        &mut self,
+        stage: &mut Stage,
+        car: &CarState,
+        ground: Layout,
+        flies: bool,
+        seconds: f32,
+    ) {
+        let seat = usize::from(car.id.0);
+        let slip = car.body.slip().abs();
+        let rolls = car.drives() && !flies && !car.body.is_tipped();
+        let slides = rolls && slip > SLIDING;
+        let wheels = rear_wheels(&car.body);
+        self.tracks.follow(seat, slides.then_some(wheels));
+        let speed = car.body.speed();
+        let stirs = rolls && speed > DUSTY_SPEED && is_loose(ground, car.body.position);
+        let Some(due) = self.dust.get_mut(seat) else { return };
+        if !slides && !stirs {
+            *due = 0.0;
+            return;
+        }
+        let trail = if stirs { 0.7 * speed } else { 0.0 };
+        let smoke = if slides { 4.0 * slip } else { 0.0 };
+        *due += seconds * (trail + smoke).min(26.0);
+        let color =
+            if is_loose(ground, car.body.position) { palette::mix(DUST, WOOD, 0.5) } else { DUST };
         while *due >= 1.0 {
             *due -= 1.0;
             for place in wheels {
@@ -474,12 +696,19 @@ impl Effects {
             self.motor = Motor::default();
             return;
         };
-        let wanted = motor(&own, viewer.throttle);
+        let mut wanted = motor(&own, viewer.throttle);
+        wanted.jet = viewer.jet;
+        if own.is_flying(viewer.layout) {
+            // Ohne Last dreht der Motor hoch.
+            (wanted.revs, wanted.skid) = (wanted.revs + 0.25 * wanted.load, 0.0);
+        }
         let follow = |current, target, rate| approach(current, target, rate, seconds);
         self.motor = Motor {
             revs: follow(self.motor.revs, wanted.revs, 9.0),
             load: follow(self.motor.load, wanted.load, 12.0),
             skid: follow(self.motor.skid, wanted.skid, 16.0),
+            jet: wanted.jet,
+            deep: wanted.deep,
         };
         viewer.speaker.motor(self.motor);
     }
@@ -490,14 +719,34 @@ impl Effects {
 fn motor(body: &Body, throttle: f32) -> Motor {
     const GEARS: f32 = 3.0;
     let throttle = throttle.abs().min(1.0);
-    let pace = body.forward_speed().abs() / TOP_SPEED * GEARS;
+    let pace = body.forward_speed().abs() / body.class.top_speed() * GEARS;
     let gear = pace.floor().min(GEARS - 1.0);
     let within = (pace - gear).min(1.5);
     // In höheren Gängen fällt die Drehzahl beim Schalten weniger tief.
     let low = if gear > 0.0 { 0.42 } else { 0.12 };
     let revs = low + (0.8 - low) * within + 0.1 * throttle;
+    let deep = matches!(body.class, CarClass::Truck | CarClass::Bus | CarClass::Roller);
     let skid = ((body.slip().abs() - SLIDING) / 5.0).clamp(0.0, 1.0);
-    Motor { revs: revs.clamp(0.0, 1.0), load: throttle, skid }
+    Motor { revs: revs.clamp(0.0, 1.0), load: throttle, skid, jet: false, deep }
+}
+
+/// Ob der Boden hier staubt: überall in den Gruben, auf Sandstrecken und neben der Fahrbahn.
+fn is_loose(ground: Layout, at: Position) -> bool {
+    match ground {
+        Layout::Pit | Layout::Hills | Layout::Dirt | Layout::Needle => true,
+        _ => ground.track().is_some_and(|track| track.distance(at) > track.width / 2.0),
+    }
+}
+
+/// Höhe eines Ereignisses: die des Autos, dem es widerfuhr, sonst die des Bodens.
+fn height_at(at: Position, cars: &[CarState], ground: Layout) -> f32 {
+    let near = cars
+        .iter()
+        .filter(|car| car.present)
+        .map(|car| (car.body.position.distance(at), car.body.height))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|&(distance, _)| distance < 1.6);
+    near.map_or_else(|| ground.floor(at, 0.0).height, |(_, height)| height)
 }
 
 /// Ob an dieser Stelle Reifen den Stoß dämpfen: ein Stapel oder der Rand der Kiesgrube.
@@ -512,14 +761,15 @@ fn is_soft(state: &State, place: Vec3) -> bool {
     };
     let stack = |prop: &&lancenter_derby::Prop| prop.kind == PropKind::Tyres;
     state.props.iter().filter(stack).any(|prop| near(layout::ground(prop.spot.position()), 1.0))
-        || (state.layout == Layout::Pit && by_rim())
+        || (matches!(state.layout, Layout::Pit | Layout::Hills) && by_rim())
 }
 
 fn rear_wheels(body: &Body) -> [Vec3; 2] {
     let forward = layout::along(body.forward());
     let side = forward.cross(Vec3::Y);
-    let axle = layout::ground(body.position) - forward * AXLE;
-    [axle - side * 0.42, axle + side * 0.42]
+    let axle = layout::place(body) - forward * body.class.axle();
+    let aside = body.class.size().1 / 2.0 - 0.08;
+    [axle - side * aside, axle + side * aside]
 }
 
 fn seat_color(id: PlayerId) -> Color {
@@ -540,8 +790,6 @@ fn above_ground(eye: Vec3, place: Vec3, radius: f32) -> (Vec3, f32) {
 
 #[cfg(test)]
 mod tests {
-    use lancenter_derby::{Position, Spot};
-
     use super::*;
 
     fn events(numbers: &[u8]) -> Vec<Event> {
@@ -554,7 +802,7 @@ mod tests {
     }
 
     fn driving(heading: f32, velocity: (f32, f32)) -> Body {
-        Body { position: Position { x: 9.0, y: 9.0 }, heading, velocity, spin: 0.0, steer: 0.0 }
+        Body { velocity, ..Body::resting(Position { x: 9.0, y: 9.0 }, heading) }
     }
 
     #[test]
@@ -655,6 +903,30 @@ mod tests {
         let idle = motor(&driving(0.0, (0.0, 0.0)), 0.0);
         let fast = motor(&driving(0.0, (10.9, 0.0)), 1.0);
         assert!(idle.revs < 0.2 && fast.revs > 0.8 && fast.skid <= 0.0);
+    }
+
+    #[test]
+    fn jumps_and_rolls_are_noticed_once_on_landing() {
+        let mut stunt = Stunt::default();
+        let mut body = driving(0.0, (9.0, 0.0));
+        let step = 1.0 / 60.0;
+        assert_eq!(stunt.follow(&body, false, step), None);
+        body.climb = -3.0;
+        for _ in 0..40 {
+            assert_eq!(stunt.follow(&body, true, step), None);
+        }
+        body.climb = 0.0;
+        let landing = stunt.follow(&body, false, step);
+        let Some(Landing::Touchdown { speed, airborne }) = landing else { panic!("{landing:?}") };
+        assert!((speed - 3.0).abs() < 1e-5 && (airborne - 40.0 * step).abs() < 1e-3);
+        assert_eq!(stunt.follow(&body, false, step), None);
+        // Einmal ganz herum, über das Dach hinweg.
+        for turn in 0..=62_u8 {
+            body.roll = turn_between(0.0, f32::from(turn) * 0.1);
+            assert_eq!(stunt.follow(&body, true, step), None);
+        }
+        assert_eq!(stunt.follow(&body, false, step), Some(Landing::Rolled));
+        assert_eq!(stunt.follow(&body, false, step), None);
     }
 
     #[test]

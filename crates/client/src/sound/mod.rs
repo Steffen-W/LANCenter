@@ -142,6 +142,10 @@ pub(crate) struct Motor {
     pub load: f32,
     /// Lautstärke quietschender Reifen.
     pub skid: f32,
+    /// Ob statt eines Kolbenmotors ein Triebwerk läuft.
+    pub jet: bool,
+    /// Ob es ein großer, tiefer Diesel ist.
+    pub deep: bool,
 }
 
 /// Ein Klang mit seiner Lautstärke von 0 bis 1.
@@ -275,7 +279,7 @@ mod tests {
             Speaker { volume: Arc::default(), requests, controls: Arc::default(), _stream: None };
         speaker.set_volume(MAX_VOLUME);
         speaker.play(Sound::Nuke, 1.0);
-        speaker.motor(Motor { revs: f32::NAN, load: 2.0, skid: -1.0 });
+        speaker.motor(Motor { revs: f32::NAN, load: 2.0, skid: -1.0, jet: true, deep: true });
         speaker.set_volume(0);
     }
 

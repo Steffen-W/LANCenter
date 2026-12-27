@@ -2,10 +2,7 @@
 
 use lancenter_realtime::{Body as _, Frame, Playback};
 
-use crate::{
-    Body, CarState, Position, Prop, Snapshot, Spot, State, TICKS_PER_SNAPSHOT,
-    contact::{Ease, confine},
-};
+use crate::{Body, CarState, Position, Prop, Snapshot, Spot, State, TICKS_PER_SNAPSHOT};
 
 /// Weiter bewegt sich nichts je Schritt (in Kacheln). Größere Abstände sind Sprünge und
 /// sollen nicht durch die Arena gleiten.
@@ -69,10 +66,11 @@ fn cars(frame: &Frame<State>, ahead: f32) -> Vec<CarState> {
             .car(car.id)
             .filter(|to| car.present && is_glide(frame, car.body.position, to.body.position));
         let body = target.map_or(car.body, |to| car.body.lerp(to.body, frame.t));
-        let mut there = body.coasting(if car.present { ahead } else { 0.0 });
         // Geradeaus ginge es sonst durch Rand und Pfeiler und beim nächsten Zustand zurück.
-        confine(&mut there, Ease::car(car.class.tuning().mass), frame.shown().layout);
-        CarState { body: Body { position: there.position, heading: there.heading, ..body }, ..*car }
+        let mass = car.class.tuning().mass;
+        let ahead = if car.present { ahead } else { 0.0 };
+        let there = body.foreseen(ahead, mass, frame.shown().layout);
+        CarState { body: Body { velocity: body.velocity, spin: body.spin, ..there }, ..*car }
     };
     frame.shown().cars.iter().map(smooth).collect()
 }
@@ -81,8 +79,11 @@ fn props(frame: &Frame<State>) -> Vec<Prop> {
     let smooth = |prop: &Prop| {
         let from = prop.spot.position();
         let target = frame.to.props.iter().find(|to| to.id == prop.id && to.kind == prop.kind);
-        let target = target.map(|to| to.spot.position()).filter(|&to| is_glide(frame, from, to));
-        Prop { spot: Spot::new(target.map_or(from, |to| from.lerp(to, frame.t))), ..*prop }
+        let target = target.filter(|to| is_glide(frame, from, to.spot.position()));
+        let Some(to) = target else { return *prop };
+        let spot = Spot::new(from.lerp(to.spot.position(), frame.t));
+        let height = prop.height() + (to.height() - prop.height()) * frame.t;
+        Prop::new(prop.id, prop.kind, spot, height)
     };
     frame.shown().props.iter().map(smooth).collect()
 }

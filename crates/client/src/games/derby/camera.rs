@@ -2,7 +2,7 @@
 
 use std::f32::consts::PI;
 
-use lancenter_derby::{Body, Layout, turn_between};
+use lancenter_derby::{Body, CAR_LENGTH, Layout, turn_between};
 use macroquad::prelude::*;
 
 use super::layout;
@@ -39,8 +39,10 @@ const FLIGHT_SECONDS: f32 = 1.1;
 const FAREWELL_SECONDS: f32 = 1.1;
 /// Weiter fährt in einem Bild niemand: ein Sprung an einen neuen Start.
 const LEAP: f32 = 4.0;
-/// Bei diesem Tempo in Kacheln pro Sekunde ist der Blick am weitesten.
+/// Bis zu diesem Tempo in Kacheln pro Sekunde öffnet sich der Blick. Ab dem zweiten, das nur der
+/// Düsenrenner oder Nitro erreicht, geht es noch etwas weiter.
 const FAST: f32 = 16.0;
+const RAPID: f32 = 13.0;
 /// Drehungen bis hierhin (Bogenmaß pro Sekunde) sind gelenkt, schnellere geschleudert.
 const STEERED_SPIN: f32 = 3.5;
 
@@ -51,20 +53,33 @@ struct Chase {
     car: Vec3,
     /// Stelle, der die Kamera folgt; bei Fahrt etwas hinter dem Auto.
     place: Vec3,
+    /// Höhe, geglättet: Ein Sprung soll das Bild heben und nicht mitreißen.
+    lift: f32,
     /// Richtung, in die geblickt wird, als Drehung um die Hochachse. Läuft über einen
     /// Vollkreis hinaus weiter.
     facing: f32,
     /// Gewünschte Richtung im vorigen Bild, passend zu `facing` weitergezählt.
     wanted: f32,
-    /// Wie weit der Blick geöffnet ist, von 0 (steht) bis 1 (rast).
+    /// Wie weit der Blick geöffnet ist, von 0 (steht) bis 1 (rast), mit dem Düsenrenner etwas darüber.
     haste: f32,
+    /// Um so viel ist das Auto länger als ein gewöhnliches.
+    extra: f32,
 }
 
 impl Chase {
     fn behind(body: &Body) -> Self {
         let car = layout::ground(body.position);
         let facing = wanted_facing(body);
-        Self { car, place: car, facing, wanted: facing, haste: haste(body) }
+        let extra = body.class.size().0 - CAR_LENGTH;
+        Self {
+            car,
+            place: car,
+            lift: body.height,
+            facing,
+            wanted: facing,
+            haste: haste(body),
+            extra,
+        }
     }
 
     fn follow(&mut self, body: &Body, seconds: f32) {
@@ -80,6 +95,7 @@ impl Chase {
             trailed(self.place.z, self.car.z, car.z),
         );
         self.car = car;
+        self.lift = approach(self.lift, body.height, 6.0, seconds);
         // Wer geschleudert wird, soll sich drehen sehen, statt dass die Welt um ihn kreist.
         let rate = 5.0 * calm(body);
         let wanted = self.facing + turn_between(self.facing, wanted_facing(body));
@@ -88,13 +104,14 @@ impl Chase {
         self.facing = trail(self.facing, before, wanted, rate, seconds);
         self.wanted = wanted;
         self.haste = approach(self.haste, haste(body), 3.0, seconds);
+        self.extra = approach(self.extra, body.class.size().0 - CAR_LENGTH, 6.0, seconds);
     }
 
     fn view(&self) -> View {
         let ahead = vec3(self.facing.sin(), 0.0, self.facing.cos());
         View {
-            target: self.place + ahead * 2.5 + Vec3::Y * 0.5,
-            distance: 8.3 + 0.9 * self.haste,
+            target: self.place + ahead * 2.5 + Vec3::Y * (0.5 + self.lift),
+            distance: 8.3 + 0.9 * self.haste + 1.6 * self.extra,
             pitch: 0.4,
             yaw: self.facing + PI,
             fov: 0.74 + 0.2 * self.haste,
@@ -190,7 +207,8 @@ fn wanted_facing(body: &Body) -> f32 {
 }
 
 fn haste(body: &Body) -> f32 {
-    ease_in_out(body.speed() / FAST)
+    let speed = body.speed();
+    ease_in_out(speed / FAST) + 0.4 * ease_in_out((speed - RAPID) / 10.0)
 }
 
 /// Zwischen zwei Blicken. Abstand und Bildwinkel ändern sich im Verhältnis, damit das Bild
@@ -218,7 +236,7 @@ mod tests {
 
     fn body(x: f32, y: f32, heading: f32, speed: f32) -> Body {
         let velocity = (heading.cos() * speed, heading.sin() * speed);
-        Body { position: Position { x, y }, heading, velocity, spin: 0.0, steer: 0.0 }
+        Body { velocity, ..Body::resting(Position { x, y }, heading) }
     }
 
     /// Wo ein Punkt der Welt auf der virtuellen Fläche erscheint, gerechnet wie auf der Bühne.
@@ -273,7 +291,7 @@ mod tests {
                 Position { x: 16.0 + 14.0 * time.sin(), y: 10.0 + 8.0 * (time * 0.8).cos() };
             let velocity = (14.0 * time.cos(), -6.4 * (time * 0.8).sin());
             let spin = 6.3 * (time * 0.7).cos();
-            let body = Body { position, heading, velocity, spin, steer: 0.0 };
+            let body = Body { velocity, spin, ..Body::resting(position, heading) };
             let view = camera.view(Some(&body), true, (1, Layout::Pit), 1.0 / 60.0);
             assert!(is_sound(&view));
             let point = project(&view, layout::ground(position));

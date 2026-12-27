@@ -140,7 +140,13 @@ mod tests {
             let mut mixer = Mixer::new(rate);
             for step in 0..rate {
                 if step % (rate / 60) == 0 {
-                    controls.set(Motor { revs: 1.0, load: 1.0, skid: 1.0 });
+                    controls.set(Motor {
+                        revs: 1.0,
+                        load: 1.0,
+                        skid: 1.0,
+                        jet: false,
+                        deep: false,
+                    });
                     mixer.control(controls.get());
                     for sound in Sound::ALL {
                         mixer.start(sound, 1.0);
@@ -161,7 +167,7 @@ mod tests {
             (power / count as f32).sqrt()
         };
         let controls = Controls::default();
-        controls.set(Motor { revs: 1.0, load: 1.0, skid: 0.0 });
+        controls.set(Motor { revs: 1.0, load: 1.0, skid: 0.0, jet: false, deep: false });
         let mut driving = Mixer::new(RATE);
         driving.control(controls.get());
         let motor = loudness(&mut driving, RATE / 4);

@@ -6,7 +6,7 @@
 
 use std::f32::consts::{FRAC_PI_2, SQRT_2};
 
-use lancenter_derby::{ARENA_HEIGHT, ARENA_WIDTH, CHAMFER, Layout, Position};
+use lancenter_derby::{ARENA_HEIGHT, ARENA_WIDTH, Body, CHAMFER, Layout, Position};
 use macroquad::prelude::*;
 
 /// Halbe Größe einer Arena in Einheiten der Welt.
@@ -29,6 +29,21 @@ pub(super) const FIELD_AREA: Rect = Rect::new(0.0, 0.0, 984.0, 720.0);
 /// Punkt auf dem Boden unter einer Stelle der Arena.
 pub(super) fn ground(position: Position) -> Vec3 {
     vec3(position.x - HALF.x, 0.0, position.y - HALF.y)
+}
+
+/// Wo die Räder eines Autos stehen oder fliegen.
+pub(super) fn place(body: &Body) -> Vec3 {
+    ground(body.position) + Vec3::Y * body.height
+}
+
+/// Stelle auf dem Boden, wie ihn sieht, wer sich in der Höhe `from` befindet.
+pub(super) fn floor(layout: Layout, position: Position, from: f32) -> Vec3 {
+    ground(position) + Vec3::Y * layout.floor(position, from).height
+}
+
+/// Umkehrung von [`ground`].
+pub(super) fn position(place: Vec3) -> Position {
+    Position { x: place.x + HALF.x, y: place.z + HALF.y }
 }
 
 /// Drehung um die Hochachse für einen Körper, der nach +z blickt, aus einem Winkel der

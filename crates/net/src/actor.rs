@@ -759,6 +759,8 @@ impl Actor {
             Command::Begin => self.request(Request::Begin),
             Command::AddBot(level) => self.request(Request::AddBot(level)),
             Command::RemoveBot => self.request(Request::RemoveBot),
+            Command::Abort => self.request(Request::Abort),
+            Command::Choose(layout) => self.request(Request::Choose(layout)),
             Command::Forget(member) => {
                 if self.peers.get(&member).is_some_and(|peer| peer.link.is_none())
                     && let Some(peer) = self.peers.remove(&member)

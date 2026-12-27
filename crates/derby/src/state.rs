@@ -57,9 +57,11 @@ impl Dents {
 pub struct CarState {
     pub id: PlayerId,
     pub class: CarClass,
-    /// Was der Spieler für den nächsten Start gewählt hat. Allein und im Countdown gilt die
-    /// Wahl sofort.
+    /// Was der Spieler für den nächsten Start gewählt hat. Allein und vor dem Start gilt
+    /// die Wahl sofort.
     pub next_class: CarClass,
+    /// Ob der Spieler in [`Phase::Waiting`] losfahren will.
+    pub ready: bool,
     /// `false` für Nachzügler, die erst in der nächsten Runde ein Auto bekommen.
     pub present: bool,
     pub body: Body,
@@ -153,6 +155,25 @@ pub struct Prop {
     pub id: u8,
     pub kind: PropKind,
     pub spot: Spot,
+    /// Höhe des Fußes, siehe [`Self::height`].
+    rise: u8,
+}
+
+impl Prop {
+    const STEP: f32 = 1.0 / 64.0;
+
+    pub fn new(id: u8, kind: PropKind, spot: Spot, height: f32) -> Self {
+        Self { id, kind, spot, rise: 0 }.at_height(height)
+    }
+
+    pub(crate) fn at_height(self, height: f32) -> Self {
+        Self { rise: (height / Self::STEP).round() as u8, ..self }
+    }
+
+    /// Höhe des Fußes über dem ebenen Boden in Kacheln.
+    pub fn height(&self) -> f32 {
+        f32::from(self.rise) * Self::STEP
+    }
 }
 
 /// Kurzes Ereignis nur für die Darstellung. Es steht in mehreren Zuständen
@@ -184,6 +205,8 @@ pub enum Phase {
     /// Ein Spieler allein: Punkte und Zeitlimit gibt es nicht, Rennrunden zählen endlos. Nach einem Totalschaden
     /// steht er kurz darauf in einem neuen Auto, nach einem Autowechsel sofort.
     Free,
+    /// Alle stehen am Start, bis jeder bereit ist oder der Starter nicht länger wartet.
+    Waiting,
     /// Alle stehen am Start. Wer jetzt sein Auto wechselt, bekommt es sofort.
     Countdown {
         ticks_left: u16,
@@ -202,7 +225,7 @@ impl Phase {
     /// Sekunden bis zum nächsten Abschnitt.
     pub fn seconds_left(self) -> Option<f32> {
         match self {
-            Self::Free => None,
+            Self::Free | Self::Waiting => None,
             Self::Countdown { ticks_left }
             | Self::Playing { ticks_left }
             | Self::Over { ticks_left, .. } => Some(f32::from(ticks_left) * TICK_SECONDS),
@@ -216,6 +239,8 @@ pub struct State {
     /// Zählt mit jeder neuen Runde weiter; dann stehen alle wieder am Start.
     pub round: u16,
     pub layout: Layout,
+    /// Schauplatz der nächsten Runde.
+    pub next: Layout,
     pub phase: Phase,
     /// Aufsteigend nach Platznummer.
     pub cars: Vec<CarState>,
@@ -268,7 +293,7 @@ impl State {
             class: car.class,
             power: 0.6 + 0.4 * car.condition(),
             fuelled: car.nitro > 0,
-            locked: matches!(self.phase, Phase::Countdown { .. }),
+            locked: matches!(self.phase, Phase::Waiting | Phase::Countdown { .. }),
         }
     }
 }

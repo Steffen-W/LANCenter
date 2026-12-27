@@ -683,11 +683,18 @@ impl Stage {
     /// Halbmesser nach links und rechts sowie nach vorn und hinten, `strength` die
     /// Deckkraft in der Mitte (um 0,4). Er ersetzt echte Schatten: ein Fleck unter
     /// jedem Körper genügt, damit er auf dem Tisch steht statt darüber zu schweben.
-    /// Auf Körpern gibt es keine Schatten, nur auf dem Untergrund.
+    /// Auf Körpern liegt er nicht, dafür gibt es [`Self::shadow_on_body`].
     pub(crate) fn shadow(&mut self, center: Vec3, reach: Vec2, strength: f32) {
         let axes = [Vec3::Z * reach.y, Vec3::X * reach.x];
         let color = palette::with_alpha(SHADOW, strength);
         self.batches.decal.spot(0.0, center, axes, color, 0.45);
+    }
+
+    /// Weicher Schatten auf der Oberseite eines Körpers, etwa einer Brücke. `axes` spannen ihn
+    /// auf, die Fläche zeigt nach `axes[0]` × `axes[1]`. Er muss knapp über dem Körper liegen.
+    pub(crate) fn shadow_on_body(&mut self, center: Vec3, axes: [Vec3; 2], strength: f32) {
+        let color = palette::with_alpha(SHADOW, strength);
+        self.batches.ghost.spot(center.dot(self.forward), center, axes, color, 0.45);
     }
 
     /// Lichthof, der sich stets der Kamera zuwendet und zum Rand hin verliert; für

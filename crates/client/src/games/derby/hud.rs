@@ -3,8 +3,8 @@
 use std::cmp::Reverse;
 
 use lancenter_derby::{
-    CHASERS_TICKS, COUNTDOWN_TICKS, CarClass, CarState, FULL_NITRO, PAUSE_TICKS, Phase, PlayerId,
-    RACE_TICKS, ROUND_TICKS, State, TICK_SECONDS, Track,
+    CHASERS_TICKS, COUNTDOWN_TICKS, CarClass, CarState, FULL_NITRO, Layout, PAUSE_TICKS, Phase,
+    PlayerId, RACE_TICKS, ROUND_TICKS, State, TICK_SECONDS, Track,
 };
 use lancenter_net::{GroupView, MatchInfo, MatchKey, Seat};
 use macroquad::prelude::*;
@@ -13,7 +13,7 @@ use super::{
     cars::Exhibit,
     effects::{Effects, NOTE_SECONDS},
     laps::{Laps, Trouble, time},
-    layout::{FIELD_AREA, ground},
+    layout::{self, FIELD_AREA},
 };
 use crate::{
     games::realtime::{
@@ -21,8 +21,8 @@ use crate::{
     },
     guide::guide,
     scene::{
-        Stage, ease_out,
-        palette::{self, ACCENT, ACCENT_HOVER, FIELD, GOOD, MUTED, TEXT, WARNING},
+        Stage, ease_out, grain,
+        palette::{self, ACCENT_HOVER, EMBER, FIELD, GOOD, MUTED, TEXT, WARNING},
     },
     ui::{Align, Ui},
 };
@@ -32,6 +32,8 @@ const ROW: f32 = 32.0;
 /// Abstand zwischen den Tafeln und vom Rand einer Tafel zu ihrem Inhalt.
 const GAP: f32 = 12.0;
 const PADDING: f32 = 14.0;
+/// So viele Punkte lang ist das Auto in der Auswahl.
+const EXHIBIT: f32 = 98.0;
 /// In den letzten Sekunden einer Runde warnt die Uhr.
 const HURRY_SECONDS: f32 = 20.0;
 /// So lange steht „Los!“ nach dem Start über der Arena.
@@ -50,6 +52,10 @@ pub(super) struct Table<'a> {
     pub me: Option<PlayerId>,
     /// Eigene Wahl für den nächsten Start.
     pub class: Option<CarClass>,
+    /// Ob man für die Runde bereit ist, wie zuletzt gedrückt.
+    pub ready: bool,
+    /// Ob auch zu sehen ist, was man nur zwischen den Runden braucht.
+    pub menu: bool,
     /// Ob die Kamera mitfährt.
     pub chase: bool,
     pub laps: &'a Laps,
@@ -82,6 +88,19 @@ impl Table<'_> {
         seats
     }
 
+    fn is_host(&self) -> bool {
+        self.key.starter == self.view.me
+    }
+
+    fn can_abort(&self) -> bool {
+        let phase = self.state.map(|state| state.phase);
+        self.is_host() && matches!(phase, Some(Phase::Countdown { .. } | Phase::Playing { .. }))
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.state.is_some_and(|state| state.phase == Phase::Waiting)
+    }
+
     fn name(&self, id: PlayerId) -> &str {
         self.info.players.iter().find(|seat| seat.id == id).map_or("?", |seat| seat.name.as_str())
     }
@@ -96,14 +115,27 @@ pub(super) struct Clicks {
     pub wish: Option<Wish>,
     /// Auto für den nächsten Start.
     pub class: Option<CarClass>,
-    /// Was über den Knöpfen dafür zu zeigen ist.
+    /// Was in der Auswahl dafür zu zeigen ist.
     pub exhibits: Vec<Exhibit>,
+    /// Arena oder Strecke, die der Starter will.
+    pub venue: Option<Layout>,
+    /// Ob der Starter die Runde abbrechen will.
+    pub abort: bool,
+}
+
+/// Was vor dem Start gedrückt wurde.
+pub(super) enum Call {
+    /// Bereit oder doch nicht.
+    Ready,
+    /// Nur vom Starter: nicht länger warten.
+    Begin,
 }
 
 /// Die Spalte rechts neben der Arena.
 pub(super) fn sidebar(ui: &Ui, table: &Table) -> Clicks {
     let mut top = SIDEBAR.y;
-    top = clock(ui, table, top) + GAP;
+    let (bottom, venue) = clock(ui, table, top);
+    top = bottom + GAP;
     let (bottom, wish) = scores(ui, table, top);
     top = bottom + GAP;
     let Some(mine) = table.mine() else {
@@ -112,32 +144,49 @@ pub(super) fn sidebar(ui: &Ui, table: &Table) -> Clicks {
             let middle = SIDEBAR.x + SIDEBAR.w / 2.0;
             ui.text("Du siehst zu", middle, top + 22.0, 15.0, MUTED, Align::Center);
         }
-        return Clicks { wish, class: None, exhibits: Vec::new() };
+        return Clicks { wish, class: None, exhibits: Vec::new(), venue, abort: false };
     };
+    if !table.menu {
+        let area = condition(ui, mine, top, 66.0);
+        ui.text("M: Menü", area.x + PADDING, top + 55.0, 12.0, MUTED, Align::Left);
+        let abort = abort(ui, table, area.right() - PADDING, top + 55.0);
+        return Clicks { wish, class: None, exhibits: Vec::new(), venue, abort };
+    }
     let (class, exhibits) = equipment(ui, table, mine, top);
-    Clicks { wish, class, exhibits }
+    let abort = abort(ui, table, SIDEBAR.right() - PADDING, top + 182.0);
+    Clicks { wish, class, exhibits, venue, abort }
 }
 
-/// Arena und Restzeit der Runde. Liefert wie alle Tafeln die Höhe ihrer Unterkante.
-fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
+/// Der Knopf, mit dem der Starter eine laufende Runde abbricht; `right` ist sein rechter Rand.
+fn abort(ui: &Ui, table: &Table, right: f32, y: f32) -> bool {
+    const LABEL: &str = "Abbrechen";
+    table.can_abort() && ui.link(right - ui.width(LABEL, 14.0), y, LABEL)
+}
+
+/// Arena und Restzeit der Runde. Liefert wie alle Tafeln die Höhe ihrer Unterkante, dazu den
+/// Schauplatz, den der Starter mit den Pfeilen wählt.
+fn clock(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Layout>) {
     let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 90.0);
     let middle = area.x + area.w / 2.0;
     ui.card(area);
-    let title = table.state.map_or(guide(table.info.kind()).name, |state| state.layout.name());
-    ui.text(title, middle, top + 25.0, 14.0, MUTED, Align::Center);
+    let venue = venue(ui, table, area);
     let medium = |text: &str| ui.text(text, middle, top + 52.0, 22.0, TEXT, Align::Center);
     let small = |text: &str| ui.text(text, middle, top + 74.0, 13.0, MUTED, Align::Center);
     if let (Some(state), Some(track)) = (table.state, table.track()) {
         let (head, detail, color) = race_clock(table, state, track);
         medium(&head);
         ui.text(&detail, middle, top + 74.0, 13.0, color, Align::Center);
-        return area.bottom();
+        return (area.bottom(), venue);
     }
     match table.state.map(|state| state.phase) {
         None => medium("Einen Moment …"),
         Some(Phase::Free) => {
             medium("Freies Fahren");
             small("Ab zwei Spielern geht es um Punkte");
+        }
+        Some(Phase::Waiting) => {
+            medium("Alle bereit?");
+            small("Die meisten Punkte gewinnen");
         }
         Some(Phase::Countdown { .. }) => {
             medium("Gleich geht es los");
@@ -155,7 +204,34 @@ fn clock(ui: &Ui, table: &Table, top: f32) -> f32 {
             small("Gleich geht es weiter");
         }
     }
-    area.bottom()
+    (area.bottom(), venue)
+}
+
+/// Name des Schauplatzes, sobald es losgeht auch der des nächsten. Der Starter blättert mit den
+/// Pfeilen: vor dem Start durch den jetzigen, danach durch den nächsten.
+fn venue(ui: &Ui, table: &Table, area: Rect) -> Option<Layout> {
+    const ARROW: f32 = 28.0;
+    let middle = area.x + area.w / 2.0;
+    let Some(state) = table.state else {
+        let name = guide(table.info.kind()).name;
+        ui.text(name, middle, area.y + 25.0, 14.0, MUTED, Align::Center);
+        return None;
+    };
+    let open = matches!(state.phase, Phase::Free | Phase::Waiting);
+    let (shown, title) = if open || !table.menu {
+        (state.layout, state.layout.name().into())
+    } else {
+        (state.next, format!("{}, dann {}", state.layout.name(), state.next.name()))
+    };
+    let title = ui.shortened(&title, area.w - 2.0 * ARROW - 12.0, 13.0);
+    ui.text(&title, middle, area.y + 25.0, 13.0, if open { TEXT } else { MUTED }, Align::Center);
+    if !table.is_host() || !table.menu {
+        return None;
+    }
+    let arrow = |x| Rect::new(x, area.y + 6.0, ARROW, ARROW);
+    let back = ui.small_button(arrow(area.x + 6.0), "◀").then(|| shown.preceding());
+    let on = ui.small_button(arrow(area.right() - ARROW - 6.0), "▶").then(|| shown.following());
+    back.or(on)
 }
 
 /// Zwei Zeilen zum Stand des Rennens und die Farbe der zweiten.
@@ -177,9 +253,10 @@ fn race_clock(table: &Table, state: &State, track: &Track) -> (String, String, C
                 if laps.is_empty() { "Ab zwei Spielern ist es ein Rennen".into() } else { laps };
             ("Freies Fahren".into(), hint, MUTED)
         }
-        Phase::Countdown { .. } => {
+        Phase::Waiting | Phase::Countdown { .. } => {
             let detail = format!("{} Runden, der Erste gewinnt", track.laps);
-            ("Gleich geht es los".into(), detail, MUTED)
+            let head = if table.is_waiting() { "Alle bereit?" } else { "Gleich geht es los" };
+            (head.into(), detail, MUTED)
         }
         Phase::Playing { ticks_left } => {
             let rank = ranking.iter().position(|&id| Some(id) == table.me);
@@ -203,7 +280,8 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
     const HEAD: f32 = 34.0;
     let rows = table.info.players.len() as f32;
     let controls = BotControls::new(table.view, table.key, table.info);
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, HEAD + rows * ROW + 6.0 + controls.height());
+    let extra = if table.menu { controls.height() } else { 0.0 };
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, HEAD + rows * ROW + 6.0 + extra);
     ui.card(area);
     let counted = table.state.is_some_and(|state| state.phase != Phase::Free);
     let (points, wins) = (area.right() - 58.0, area.right() - PADDING);
@@ -230,8 +308,15 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
         ui.panel(swatch, if out { palette::mix(paint, FIELD, 0.75) } else { paint });
         let left = swatch.right() + 10.0;
         let tone = if out { MUTED } else { TEXT };
-        let name = ui.shortened(place.name.as_str(), 126.0, 14.0);
+        // Der Name geht vor, das Auto bekommt den Rest bis zur Zahl daneben.
+        let name = ui.shortened(place.name.as_str(), 96.0, 14.0);
         ui.text(&name, left, y + 14.0, 14.0, tone, Align::Left);
+        if let Some(car) = car {
+            let after = left + ui.width(&name, 14.0) + 5.0;
+            let class =
+                ui.shortened(&format!("({})", car.class.name()), points - 18.0 - after, 11.0);
+            ui.text(&class, after, y + 14.0, 11.0, MUTED, Align::Left);
+        }
         status(ui, table, place, car, vec2(left, y + 25.0));
         if let Some(car) = car.filter(|_| counted) {
             let tone = if winner == Some(place.id) { GOOD } else { tone };
@@ -246,7 +331,8 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
             number(car.wins, wins, 14.0, if winner == Some(place.id) { GOOD } else { MUTED });
         }
     }
-    (area.bottom(), controls.show(ui, top + HEAD + rows * ROW - 2.0))
+    let wish = table.menu.then(|| controls.show(ui, top + HEAD + rows * ROW - 2.0));
+    (area.bottom(), wish.flatten())
 }
 
 /// Zweite Zeile unter einem Namen: Zustand des Autos, dahinter Verbindung oder Stufe.
@@ -263,6 +349,12 @@ fn status(ui: &Ui, table: &Table, place: &Seat, car: Option<&CarState>, at: Vec2
             // Im Rennen geht es gleich weiter.
             let text = if table.track().is_some() { "Totalschaden" } else { "ausgeschieden" };
             ui.text(text, left, at.y, SIZE, MUTED, Align::Left);
+            return;
+        }
+        Some(car) if table.is_waiting() => {
+            let (text, color) =
+                if car.ready { ("bereit", GOOD) } else { ("noch nicht bereit", WARNING) };
+            ui.text(text, left, at.y, SIZE, color, Align::Left);
             return;
         }
         Some(car) if car.place > 0 => {
@@ -290,17 +382,9 @@ fn status(ui: &Ui, table: &Table, place: &Seat, car: Option<&CarState>, at: Vec2
     ui.text(&text, left, at.y, SIZE, color, Align::Left);
 }
 
-/// Zustand, Nitro und Fahrzeugwahl des eigenen Autos, darunter die Tasten. Sie stehen mit auf
-/// der Tafel, weil der Boden dahinter bei mitfahrender Kamera zu hell für sie wäre. Liefert
-/// das angeklickte Auto und die Vorschau, die der Aufrufer darüber zeichnet.
-fn equipment(
-    ui: &Ui,
-    table: &Table,
-    mine: &CarState,
-    top: f32,
-) -> (Option<CarClass>, Vec<Exhibit>) {
-    let chosen = table.class.unwrap_or(mine.next_class);
-    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, 190.0);
+/// Tafel mit Zustand und Nitro des eigenen Autos; darunter ist Platz für mehr.
+fn condition(ui: &Ui, mine: &CarState, top: f32, height: f32) -> Rect {
+    let area = Rect::new(SIDEBAR.x, top, SIDEBAR.w, height);
     ui.card(area);
     let (left, right, width) = (area.x + PADDING, area.right() - PADDING, area.w - 2.0 * PADDING);
     let half = (width - 16.0) / 2.0;
@@ -315,42 +399,95 @@ fn equipment(
     let nitro = f32::from(mine.nitro.min(FULL_NITRO)) / f32::from(FULL_NITRO);
     let color = if mine.boosting { palette::FLAME } else { ACCENT_HOVER };
     gauge("Nitro", right - half, nitro, color);
+    area
+}
 
+/// Zustand, Nitro und Fahrzeugwahl des eigenen Autos, darunter die Tasten. Sie stehen mit auf
+/// der Tafel, weil der Boden dahinter bei mitfahrender Kamera zu hell für sie wäre. Liefert
+/// das angeklickte Auto und die Vorschau, die der Aufrufer darüber zeichnet.
+fn equipment(
+    ui: &Ui,
+    table: &Table,
+    mine: &CarState,
+    top: f32,
+) -> (Option<CarClass>, Vec<Exhibit>) {
+    let chosen = table.class.unwrap_or(mine.next_class);
+    let area = condition(ui, mine, top, 190.0);
+    let (left, right) = (area.x + PADDING, area.right() - PADDING);
     ui.text(chosen.name(), left, top + 58.0, 15.0, TEXT, Align::Left);
-    // Allein kommt das neue Auto sofort.
-    let waits = table.state.is_some_and(|state| state.phase != Phase::Free);
+    // Allein und vor dem Start kommt das neue Auto sofort.
+    let waits =
+        table.state.is_some_and(|state| !matches!(state.phase, Phase::Free | Phase::Waiting));
     if waits && chosen != mine.class {
         ui.text("ab dem nächsten Start", right, top + 58.0, 12.0, WARNING, Align::Right);
+    } else {
+        let number = CarClass::ALL.iter().position(|&class| class == chosen).unwrap_or(0) + 1;
+        let count = format!("{number} von {}", CarClass::ALL.len());
+        ui.text(&count, right, top + 58.0, 12.0, MUTED, Align::Right);
     }
-    let mut clicked = None;
-    let mut exhibits = Vec::new();
-    let slot = width / CarClass::ALL.len() as f32;
-    for (index, class) in CarClass::ALL.into_iter().enumerate() {
-        let place = Rect::new(left + index as f32 * slot, top + 122.0, slot - 4.0, 24.0);
-        ui.panel(place, if class == chosen { ACCENT } else { FIELD });
-        let weight = match class {
-            CarClass::Light => "leicht",
-            CarClass::Medium => "mittel",
-            CarClass::Heavy => "schwer",
-            CarClass::Jet => "Düse",
-        };
-        let label = format!("{} {weight}", index + 1);
-        let tone = if class == chosen || ui.hovered(place) { TEXT } else { MUTED };
-        // Auch das Auto selbst lässt sich anklicken.
-        let window = Rect::new(place.x, top + 64.0, place.w, 56.0);
-        if ui.clicked(place) || ui.clicked(window) {
-            clicked = Some(class);
-        }
-        let middle = place.x + place.w / 2.0;
-        let scale = if class == chosen { 33.0 } else { 27.0 };
-        exhibits.push(Exhibit { class, at: vec2(middle, top + 94.0), scale });
-        ui.text(&label, middle, place.y + 16.5, 12.0, tone, Align::Center);
-    }
+    let arrow = |x| Rect::new(x, top + 84.0, 34.0, 34.0);
+    let back = ui.small_button(arrow(left), "◀").then(|| chosen.preceding());
+    let on = ui.small_button(arrow(right - 34.0), "▶").then(|| chosen.following());
+    let middle = area.x + area.w / 2.0;
+    let scale = EXHIBIT / chosen.size().0;
+    let exhibits = vec![Exhibit { class: chosen, at: vec2(middle, top + 98.0), scale }];
+    ui.text(chosen.summary(), middle, top + 146.0, 12.0, TEXT, Align::Center);
 
     let hint = |text, y| ui.text(text, left, top + y, 12.0, MUTED, Align::Left);
-    hint("WASD oder Pfeile: fahren, C: Kamera", 164.0);
-    hint("Leertaste: Handbremse, Umschalt: Nitro", 180.0);
-    (clicked, exhibits)
+    let race = table.track().is_some();
+    hint(
+        if race {
+            "C: Kamera, M: Menü, R halten: zum Tor"
+        } else {
+            "WASD: fahren, C: Kamera, M: Menü"
+        },
+        164.0,
+    );
+    // Unterwegs steht an dieser Stelle der Knopf zum Abbrechen.
+    if !table.can_abort() {
+        hint("Leertaste: Handbremse, Umschalt: Nitro", 180.0);
+    }
+    (back.or(on), exhibits)
+}
+
+/// Fahrtwind bei hohem Tempo und ein roter Rand nach einem Treffer. Der Wind weht nur, wenn die
+/// Kamera mitfährt.
+pub(super) fn thrill(ui: &Ui, effects: &Effects, near: bool, time: f64) {
+    const STREAKS: usize = 34;
+    const EDGE: u8 = 9;
+    let middle = vec2(FIELD_MIDDLE, 300.0);
+    let rush = if near { effects.rush() } else { 0.0 };
+    if rush > 0.02 {
+        for number in 0..STREAKS {
+            // Jeder Strich fliegt von der Mitte nach außen und beginnt dann woanders neu.
+            let flight = time * (1.5 + f64::from(grain(number, 1))) + f64::from(grain(number, 2));
+            let (progress, lap) = (flight.fract() as f32, flight as usize % 1000);
+            let turn = grain(number + STREAKS * lap, 3) * std::f32::consts::TAU;
+            let out = vec2(turn.cos(), 0.75 * turn.sin());
+            let from = 250.0 + 330.0 * progress;
+            let length = (30.0 + 80.0 * progress) * (0.5 + 0.5 * rush);
+            let (start, end) = (middle + out * from, middle + out * (from + length));
+            if FIELD_AREA.contains(start) && FIELD_AREA.contains(end) {
+                let opacity = 0.30 * rush * progress * (1.0 - progress) * 4.0;
+                ui.line(start, end, 1.0 + progress, palette::with_alpha(TEXT, opacity));
+            }
+        }
+    }
+    let pain = effects.pain();
+    if pain > 0.02 {
+        for ring in 0..EDGE {
+            let share = 1.0 - f32::from(ring) / f32::from(EDGE);
+            let color = palette::with_alpha(EMBER, 0.55 * pain * share * share);
+            let inset = 7.0 * (f32::from(ring) + 0.5);
+            let (left, right) = (FIELD_AREA.x + inset, FIELD_AREA.right() - inset);
+            let (top, bottom) = (FIELD_AREA.y + inset, FIELD_AREA.bottom() - inset);
+            let corners =
+                [vec2(left, top), vec2(right, top), vec2(right, bottom), vec2(left, bottom)];
+            for (&from, &to) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+                ui.line(from, to, 7.0, color);
+            }
+        }
+    }
 }
 
 /// Namen und Zustand über den Autos, dazu Texte, die von Treffern aufsteigen.
@@ -363,7 +500,7 @@ pub(super) fn labels(ui: &Ui, stage: &Stage, table: &Table, effects: &Effects) {
         if own && table.chase {
             continue;
         }
-        let Some(at) = project(ground(car.body.position) + Vec3::Y * 1.8) else { continue };
+        let Some(at) = project(layout::place(&car.body) + Vec3::Y * 1.8) else { continue };
         let color = palette::mix(color(car.id), TEXT, if own { 1.0 } else { 0.5 });
         ui.outlined_text(table.name(car.id), at - vec2(0.0, 5.0), 13.0, color);
         let share = car.condition();
@@ -378,17 +515,18 @@ pub(super) fn labels(ui: &Ui, stage: &Stage, table: &Table, effects: &Effects) {
     }
 }
 
-/// Countdown und Ergebnis einer Runde, groß über der Arena.
-pub(super) fn banner(ui: &Ui, table: &Table) {
-    let Some(state) = table.state else { return };
+/// Bereitschaft, Countdown und Ergebnis einer Runde, groß über der Arena.
+pub(super) fn banner(ui: &Ui, table: &Table) -> Option<Call> {
+    let state = table.state?;
     let large = |text: &str, color| {
         ui.outlined_text(text, vec2(FIELD_MIDDLE, 330.0), 110.0, color);
     };
     match state.phase {
+        Phase::Waiting => return muster(ui, table, state),
         Phase::Countdown { ticks_left } => {
             large(&seconds(ticks_left.min(COUNTDOWN_TICKS)).max(1).to_string(), TEXT);
             if table.mine().is_some() {
-                let hint = "1 bis 4: Auto wählen";
+                let hint = "M: Menü rechts zeigen";
                 ui.outlined_text(hint, vec2(FIELD_MIDDLE, 376.0), 18.0, TEXT);
             }
         }
@@ -403,6 +541,26 @@ pub(super) fn banner(ui: &Ui, table: &Table) {
         Phase::Over { winner, ticks_left } => result(ui, table, state, winner, ticks_left),
         Phase::Free => {}
     }
+    None
+}
+
+/// Tafel vor dem Start: wer noch fehlt, und der Knopf, mit dem man sich bereit meldet.
+fn muster(ui: &Ui, table: &Table, state: &State) -> Option<Call> {
+    let area = Rect::new(FIELD_MIDDLE - 190.0, 64.0, 380.0, 190.0);
+    ui.card(area);
+    ui.text(state.layout.name(), FIELD_MIDDLE, area.y + 38.0, 26.0, TEXT, Align::Center);
+    let (ready, all) = (state.cars.iter().filter(|car| car.ready).count(), state.cars.len());
+    let count = format!("{ready} von {all} sind bereit");
+    ui.text(&count, FIELD_MIDDLE, area.y + 62.0, 15.0, MUTED, Align::Center);
+    table.mine()?;
+    let label = if table.ready { "Doch nicht (B)" } else { "Bereit (B)" };
+    let button = Rect::new(FIELD_MIDDLE - 110.0, area.y + 78.0, 220.0, 44.0);
+    let pressed = ui.button(button, label, true).then_some(Call::Ready);
+    ui.text("← →: Auto wählen", FIELD_MIDDLE, area.y + 146.0, 14.0, MUTED, Align::Center);
+    // Damit jemand, der gerade nicht da ist, nicht alle aufhält.
+    let begin = table.is_host() && table.ready && ready < all;
+    let begin = begin && ui.link(FIELD_MIDDLE - 78.0, area.y + 172.0, "Nicht länger warten");
+    pressed.or(begin.then_some(Call::Begin))
 }
 
 /// Sieger und Stand einer Runde, bis die nächste beginnt.
@@ -482,7 +640,7 @@ pub(super) fn notice(ui: &Ui, table: &Table, stalled: bool) {
         Some(Phase::Playing { .. } | Phase::Free) if table.trouble.is_some() => {
             match table.trouble {
                 Some(Trouble::MissedGate) => {
-                    ("Tor verpasst! Zurück zum grünen Tor.".into(), WARNING, 350.0)
+                    ("Tor verpasst! Zurück zum grünen Tor oder R halten.".into(), WARNING, 450.0)
                 }
                 _ => ("Falsche Richtung!".into(), WARNING, 210.0),
             }

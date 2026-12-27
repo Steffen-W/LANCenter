@@ -1,8 +1,13 @@
 //! Arena, Hindernisse und Schatten als Körper.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{FRAC_PI_2, TAU},
+};
 
-use lancenter_derby::{CarState, Layout, PlayerId, Prop, PropKind, State};
+use lancenter_derby::{
+    CarState, Layout, Mound, PlayerId, Position, Prop, PropKind, Ramp, State, Track,
+};
 use macroquad::prelude::*;
 
 use super::{
@@ -13,7 +18,7 @@ use super::{
 use crate::{
     games::realtime::LEAP,
     scene::{
-        Body, Layer, Paint, Shape, Spring, Stage, grain,
+        Body, Layer, Paint, Shape, Spring, Stage, approach, grain,
         palette::{self, COAL, DUST, EMBER, FLAME_CORE, FLOOR, IVORY, STONE, TABLE, WARNING, WOOD},
         pose, pulse,
     },
@@ -57,7 +62,7 @@ pub(super) struct Shot<'a> {
 /// auch eine Reifenmauer aus hundert Stapeln nur wenige Aufrufe.
 #[derive(Debug, Clone)]
 pub(super) struct Model<Skin> {
-    parts: Vec<(Skin, Shape)>,
+    pub(super) parts: Vec<(Skin, Shape)>,
 }
 
 impl<Skin> Default for Model<Skin> {
@@ -120,6 +125,8 @@ struct Ground {
     layout: Layout,
     /// Boden, Rand und Pfeiler.
     arena: Model<Coat>,
+    /// Brücke, für sich, damit sie durchscheinen kann, siehe [`Self::hides`].
+    bridge: Model<Coat>,
     /// Was so weit draußen steht, dass es die feste Übersicht nicht zeigt.
     beyond: Model<Coat>,
     /// Lampen auf den Flutlichtmasten.
@@ -147,6 +154,8 @@ pub(super) struct Scenery {
     shoves: Vec<Shove>,
     pieces: Pieces,
     fleet: Fleet,
+    /// Wie weit die Brücke gerade durchscheint, von 0 bis 1.
+    glassy: f32,
 }
 
 /// Die beweglichen Hindernisse, mit dem Fuß im Ursprung.
@@ -211,7 +220,10 @@ impl Scenery {
         }
         stage.floor(layout::middle(chosen), Vec2::splat(140.0), TABLE);
         if let Some(ground) = &self.ground {
-            ground.draw(stage, shot.overview);
+            let own = shot.me.and_then(|me| shot.cars.iter().find(|car| car.id == me));
+            let hidden = own.is_some_and(|own| ground.hides(shot.eye, layout::place(&own.body)));
+            self.glassy = approach(self.glassy, f32::from(hidden), 12.0, shot.seconds);
+            ground.draw(stage, shot.overview, self.glassy);
         }
         shot.effects.draw_tracks(stage);
         let own = shot.me.and_then(|me| shot.state.car(me));
@@ -226,7 +238,7 @@ impl Scenery {
     fn draw_props(&mut self, stage: &mut Stage, shot: &Shot) {
         self.shoves.retain(|shove| shot.props.iter().any(|prop| prop.id == shove.id));
         for prop in shot.props {
-            let place = layout::ground(prop.spot.position());
+            let place = layout::ground(prop.spot.position()) + Vec3::Y * prop.height();
             let known = self.shoves.iter_mut().find(|shove| shove.id == prop.id);
             let shove = if let Some(shove) = known {
                 shove.push(place, shot.seconds);
@@ -301,15 +313,18 @@ impl Ground {
         let mut ground = Self {
             layout: chosen,
             arena: Model::default(),
+            bridge: Model::default(),
             beyond: Model::default(),
             lamps: Vec::new(),
         };
         let (floor, verge) = match chosen {
-            Layout::Pit => (GRAVEL, EARTH),
+            Layout::Pit | Layout::Hills => (GRAVEL, EARTH),
             Layout::Pillars | Layout::Oncoming => (CONCRETE, palette::mix(TABLE, EARTH, 0.4)),
             Layout::Ring => (ASPHALT, palette::mix(TABLE, MOSS, 0.45)),
             Layout::Dirt => (palette::shade(MOSS, 0.72), EARTH),
-            Layout::Eight => (palette::shade(MOSS, 0.6), palette::mix(TABLE, MOSS, 0.45)),
+            Layout::Eight | Layout::Flyover => {
+                (palette::shade(MOSS, 0.6), palette::mix(TABLE, MOSS, 0.45))
+            }
             Layout::Needle => (EARTH, palette::mix(TABLE, EARTH, 0.6)),
         };
         ground.arena.add((verge, Layer::Ground), &plate(&layout::rim(chosen, 3.0)), lifted(0.005));
@@ -319,12 +334,18 @@ impl Ground {
             lifted(FLOOR_LIFT),
         );
         match chosen {
-            Layout::Pit => ground.furnish_pit(),
+            Layout::Pit | Layout::Hills => ground.furnish_pit(),
             Layout::Pillars => ground.furnish_site(),
             Layout::Ring => ground.furnish_roundabout(),
-            Layout::Dirt | Layout::Eight | Layout::Oncoming | Layout::Needle => {
+            Layout::Dirt | Layout::Eight | Layout::Oncoming | Layout::Needle | Layout::Flyover => {
                 ground.furnish_track();
             }
+        }
+        for mound in chosen.mounds() {
+            ground.add_mound(mound, floor);
+        }
+        for ramp in chosen.ramps() {
+            ground.add_ramp(ramp);
         }
         for pillar in chosen.pillars() {
             let place = layout::ground(pillar.position);
@@ -339,13 +360,16 @@ impl Ground {
         ground
     }
 
-    fn draw(&self, stage: &mut Stage, overview: bool) {
+    fn draw(&self, stage: &mut Stage, overview: bool, glassy: f32) {
         let paint = |(color, layer): Coat| Paint {
             color,
             glow: if layer == Layer::Decal { 1.0 } else { 0.0 },
             layer,
         };
         self.arena.draw(stage, Mat4::IDENTITY, paint);
+        self.bridge.draw(stage, Mat4::IDENTITY, |coat| {
+            if glassy < 0.02 { paint(coat) } else { Paint::ghost(coat.0, 1.0 - 0.75 * glassy) }
+        });
         for pillar in self.layout.pillars() {
             let reach = Vec2::splat(pillar.radius * 1.35);
             stage.shadow(layout::ground(pillar.position) + vec3(0.12, 0.02, -0.1), reach, 0.4);
@@ -362,6 +386,19 @@ impl Ground {
             );
             stage.halo(lamp, 3.2, FLAME_CORE, 0.35);
         }
+    }
+
+    /// Ob die Brücke zwischen der Kamera und einem Auto liegt.
+    fn hides(&self, eye: Vec3, car: Vec3) -> bool {
+        const LOOKS: u8 = 24;
+        !self.bridge.parts.is_empty()
+            && (1..=LOOKS).any(|step| {
+                // Knapp über dem Auto beginnen, sonst zählte die Fahrbahn unter ihm.
+                let share = f32::from(step) / f32::from(LOOKS);
+                let at = (car + Vec3::Y * 0.5).lerp(eye, share);
+                let above = self.layout.floor(layout::position(at), f32::MAX).height;
+                above > at.y && above > car.y + 0.5
+            })
     }
 
     /// Punkt auf dem Achteck mit Abstand `outset` vom Rand, `share` seines Umfangs weit.
@@ -402,7 +439,7 @@ impl Ground {
             let tone = if number.is_multiple_of(2) { light } else { dark };
             let place = place(number, 1) * vec3(0.88, 1.0, 0.86) + middle;
             let pose = Mat4::from_scale_rotation_translation(size, turn, place);
-            self.decal(tone, 0.045, &blot(number, 18), pose);
+            self.blot(tone, 0.045, &blot(number, 18), pose);
         }
         for number in 0..count.max(17) * 7 {
             let size = 0.05 + 0.09 * grain(number, 14);
@@ -411,7 +448,186 @@ impl Ground {
             let tone = if number % 3 == 0 { light } else { dark };
             let place = place(number, 16) + middle;
             let pose = Mat4::from_scale_rotation_translation(size, turn, place);
-            self.decal(tone, 0.24, &blot(number, 6), pose);
+            self.blot(tone, 0.24, &blot(number, 6), pose);
+        }
+    }
+
+    /// Ein Fleck auf dem Boden, außer auf den Schanzen und dort, wo eine Brücke aufsitzt.
+    fn blot(&mut self, color: Color, opacity: f32, shape: &Shape, pose: Mat4) {
+        let at = layout::position(pose.w_axis.truncate());
+        let reach = pose.x_axis.length();
+        let (from, to) = (at.x - reach, at.x + reach);
+        let around =
+            [(from, at.y), (to, at.y), (at.x, at.y - reach), (at.x, at.y + reach), (at.x, at.y)];
+        let is_built = |(x, y): (f32, f32)| {
+            let at = Position { x, y };
+            self.layout.floor(at, f32::MAX).height > 0.0 && self.layout.earth(at).height <= 0.0
+        };
+        if !around.into_iter().any(is_built) {
+            self.decal(color, opacity, &self.drape(shape, pose), Mat4::IDENTITY);
+        }
+    }
+
+    /// Ein Erdwall. Er zählt zum Untergrund, damit Schatten und Reifenspuren auf ihm liegen. Unter
+    /// der Fahrbahn bleibt er offen, denn sie läuft über ihn hinweg, siehe [`Self::drape`].
+    fn add_mound(&mut self, mound: &Mound, tone: Color) {
+        const CELL: f32 = 0.26;
+        let reach = Vec2::splat(mound.reach);
+        let ends = [mound.from, mound.to].map(|end| vec2(end.x, end.y));
+        let low = ends[0].min(ends[1]) - reach;
+        let size = ends[0].max(ends[1]) + reach - low;
+        let (columns, rows) = ((size.x / CELL).ceil() as u16, (size.y / CELL).ceil() as u16);
+        let at = |column: u16, row: u16| Position {
+            x: low.x + f32::from(column) * CELL,
+            y: low.y + f32::from(row) * CELL,
+        };
+        let track = self.layout.track();
+        let on_road =
+            |at: Position| track.is_some_and(|track| track.distance(at) < track.width / 2.0 - 0.15);
+        let mut shape = Shape::default();
+        for (row, column) in
+            (0..=rows).flat_map(|row| (0..=columns).map(move |column| (row, column)))
+        {
+            let (place, normal) = self.lie(layout::ground(at(column, row)) + Vec3::Y * 0.01);
+            shape.point(place, normal);
+        }
+        let number = |column: u16, row: u16| row * (columns + 1) + column;
+        for (row, column) in (0..rows).flat_map(|row| (0..columns).map(move |column| (row, column)))
+        {
+            let cell = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(x, y)| (column + x, row + y));
+            let places = cell.map(|(column, row)| at(column, row));
+            let is_flat = places.iter().all(|&at| self.layout.earth(at).height <= 0.0);
+            if !is_flat && !places.into_iter().all(on_road) {
+                let [a, b, c, d] = cell.map(|(column, row)| number(column, row));
+                shape.quad(a, b, c, d);
+            }
+        }
+        self.arena.add((tone, Layer::Ground), &shape, Mat4::IDENTITY);
+    }
+
+    /// Hebt einen Punkt vom ebenen Boden auf die Erdwälle, samt ihrer Normalen dort.
+    fn lie(&self, place: Vec3) -> (Vec3, Vec3) {
+        let ground = self.layout.earth(layout::position(place));
+        let normal = vec3(-ground.slope.0, 1.0, -ground.slope.1).normalize();
+        (place + Vec3::Y * ground.height, normal)
+    }
+
+    /// Legt eine flache Form über die Erdwälle. Große Dreiecke zerfallen dabei in kleine.
+    fn drape(&self, shape: &Shape, pose: Mat4) -> Shape {
+        const FINE: f32 = 0.5;
+        let mut draped = Shape::default();
+        let mut known = HashMap::new();
+        let corner = |index: &u16| {
+            let point = shape.points().get(usize::from(*index));
+            point.map_or(Vec3::ZERO, |point| pose.transform_point3(point.position))
+        };
+        let (triangles, _) = shape.indices().as_chunks::<3>();
+        let mut open: Vec<_> =
+            triangles.iter().map(|triangle| triangle.each_ref().map(corner)).collect();
+        while let Some([a, b, c]) = open.pop() {
+            // Die längste Seite nach vorn drehen und dort teilen.
+            let [ab, bc, ca] = [a.distance(b), b.distance(c), c.distance(a)];
+            let [a, b, c] = if ab >= bc && ab >= ca {
+                [a, b, c]
+            } else if bc >= ca {
+                [b, c, a]
+            } else {
+                [c, a, b]
+            };
+            let longest = ab.max(bc).max(ca);
+            let near = |mound: &Mound| {
+                let [from, to] = [mound.from, mound.to].map(layout::ground);
+                let middle = (a + b + c) / 3.0;
+                let along = (middle - from).dot(to - from) / (to - from).length_squared().max(0.01);
+                let nearest = from.lerp(to, along.clamp(0.0, 1.0));
+                nearest.distance(middle) < mound.reach + longest
+            };
+            if longest > FINE && self.layout.mounds().iter().any(near) {
+                let half = a.midpoint(b);
+                open.extend([[a, half, c], [half, b, c]]);
+                continue;
+            }
+            // Ecken, die sich Dreiecke teilen, gibt es nur einmal.
+            let [a, b, c] = [a, b, c].map(|place| {
+                *known.entry(place.to_array().map(f32::to_bits)).or_insert_with(|| {
+                    let (place, normal) = self.lie(place);
+                    draped.point(place, normal)
+                })
+            });
+            draped.triangle(a, b, c);
+        }
+        draped
+    }
+
+    /// Eine Schanze aus Bohlen mit einer Kante in Warnfarben, ebenfalls Teil des Untergrunds.
+    fn add_ramp(&mut self, ramp: &Ramp) {
+        const PLANKS: u8 = 9;
+        let half = ramp.width / 2.0;
+        let up = |along: f32| ramp.height * along / ramp.length;
+        let at = |along: f32, aside: f32, height: f32| {
+            layout::ground(ramp.place(along, aside)) + Vec3::Y * height
+        };
+        let forward = layout::along(ramp.direction);
+        let normal = (Vec3::Y * ramp.length - forward * ramp.height).normalize();
+        let mut top = |from: f32, to: f32, [left, right]: [f32; 2], lift: f32, tone: Color| {
+            let corners = [(from, left), (from, right), (to, right), (to, left)]
+                .map(|(along, aside)| at(along, aside, up(along) + lift));
+            let mut shape = Shape::default();
+            track::face(&mut shape, corners, normal);
+            self.arena.add((tone, Layer::Ground), &shape, Mat4::IDENTITY);
+        };
+        let board = ramp.length / f32::from(PLANKS);
+        for plank in 0..PLANKS {
+            let from = f32::from(plank) * board;
+            let tone = palette::shade(WOOD, if plank.is_multiple_of(2) { 0.92 } else { 0.8 });
+            top(from, from + board, [-half, half], 0.026, tone);
+        }
+        for number in 0..8_u8 {
+            let [left, right] =
+                [number, number + 1].map(|edge| ramp.width * f32::from(edge) / 8.0 - half);
+            let tone = if number.is_multiple_of(2) { WARNING } else { COAL };
+            top(ramp.length - 0.35, ramp.length, [left, right], 0.034, tone);
+        }
+        let mut frame = Shape::default();
+        for side in [-1.0, 1.0] {
+            let edge = side * half;
+            let out = -forward.cross(Vec3::NEG_Y) * side;
+            let corners = [
+                at(0.0, edge, 0.0),
+                at(ramp.length, edge, 0.0),
+                at(ramp.length, edge, ramp.height),
+            ];
+            let [a, b, c] = corners;
+            track::face(&mut frame, [a, b, c, a + Vec3::Y * 0.026], out);
+        }
+        let end = ramp.length;
+        let back = [(-half, 0.0), (half, 0.0), (half, ramp.height), (-half, ramp.height)];
+        track::face(&mut frame, back.map(|(aside, height)| at(end, aside, height)), forward);
+        self.arena.add((palette::shade(RUST, 0.85), Layer::Ground), &frame, Mat4::IDENTITY);
+    }
+
+    /// Damm und Überführung einer Strecke.
+    fn add_bridge(&mut self, track: &Track) {
+        let Some(bridge) = track::bridge(track) else { return };
+        let mut add = |color: Color, shape: &Shape, height: f32| {
+            self.bridge.add((color, Layer::Solid), shape, lifted(height));
+        };
+        add(palette::shade(ASPHALT, 1.1), &bridge.road, 0.028);
+        for line in &bridge.lines {
+            add(palette::mix(ASPHALT, IVORY, 0.6), line, 0.036);
+        }
+        add(palette::shade(STONE, 0.85), &bridge.walls, 0.0);
+        for (rail, tone) in bridge.rails.iter().zip([SIGNAL_RED, IVORY]) {
+            add(palette::shade(tone, 0.85), rail, 0.0);
+        }
+    }
+
+    /// Belag der Strecke.
+    fn surface(&self) -> Color {
+        match self.layout {
+            Layout::Dirt => GRAVEL,
+            Layout::Needle => palette::shade(GRAVEL, 1.12),
+            _ => ASPHALT,
         }
     }
 
@@ -562,17 +778,13 @@ impl Ground {
     fn furnish_track(&mut self) {
         let Some(track) = self.layout.track() else { return };
         self.add_blots([DUST, COAL], 60);
-        let surface = match self.layout {
-            Layout::Dirt => GRAVEL,
-            Layout::Needle => palette::shade(GRAVEL, 1.12),
-            _ => ASPHALT,
-        };
-        self.arena.add((surface, Layer::Ground), &track::road(track), lifted(0.022));
+        let road = self.drape(&track::road(track), lifted(0.022));
+        self.arena.add((self.surface(), Layer::Ground), &road, Mat4::IDENTITY);
         for edge in track::edges(track) {
-            self.decal(IVORY, 0.5, &edge, lifted(0.026));
+            self.decal(IVORY, 0.5, &self.drape(&edge, lifted(0.026)), Mat4::IDENTITY);
         }
         for (arrow, stand) in track::arrows(track) {
-            self.decal(IVORY, 0.32, &arrow, stand * lifted(0.026));
+            self.decal(IVORY, 0.32, &self.drape(&arrow, stand * lifted(0.026)), Mat4::IDENTITY);
         }
         for (bright, frame, size) in track::finish_line(track) {
             let tone = if bright { IVORY } else { COAL };
@@ -586,6 +798,7 @@ impl Ground {
             let top = vec3(length, 0.16, 0.7 * track::RAIL);
             self.solid(palette::shade(tone, 0.85), frame, Vec3::Y * 0.38, top);
         }
+        self.add_bridge(track);
         self.add_guard_rail();
         self.add_trees();
     }
@@ -792,15 +1005,48 @@ fn cone(segments: u16) -> Shape {
 
 #[cfg(test)]
 mod tests {
+    use lancenter_derby::Body as Pose;
+
     use super::*;
+    use crate::games::derby::camera;
     use crate::scene::{DRAW_CALL_INDICES, DRAW_CALL_VERTICES};
+
+    #[test]
+    fn the_bridge_hides_only_cars_below_it() {
+        let layout = Layout::Flyover;
+        let (ground, track) = (Ground::new(layout), layout.track().expect("eine Strecke"));
+        let count = track.path.len();
+        let mut camera = camera::Camera::default();
+        let mut hidden = 0;
+        for step in 0..3 * count {
+            let (index, seconds) = (step % count, 0.05);
+            let [at, next] = [index, index + 1].map(|index| track.path[index % count]);
+            let (x, y) = (next.x - at.x, next.y - at.y);
+            let length = x.hypot(y);
+            let body = Pose {
+                velocity: (x / length * 11.0, y / length * 11.0),
+                height: track.height(index),
+                ..Pose::resting(at, y.atan2(x))
+            };
+            let view = camera.view(Some(&body), true, (1, layout), seconds);
+            let hides = ground.hides(camera::eye(&view), layout::place(&body));
+            if step >= count && hides {
+                hidden += 1;
+                let above = layout.floor(at, f32::MAX).height;
+                assert!(track.height(index) <= 0.0, "{index}: {} unter {above}", body.height);
+            }
+        }
+        assert!(hidden > 0, "darunter ist das Auto verdeckt");
+    }
 
     #[test]
     fn every_arena_fits_into_single_draw_calls() {
         for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
             let ground = Ground::new(layout);
             let mut corners = 0;
-            for (_, shape) in ground.arena.parts.iter().chain(&ground.beyond.parts) {
+            for (_, shape) in
+                ground.arena.parts.iter().chain(&ground.beyond.parts).chain(&ground.bridge.parts)
+            {
                 assert!(shape.points().len() < DRAW_CALL_VERTICES, "{layout:?}");
                 assert!(shape.indices().len() < DRAW_CALL_INDICES, "{layout:?}");
                 corners += shape.points().len();

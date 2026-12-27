@@ -126,15 +126,17 @@ const DERBY: Guide = Guide {
         ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
         ("Leertaste", "Handbremse: Das Heck bricht aus"),
         ("Umschalt", "Nitro zünden"),
-        ("1 bis 4 oder Mausklick", "Auto für den nächsten Start: leicht, mittel, schwer oder Düse"),
-        ("C", "zwischen Übersicht und mitfahrender Kamera wechseln"),
+        ("Q und E", "Auto wählen, vor dem Start auch mit ← und →"),
+        ("B", "bereit: Die Runde beginnt, sobald es alle sind"),
+        ("C, M", "Kamera wechseln; Menü rechts zeigen oder ausblenden"),
     ],
     tips: &[
         "Triff die Seite oder das Heck der anderen. Deine Front hält am meisten aus.",
-        "Nitro gibt es fürs Rammen, Driften und Zerstören.",
+        "Nitro gibt es fürs Rammen, Driften, Zerstören und für weite Sprünge.",
+        "Harte Treffer in die Seite können Autos umwerfen. Sie drehen sich von selbst zurück.",
         "Fässer explodieren bei einem harten Treffer und reißen andere Fässer mit.",
         "Wer zu lange niemanden rammt, wird gewarnt und verliert dann Zustand.",
-        "Bots holt rechts unter dem Spielstand, wer das Spiel gestartet hat.",
+        "Wer das Spiel gestartet hat, wählt rechts die Arena und holt Bots.",
     ],
 };
 
@@ -147,17 +149,18 @@ const RACE: Guide = Guide {
     ],
     controls: &[
         ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
-        ("Leertaste", "Handbremse: Das Heck bricht aus"),
-        ("Umschalt", "Nitro zünden"),
-        ("1 bis 4 oder Mausklick", "Auto für den nächsten Start: leicht, mittel, schwer oder Düse"),
-        ("C", "zwischen Übersicht und mitfahrender Kamera wechseln"),
+        ("Leertaste, Umschalt", "Handbremse, bei der das Heck ausbricht, und Nitro"),
+        ("R halten", "Auto zurück ans letzte Tor setzen; der Schaden bleibt"),
+        ("Q und E", "Auto wählen, vor dem Start auch mit ← und →"),
+        ("B", "bereit: Die Runde beginnt, sobald es alle sind"),
+        ("C, M", "Kamera wechseln; Menü rechts zeigen oder ausblenden"),
     ],
     tips: &[
-        "Vier Strecken wechseln sich ab, auch mit Kreuzung, Gegenverkehr und Engstellen.",
+        "Fünf Strecken wechseln sich ab. Wer das Spiel gestartet hat, kann rechts oben wählen.",
         "Neben offenen Strecken kommt man nur langsam voran.",
         "Nach einem Totalschaden geht es nach zwei Sekunden am letzten Tor weiter.",
-        "Der Düsenrenner ist der Schnellste, braucht aber Anlauf und hält wenig aus.",
-        "Nitro gibt es fürs Rammen, Driften und Zerstören.",
+        "Der Düsenrenner ist der Schnellste, aber nur, wer vor den Kurven bremst, gewinnt mit ihm.",
+        "Nitro gibt es fürs Rammen, Driften, Zerstören und für weite Sprünge.",
         "Ist der Erste im Ziel, haben die anderen noch 20 Sekunden.",
     ],
 };
@@ -178,17 +181,17 @@ impl Guide {
         }
         y += 14.0;
         for (keys, effect) in self.controls {
-            ui.panel(Rect::new(LEFT, y, 800.0, 32.0), FIELD);
-            ui.text(keys, LEFT + 14.0, y + 21.0, 16.0, ACCENT_HOVER, Align::Left);
-            ui.text(effect, LEFT + 270.0, y + 21.0, 16.0, TEXT, Align::Left);
-            y += 38.0;
+            ui.panel(Rect::new(LEFT, y, 800.0, 28.0), FIELD);
+            ui.text(keys, LEFT + 14.0, y + 19.0, 16.0, ACCENT_HOVER, Align::Left);
+            ui.text(effect, LEFT + 270.0, y + 19.0, 16.0, TEXT, Align::Left);
+            y += 32.0;
         }
         y += 24.0;
         for line in self.tips {
             ui.text(line, LEFT, y, 16.0, MUTED, Align::Left);
             y += LINE;
         }
-        ui.button(Rect::new(540.0, 598.0, 200.0, 44.0), "Schließen", true)
+        ui.button(Rect::new(540.0, 606.0, 200.0, 40.0), "Schließen", true)
             || is_key_pressed(KeyCode::Escape)
     }
 }

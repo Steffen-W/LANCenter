@@ -15,10 +15,10 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use lancenter_realtime::{Level, Rng};
 
 use crate::{
-    BARRIER_RADIUS, Body, CAR_LENGTH, CAR_WIDTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, Input,
-    Layout, Phase, PlayerId, Position, PropKind, Side, State, Track, WRECK_POINTS,
-    body::{Course, step, turn_between},
-    contact::{cars_touch, side_towards},
+    BARRIER_RADIUS, Body, CAR_LENGTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, Input, Layout,
+    Phase, PlayerId, Position, PropKind, Ramp, Side, State, Track, WRECK_POINTS,
+    body::{BRAKE, Course, step, turn_between},
+    contact::{cars_touch, level, side_towards},
 };
 
 /// Worin sich die Stufen unterscheiden. Der Ablauf ist für alle derselbe.
@@ -155,13 +155,16 @@ impl Bot {
             // Jede Runde ein anderes Auto; vor dem Start gilt die Wahl noch.
             self.class = self.rng.pick(&CarClass::ALL).unwrap_or_default();
         }
+        // Erst ab dem zweiten Schritt, siehe `World::apply`.
+        let ready = state.phase == Phase::Waiting && self.round == Some(state.round);
         self.round = Some(state.round);
         let me = state.car(me).filter(|me| me.drives());
-        let Some(me) = me.filter(|_| !matches!(state.phase, Phase::Countdown { .. })) else {
+        let stands = matches!(state.phase, Phase::Waiting | Phase::Countdown { .. });
+        let Some(me) = me.filter(|_| !stands) else {
             (self.target, self.stroll, self.plan) = (None, None, None);
             // Nicht alle fahren im selben Augenblick los.
             (self.wait, self.stalled) = (self.whim(0) as u8 % self.tuning.reaction, 0);
-            return Input::default().with_class(self.class);
+            return Input::default().with_class(self.class).with_ready(ready);
         };
 
         let stands = self.plan.is_some() && body.speed() < CRAWL;
@@ -189,7 +192,8 @@ impl Bot {
 
     /// Folgt der Strecke auf einer eigenen Spur und bremst vor Kurven.
     fn race(&mut self, track: &Track, state: &State, me: &CarState, body: Body) -> Plan {
-        let ground = Ground { state, me: me.id, tuning: self.tuning };
+        let ground =
+            Ground { state, me: me.id, height: body.height, class: me.class, tuning: self.tuning };
         // Auch die leichte Stufe soll nicht hinterherschleichen.
         let top = me.class.tuning().speed * (0.35 + 0.65 * self.tuning.pace);
         let look = 2.5 + 0.4 * body.speed();
@@ -216,14 +220,20 @@ impl Bot {
         let turn = turn_between(body.heading, heading).abs();
         let (_, (x, y)) = track.ahead(me.gates, body.position, look + 0.45 * body.speed());
         let curve = turn_between(body.heading, y.atan2(x)).abs().max(turn);
-        let nitro = curve < 0.3 && me.nitro > if me.boosting { 0 } else { 30 };
-        Plan { heading, speed: top * (1.25 - 0.5 * curve).clamp(0.4, 1.0), nitro }
+        // Sehr schnelle Autos reizt er lange nicht aus, sonst gewännen sie fast jedes Rennen.
+        let nerve = 1.0 - 0.075 * (me.class.tuning().speed - 12.0).max(0.0);
+        let limit = nerve * safe_speed(track, me.gates, &body);
+        let nitro = curve < 0.3
+            && limit > 1.2 * body.speed()
+            && me.nitro > if me.boosting { 0 } else { 30 };
+        Plan { heading, speed: (top * (1.25 - 0.5 * curve).clamp(0.4, 1.0)).min(limit), nitro }
     }
 
     /// Entscheidet, wohin es als Nächstes geht.
     fn think(&mut self, state: &State, me: &CarState, body: Body) -> Plan {
         let top = me.class.tuning().speed;
-        let ground = Ground { state, me: me.id, tuning: self.tuning };
+        let ground =
+            Ground { state, me: me.id, height: body.height, class: me.class, tuning: self.tuning };
         let Some(chase) = self.choose(state, me, body) else {
             return self.cruise(&ground, body, top);
         };
@@ -234,7 +244,7 @@ impl Bot {
             if ahead < 1.2 && speed < 0.4 * top {
                 // Nase an Blech: Ohne Anlauf richtet der Stoß nichts an.
                 let (x, y) = body.forward();
-                if ground.clearance(body.position, (-x, -y)) > CAR_LENGTH {
+                if ground.clearance(body.position, (-x, -y)) > me.class.size().0 {
                     self.wait = self.pause(38);
                     return Plan { heading: chase.heading, speed: -top, nitro: false };
                 }
@@ -394,7 +404,8 @@ impl Bot {
     /// Das Auto steht, obwohl es fahren soll: in die Gegenrichtung, mit der Nase dorthin,
     /// wo Platz ist.
     fn break_free(&mut self, state: &State, me: &CarState, body: Body) -> Plan {
-        let ground = Ground { state, me: me.id, tuning: self.tuning };
+        let ground =
+            Ground { state, me: me.id, height: body.height, class: me.class, tuning: self.tuning };
         let backwards = self.plan.is_none_or(|plan| plan.speed > 0.0);
         self.wait = self.pause(34);
         let top = me.class.tuning().speed;
@@ -433,6 +444,34 @@ fn delta(from: Position, to: Position) -> (f32, f32) {
 /// Anteil des Tempos, mit dem sich so weit einlenken lässt. Langsamer ist der Kreis enger.
 fn bend(turn: f32) -> f32 {
     (1.25 - 0.5 * turn).clamp(0.45, 1.0)
+}
+
+/// Höchstes Tempo, mit dem das Auto die Kurven vor sich noch bekommt, wenn es rechtzeitig
+/// bremst.
+pub(crate) fn safe_speed(track: &Track, gates: u8, body: &Body) -> f32 {
+    /// So lang ist ein Stück, dessen Krümmung zählt, und so viele davon sieht er voraus.
+    const PIECE: f32 = 2.0;
+    const PIECES: u8 = 9;
+    /// Anteile von Haftung und Bremse, auf die er sich verlässt. Wo Leitplanken stehen, trägt
+    /// es ihn schlimmstenfalls bis dorthin, sonst ins Gelände.
+    const HOLD: (f32, f32) = (1.5, 0.95);
+    const BRAKING: f32 = 0.75;
+    let hold = if track.is_walled() { HOLD.0 } else { HOLD.1 };
+    let slide = body.class.tuning().slide;
+    let facing = |distance: f32| {
+        let (_, (x, y)) = track.ahead(gates, body.position, distance);
+        y.atan2(x)
+    };
+    (0..PIECES)
+        .map(|piece| {
+            let distance = f32::from(piece) * PIECE;
+            // Über drei Stücke gemittelt, sonst zählte jeder Knick des Wegs einzeln.
+            let turn = turn_between(facing(distance), facing(distance + 3.0 * PIECE)).abs();
+            let bend = turn / (3.0 * PIECE);
+            let slowest = hold * slide / bend.max(1e-3);
+            (slowest + 2.0 * BRAKING * BRAKE * distance).sqrt()
+        })
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// Ob ein Stoß in diese Richtung den Gegner in ein Fass schiebt.
@@ -488,6 +527,9 @@ fn drive(plan: Plan, body: Body) -> Input {
 struct Ground<'a> {
     state: &'a State,
     me: PlayerId,
+    /// Höhe des eigenen Autos: Was darüber oder darunter ist, steht nicht im Weg.
+    height: f32,
+    class: CarClass,
     tuning: Tuning,
 }
 
@@ -527,6 +569,7 @@ impl Ground<'_> {
             .cars
             .iter()
             .filter(|car| car.id != self.me && car.drives())
+            .filter(|car| level(car.body.height, self.height))
             .map(|car| delta(body.position, car.body.position))
             .filter(|(dx, dy)| dx.hypot(*dy) < 4.0)
             .map(|(dx, dy)| dy.atan2(dx))
@@ -539,10 +582,12 @@ impl Ground<'_> {
         let wrecks = cars
             .iter()
             .filter(|car| car.id != self.me && car.present && !car.drives())
-            .map(|car| (car.body.position, CAR_LENGTH / 2.0));
+            .filter(|car| level(car.body.height, self.height))
+            .map(|car| (car.body.position, car.class.size().0 / 2.0));
         // Kisten halten niemanden auf.
         let props = props
             .iter()
+            .filter(|prop| level(prop.height(), self.height))
             .filter(|prop| match prop.kind {
                 PropKind::Tyres => true,
                 PropKind::Crate => false,
@@ -558,12 +603,23 @@ impl Ground<'_> {
             self.state.layout.pillars().iter().map(|pillar| (pillar.position, pillar.radius));
         // Eine Leitplanke ist für den Blick nach vorn eine dichte Reihe von Pfosten.
         let posts = self.state.layout.track().map_or(&[][..], |track| &track.barriers);
-        let posts = posts.iter().map(|barrier| (barrier.from, BARRIER_RADIUS));
+        // Die Rückseite einer Schanze fehlt hier, sonst führe niemand hinauf.
+        let sides = self.state.layout.ramps().iter().flat_map(Ramp::sides);
+        let posts = posts
+            .iter()
+            .copied()
+            .chain(sides)
+            .filter(|barrier| barrier.blocks(self.height))
+            .map(|barrier| (barrier.from, BARRIER_RADIUS));
+        let (length, width) = self.class.size();
+        // Wie viel länger es ist als die Autos, auf die alle Abstände abgestimmt sind.
+        let nose = (length - CAR_LENGTH) / 2.0;
         pillars
             .chain(posts)
             .chain(self.loose())
-            .map(|(center, radius)| reach(from, direction, center, radius + 0.6 * CAR_WIDTH))
+            .map(|(center, radius)| reach(from, direction, center, radius + 0.6 * width))
             .fold(to_wall(self.state.layout, from, direction), f32::min)
+            - nose
     }
 }
 
@@ -971,6 +1027,7 @@ mod tests {
         }
         // Wer auf welchem Platz startet, soll nicht entscheiden: Die Stufen sitzen gemischt.
         let mixed = [Easy, Hard, Medium, Easy, Hard, Medium];
+        let starts = (12 * Layout::TRACKS.len() * mixed.len() / Level::ALL.len()) as f32;
         let mut places = [0_usize; 3];
         for Finish { ranking, .. } in (1..=12).flat_map(|seed| races(&mixed, seed)) {
             for (place, id) in ranking.iter().enumerate() {
@@ -979,7 +1036,7 @@ mod tests {
         }
         println!(
             "Mittlerer Platz (leicht, mittel, schwer): {:?}",
-            places.map(|sum| sum as f32 / 96.0)
+            places.map(|sum| sum as f32 / starts)
         );
     }
 

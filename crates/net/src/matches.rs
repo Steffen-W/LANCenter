@@ -248,6 +248,9 @@ impl Hosted {
             Request::Begin => {
                 let players = self.info.players.len();
                 let hosts = self.info.starter() == Some(from);
+                if hosts && let Some(derby) = self.derby() {
+                    derby.begin();
+                }
                 if hosts && self.board().is_some_and(|board| board.begin(players)) {
                     Outcome::Changed
                 } else {
@@ -272,6 +275,23 @@ impl Hosted {
             }
             Request::AddBot(level) => self.add_bot(from, level),
             Request::RemoveBot => self.remove_bot(from),
+            Request::Abort => {
+                if self.info.starter() == Some(from)
+                    && let Some(derby) = self.derby()
+                {
+                    derby.abort();
+                }
+                Outcome::Unchanged
+            }
+            Request::Choose(layout) => {
+                if self.info.starter() == Some(from)
+                    && let Some(derby) = self.derby()
+                {
+                    derby.choose(layout);
+                }
+                // Alle erfahren es mit dem nächsten Zustand.
+                Outcome::Unchanged
+            }
             Request::Rematch => {
                 if self.info.seat(from).is_none() {
                     return Outcome::Unchanged;
@@ -367,6 +387,14 @@ impl Hosted {
         match &mut self.info.stage {
             Stage::Board(board) => Some(board),
             Stage::Arena | Stage::Scrapyard | Stage::Derby | Stage::Race => None,
+        }
+    }
+
+    /// Die Welt von Blechschaden oder Blechrennen.
+    fn derby(&mut self) -> Option<&mut derby::World> {
+        match &mut self.realtime {
+            Some(Realtime::Derby(derby)) => Some(&mut derby.simulation.world),
+            _ => None,
         }
     }
 
@@ -1140,6 +1168,27 @@ mod tests {
         assert_eq!(first.iter().map(|(member, _)| *member).collect::<Vec<_>>(), [a, b]);
         let first = first[0].1.state.clone();
         assert_eq!(first.cars.len(), 4);
+        assert_eq!(first.phase, derby::Phase::Waiting);
+        // Nur der Starter wählt die Arena und wartet nicht länger auf die anderen.
+        ask(&mut hosted, b, Request::Choose(derby::Layout::Ring));
+        ask(&mut hosted, b, Request::Begin);
+        let still = derby_states(&mut hosted)[0].1.state.clone();
+        assert_eq!((still.layout, still.phase), (first.layout, derby::Phase::Waiting));
+        ask(&mut hosted, a, Request::Choose(derby::Layout::Ring));
+        // Eine Rennstrecke gibt es in Blechschaden nicht.
+        ask(&mut hosted, a, Request::Choose(derby::Layout::Dirt));
+        ask(&mut hosted, a, Request::Begin);
+        let first = derby_states(&mut hosted)[0].1.state.clone();
+        assert_eq!(first.layout, derby::Layout::Ring);
+        // Auch abbrechen kann nur er. Danach sind alle noch da.
+        ask(&mut hosted, b, Request::Abort);
+        assert_eq!(derby_states(&mut hosted)[0].1.state.round, first.round);
+        ask(&mut hosted, a, Request::Abort);
+        let again = derby_states(&mut hosted)[0].1.state.clone();
+        assert_eq!((again.phase, again.layout), (derby::Phase::Waiting, first.layout));
+        assert_eq!(again.cars.len(), first.cars.len());
+        ask(&mut hosted, a, Request::Begin);
+        let first = derby_states(&mut hosted)[0].1.state.clone();
         assert!(matches!(first.phase, derby::Phase::Countdown { .. }));
 
         assert_eq!(hosted.lost(b), Outcome::Changed);

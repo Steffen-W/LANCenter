@@ -10,6 +10,9 @@
 //! „Blechrennen“ ist dasselbe Spiel auf Rennstrecken ([`Track`], [`World::race`]): Es gewinnt,
 //! wer als Erster alle Runden durch alle Tore gefahren ist.
 //!
+//! Erdwälle, Schanzen und Brücken geben dem Boden eine Höhe ([`Layout::floor`]). Autos fahren
+//! darüber, springen, neigen sich und überschlagen sich, siehe [`Body`].
+//!
 //! Längen und Positionen zählen in Kacheln wie in den anderen Spielen, auch wenn Autos
 //! sich frei bewegen; `(0, 0)` liegt oben links. Winkel sind im Bogenmaß: 0 zeigt nach
 //! rechts (+x), ein Viertelkreis nach unten (+y).
@@ -23,6 +26,7 @@ mod input;
 mod interpolation;
 mod prediction;
 mod state;
+mod terrain;
 mod track;
 mod world;
 
@@ -32,14 +36,16 @@ pub use lancenter_realtime::{Level, MAX_INPUTS_PER_PACKET, PlayerId, TICK_SECOND
 pub use body::{AXLE, Body, CAR_LENGTH, CAR_WIDTH, MAX_STEER, turn_between};
 pub use bot::Bot;
 pub use class::CarClass;
+pub use contact::scrape;
 pub use field::{CHAMFER, Layout, Pillar, Position};
-pub use input::{Input, InputPacket, InputQueue};
+pub use input::{Input, InputPacket, InputQueue, Signal};
 pub use interpolation::Interpolator;
 pub use prediction::Predictor;
 pub use state::{
     CarState, Dents, Event, EventKind, Phase, Prop, PropKind, Side, Snapshot, Spot, State,
 };
-pub use track::{BARRIER_RADIUS, Barrier, Gate, Track};
+pub use terrain::{CAR_HEIGHT, Footing, Mound, Ramp};
+pub use track::{BARRIER_RADIUS, Barrier, DECK, Gate, Track};
 pub use world::World;
 
 /// Jeder zweite Schritt wird verschickt, also 30 Zustände pro Sekunde.

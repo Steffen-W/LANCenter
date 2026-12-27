@@ -24,14 +24,30 @@ const PARTIALS: [f32; 10] = [0.5, 1.0, 0.4, 0.8, 0.35, 0.7, 0.3, 0.6, 0.25, 0.5]
 const ENGINE_LEVEL: f32 = 0.04;
 const SKID_LEVEL: f32 = 0.05;
 
-/// Übergibt die Vorgaben ohne Sperre an den Tonthread. Alle drei Werte stehen mit einem Zähler
+/// Große Diesel zünden um diesen Anteil langsamer.
+const DEEP_PITCH: f32 = 0.58;
+
+const JET: u16 = 1 << 15;
+/// Bis zu dieser Drehzahl, der im Stand, schweigt das Triebwerk.
+const JET_IDLE: f32 = 0.13;
+const DEEP: u16 = 1 << 14;
+/// Triebwerk: Pfeifen des Verdichters in Schwingungen je Sekunde bei Leerlauf und Volllast,
+/// und Lautstärken von Pfeifen und Rauschen.
+const WHINE: (f32, f32) = (430.0, 1500.0);
+const WHINE_LEVEL: f32 = 0.022;
+const ROAR_LEVEL: f32 = 0.055;
+
+/// Übergibt die Vorgaben ohne Sperre an den Tonthread. Alle Werte stehen mit einem Zähler
 /// in einer Zahl: So passen sie stets zusammen, und auch gleiche Werte gelten als Auffrischung.
 #[derive(Default)]
 pub(super) struct Controls(AtomicU64);
 
 impl Controls {
     pub(super) fn set(&self, motor: Motor) {
-        let count = (self.0.load(Ordering::Relaxed) as u16).wrapping_add(1);
+        // Die obersten Bits des Zählers sagen, ob es ein Triebwerk oder ein Diesel ist.
+        let count = (self.0.load(Ordering::Relaxed) as u16).wrapping_add(1) & !(JET | DEEP);
+        let count = if motor.jet { count | JET } else { count };
+        let count = if motor.deep { count | DEEP } else { count };
         let packed = [motor.skid, motor.load, motor.revs].into_iter().fold(0, |packed, value| {
             // Die Umwandlung macht aus NaN eine 0.
             let step = (value.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
@@ -99,6 +115,11 @@ pub(super) struct Engine {
     /// Lage im Umlauf des Motors und in der Schwingung der Reifen, von 0 bis 1.
     cycle: f32,
     squeal: f32,
+    whine: f32,
+    /// Anteil des Triebwerks, damit der Wechsel des Autos nicht knackt.
+    turbine: Ramp,
+    /// Anteil des Diesels.
+    diesel: Ramp,
     noise: Noise,
     /// Leichtes Schwanken der Tonhöhen, damit der Dauerton nicht künstlich steht.
     wander: Drift,
@@ -106,6 +127,8 @@ pub(super) struct Engine {
     breath: Drift,
     /// Raues Reiben der Reifen.
     grit: Drift,
+    /// Abgasstrahl des Triebwerks.
+    roar: Drift,
 }
 
 impl Engine {
@@ -122,10 +145,14 @@ impl Engine {
             presence: Ramp::new(0.0, FADE, rate),
             cycle: 0.0,
             squeal: 0.0,
+            whine: 0.0,
+            turbine: Ramp::new(0.0, FADE, rate),
+            diesel: Ramp::new(0.0, FADE, rate),
             noise: Noise::default(),
             wander: Drift::new(3.0, rate),
             breath: Drift::new(500.0, rate),
             grit: Drift::new(140.0, rate),
+            roar: Drift::new(900.0, rate),
         }
     }
 
@@ -137,7 +164,9 @@ impl Engine {
         self.seen = packed;
         self.fresh = (PATIENCE * self.rate) as u32;
         let part = |place: u32| f32::from((packed >> (16 * place)) as u16) / f32::from(u16::MAX);
-        self.target = Motor { revs: part(1), load: part(2), skid: part(3) };
+        let is = |flag| packed as u16 & flag != 0;
+        self.target =
+            Motor { revs: part(1), load: part(2), skid: part(3), jet: is(JET), deep: is(DEEP) };
         // Aus der Stille heraus gibt es keinen alten Ton, von dem aus er gleiten müsste.
         if self.presence.value <= 0.0 {
             self.now = self.target;
@@ -156,12 +185,37 @@ impl Engine {
         self.now.load += (self.target.load - self.now.load) * self.glide;
         self.now.skid += (self.target.skid - self.now.skid) * self.glide;
         let wander = self.wander.next(&mut self.noise);
-        presence * (self.engine(wander) + self.tyres(wander))
+        let turbine = self.turbine.toward(f32::from(u8::from(self.target.jet)));
+        let mut motor = 0.0;
+        if turbine < 1.0 {
+            motor += (1.0 - turbine) * self.engine(wander);
+        }
+        if turbine > 0.0 {
+            motor += turbine * self.jet(wander);
+        }
+        presence * (motor + self.tyres(wander))
+    }
+
+    /// Ein Pfeifen, das mit der Drehzahl steigt, über breitem Rauschen, das mit der Last kommt.
+    /// Im Stand ohne Gas ist es still.
+    fn jet(&mut self, wander: f32) -> f32 {
+        let Motor { revs, load, .. } = self.now;
+        let pitch = (WHINE.0 + (WHINE.1 - WHINE.0) * revs) * (1.0 + 0.006 * wander);
+        self.whine = (self.whine + pitch / self.rate).fract();
+        let angle = self.whine * TAU;
+        let whine = angle.sin() + 0.4 * (2.0 * angle).sin();
+        let roar = self.roar.next(&mut self.noise);
+        let awake = (load + (revs - JET_IDLE) / 0.25).clamp(0.0, 1.0);
+        awake
+            * (WHINE_LEVEL * (0.5 + 0.5 * revs) * whine
+                + ROAR_LEVEL * (0.25 + 0.5 * load + 0.25 * revs) * roar)
     }
 
     fn engine(&mut self, wander: f32) -> f32 {
         let Motor { revs, load, .. } = self.now;
-        let ignitions = (IDLE + (REDLINE - IDLE) * revs) * (1.0 + 0.012 * wander);
+        let deep = self.diesel.toward(f32::from(u8::from(self.target.deep)));
+        let pitch = (1.0 - (1.0 - DEEP_PITCH) * deep) * (1.0 + 0.012 * wander);
+        let ignitions = (IDLE + (REDLINE - IDLE) * revs) * pitch;
         self.cycle = (self.cycle + 0.5 * ignitions / self.rate).fract();
         // Unter Last treten die hohen Teiltöne hervor.
         let brightness = 0.6 + 0.25 * load;
@@ -193,7 +247,8 @@ mod tests {
     use super::*;
 
     const RATES: [u32; 5] = [8_000, 22_050, 44_100, 48_000, 192_000];
-    const FULL: Motor = Motor { revs: 1.0, load: 1.0, skid: 1.0 };
+    const FULL: Motor = Motor { revs: 1.0, load: 1.0, skid: 1.0, jet: false, deep: false };
+    const JET_FULL: Motor = Motor { jet: true, ..FULL };
 
     /// Rendert `seconds` und frischt den Ton dabei `frames` mal je Sekunde auf.
     fn drive(
@@ -279,6 +334,47 @@ mod tests {
     }
 
     #[test]
+    fn a_jet_sounds_different_but_is_about_as_loud() {
+        for rate in RATES {
+            let level = |motor| loudness(&drive(&mut Engine::new(rate), 2.0, 60, |_| motor));
+            let quiet = |motor| level(Motor { skid: 0.0, ..motor });
+            let ratio = quiet(JET_FULL) / quiet(FULL);
+            assert!((0.5..1.6).contains(&ratio), "{rate} Hz: {ratio}");
+            assert!(largest(&drive(&mut Engine::new(rate), 2.0, 60, |_| JET_FULL)) < 0.4);
+            let resting = Motor { revs: 0.12, load: 0.0, skid: 0.0, ..JET_FULL };
+            // Ganz am Anfang blendet noch der gewöhnliche Motor aus.
+            let heard = drive(&mut Engine::new(rate), 2.0, 60, |_| resting);
+            assert!(largest(&heard[heard.len() / 2..]) < 1e-3, "im Stand still");
+            // Der Wechsel des Autos blendet über.
+            let swap = |frame| if frame / 40 % 2 == 0 { FULL } else { JET_FULL };
+            let usual = [FULL, JET_FULL]
+                .map(|motor| largest_jump(&drive(&mut Engine::new(rate), 2.0, 60, |_| motor)));
+            let jump = largest_jump(&drive(&mut Engine::new(rate), 3.0, 60, swap));
+            assert!(jump < 1.25 * (usual[0].max(usual[1])), "{rate} Hz: {jump} statt {usual:?}");
+        }
+    }
+
+    #[test]
+    fn a_diesel_is_deeper_and_about_as_loud() {
+        let heard = |deep| {
+            let motor = Motor { revs: 0.5, load: 1.0, deep, ..Motor::default() };
+            let mut engine = Engine::new(48_000);
+            let samples = drive(&mut engine, 2.0, 60, |_| motor);
+            // Jeder Umlauf beginnt mit einem Sprung der Lage zurück auf 0.
+            let (mut turns, mut before) = (0, engine.cycle);
+            for _ in 0..4800 {
+                engine.next_sample();
+                turns += u32::from(engine.cycle < before);
+                before = engine.cycle;
+            }
+            (turns, loudness(&samples))
+        };
+        let ((usual, loud), (deep, deep_loud)) = (heard(false), heard(true));
+        assert!(deep > 0 && 4 * deep < 3 * usual, "{deep} statt {usual} Umläufe");
+        assert!((0.8..1.25).contains(&(deep_loud / loud)));
+    }
+
+    #[test]
     fn load_and_skidding_are_audible() {
         let level = |motor| loudness(&drive(&mut Engine::new(48_000), 2.0, 60, |_| motor));
         let idle = level(Motor::default());
@@ -291,7 +387,7 @@ mod tests {
     fn unusable_controls_count_as_the_nearest_usable_ones() {
         let read = |value| {
             let controls = Controls::default();
-            controls.set(Motor { revs: value, load: value, skid: value });
+            controls.set(Motor { revs: value, load: value, skid: value, jet: false, deep: false });
             let mut engine = Engine::new(8_000);
             engine.control(controls.get());
             assert!((0..8_000).all(|_| engine.next_sample().is_finite()));
@@ -312,13 +408,13 @@ mod tests {
         for _ in 0..=u16::MAX {
             controls.set(FULL);
         }
-        controls.set(Motor { revs: 1.0, load: 0.0, skid: 0.0 });
+        controls.set(Motor { revs: 1.0, ..Motor::default() });
         let mut engine = Engine::new(8_000);
         engine.control(controls.get());
-        assert_eq!(engine.target, Motor { revs: 1.0, load: 0.0, skid: 0.0 });
-        controls.set(Motor { revs: 0.0, load: 0.0, skid: 1.0 });
+        assert_eq!(engine.target, Motor { revs: 1.0, ..Motor::default() });
+        controls.set(Motor { skid: 1.0, jet: true, deep: true, ..Motor::default() });
         engine.control(controls.get());
-        assert_eq!(engine.target, Motor { revs: 0.0, load: 0.0, skid: 1.0 });
+        assert_eq!(engine.target, Motor { skid: 1.0, jet: true, deep: true, ..Motor::default() });
     }
 
     #[test]

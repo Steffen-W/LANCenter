@@ -2,13 +2,15 @@
 
 use super::{Player, TICK_RATE, World};
 use crate::{
-    Body, CHASERS_TICKS, CarState, Dents, FULL_HEALTH, MAX_PROPS, Phase, PropKind, Track,
+    Body, CHASERS_TICKS, Dents, FULL_HEALTH, MAX_PROPS, Phase, PropKind, Track,
     contact::{car_touches_round, cars_touch},
     world::props::Item,
 };
 
 /// So lange liegt ein Wrack auf der Strecke, bevor sein Fahrer weiterfährt (2 s).
 pub(super) const REPAIR_TICKS: u16 = 2 * TICK_RATE as u16;
+/// So lange muss die Taste gehalten werden, damit niemand aus Versehen zurückgesetzt wird (0,5 s).
+pub(super) const RESET_TICKS: u16 = TICK_RATE as u16 / 2;
 /// Hindernisse je Strecke: Art, Anzahl der Gruppen und Größe jeder Gruppe.
 const GROUPS: [(PropKind, u8, u8); 3] =
     [(PropKind::Barrel, 7, 1), (PropKind::Crate, 6, 2), (PropKind::Tyres, 6, 2)];
@@ -30,7 +32,9 @@ impl World {
         for player in self.players.values_mut().filter(|player| player.car.drives()) {
             let now = player.car.body.position;
             let before = std::mem::replace(&mut player.before, now);
-            let passes = |gate: &crate::Gate| gate.is_passed(before, now);
+            let height = player.car.body.height;
+            let passes =
+                |gate: &crate::Gate| gate.is_passed(before, now) && gate.is_level_with(height);
             if !track.next_gate(player.car.gates).is_some_and(passes) {
                 continue;
             }
@@ -69,32 +73,45 @@ impl World {
         Some(if arrived { ticks_left.min(CHASERS_TICKS) } else { ticks_left } - 1)
     }
 
-    /// Setzt Wracks nach einer Pause an ihr letztes Tor, wo gerade Platz ist.
+    /// Setzt Wracks nach einer Pause an ihr letztes Tor, wo gerade Platz ist, und ebenso jeden,
+    /// der darum bittet. Wer noch durch kein Tor fuhr, kommt an seinen Startplatz: Auf der
+    /// Linie zählte das erste Tor nicht mehr, und davor wäre es ein Vorsprung.
     fn repair(&mut self, track: &Track) {
         let mut due = Vec::new();
-        for player in self.players.values_mut().filter(|player| player.wrecked) {
-            player.repair = player.repair.saturating_sub(1);
-            if player.repair == 0 {
-                due.push((player.car.id, player.car.gates));
+        for player in self.players.values_mut() {
+            if player.wrecked {
+                player.repair = player.repair.saturating_sub(1);
+            }
+            let asks = player.car.drives() && player.reset == RESET_TICKS;
+            if asks || player.wrecked && player.repair == 0 {
+                due.push((player.car.id, player.car.gates, player.car.class));
             }
         }
-        for (id, gates) in due {
+        for (id, gates, class) in due {
             let Some(gate) = track.last_gate(gates) else { continue };
             let is_free = |body: &Body| {
                 let mut others = self.players.values().filter(|other| other.car.id != id);
                 let blocks = |item: &Item| {
-                    car_touches_round(body, item.body.position, item.kind.radius()).is_some()
+                    item.is_level_with(body.height)
+                        && car_touches_round(body, item.body.position, item.kind.radius()).is_some()
                 };
                 !others
                     .any(|other| other.car.present && cars_touch(body, &other.car.body).is_some())
                     && !self.items.iter().any(blocks)
             };
-            let places = [0.0, -1.5, 1.5].map(|aside| gate.place(aside));
-            let body = places.iter().copied().find(is_free);
+            let places = if gates == 0 {
+                vec![self.start(id)]
+            } else {
+                [0.0, -1.5, 1.5].map(|aside| gate.place(aside)).to_vec()
+            };
+            let body = places.into_iter().map(|body| body.of(class)).find(is_free);
             // Ist alles belegt, wartet er noch einen Schritt.
             let Some(body) = body else { continue };
             if let Some(player) = self.players.get_mut(&id) {
-                player.repaired(body);
+                if player.wrecked {
+                    player.repaired();
+                }
+                player.put_back(body);
             }
         }
     }
@@ -135,8 +152,21 @@ impl World {
 
 impl Player {
     /// Weiter im selben Auto, ohne Schaden. Was im Rennen zählt, bleibt.
-    fn repaired(&mut self, body: Body) {
-        self.car = CarState { body, health: FULL_HEALTH, dents: Dents::default(), ..self.car };
-        (self.before, self.wrecked, self.blame) = (body.position, false, None);
+    fn repaired(&mut self) {
+        (self.car.health, self.car.dents) = (FULL_HEALTH, Dents::default());
+        (self.wrecked, self.blame) = (false, None);
+    }
+
+    /// Stellt das Auto stehend hierher. Erst wer loslässt, kann erneut darum bitten.
+    fn put_back(&mut self, body: Body) {
+        (self.car.body, self.before) = (body, body.position);
+        if self.reset > 0 {
+            self.reset = RESET_TICKS + 1;
+        }
+    }
+
+    /// Zählt, wie lange die Taste zum Zurücksetzen schon gehalten wird.
+    pub(super) fn hold_reset(&mut self, held: bool) {
+        self.reset = if held { self.reset.max((self.reset + 1).min(RESET_TICKS)) } else { 0 };
     }
 }

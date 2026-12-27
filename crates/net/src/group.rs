@@ -169,6 +169,8 @@ pub(crate) enum Command {
     Begin,
     AddBot(Level),
     RemoveBot,
+    Choose(derby::Layout),
+    Abort,
     Forget(MemberId),
     FetchUpdate(MemberId, TransferDriver),
     #[cfg(feature = "test-util")]
@@ -221,8 +223,8 @@ impl Group {
         self.command(Command::Rematch);
     }
 
-    /// Beginnt die Partie eines selbst gestarteten Brettspiels, das auf seine Mitspieler
-    /// wartet, mit denen, die Platz genommen haben. Von anderen bleibt das ohne Wirkung.
+    /// Beginnt die Partie eines selbst gestarteten Spiels, das auf seine Mitspieler wartet, mit
+    /// denen, die Platz genommen haben. Von anderen bleibt das ohne Wirkung.
     pub fn begin_match(&self) {
         self.command(Command::Begin);
     }
@@ -236,6 +238,18 @@ impl Group {
     /// Nimmt den zuletzt gekommenen Bot wieder heraus.
     pub fn remove_bot(&self) {
         self.command(Command::RemoveBot);
+    }
+
+    /// Wählt im selbst gestarteten Spiel die Arena oder Strecke, siehe
+    /// [`lancenter_derby::World::choose`]. Von anderen bleibt das ohne Wirkung.
+    pub fn choose(&self, layout: derby::Layout) {
+        self.command(Command::Choose(layout));
+    }
+
+    /// Bricht im selbst gestarteten Spiel die Runde ab, siehe [`lancenter_derby::World::abort`].
+    /// Alle bleiben dabei. Von anderen bleibt das ohne Wirkung.
+    pub fn abort_round(&self) {
+        self.command(Command::Abort);
     }
 
     /// Schickt Eingaben für die Bombenarena. Bei Überlast entfallen sie; das nächste

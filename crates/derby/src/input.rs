@@ -7,6 +7,17 @@ use crate::CarClass;
 pub type InputPacket = lancenter_realtime::InputPacket<Input>;
 pub type InputQueue = lancenter_realtime::InputQueue<Input>;
 
+/// Was ein Fahrer außer Fahren will. Beides zugleich gibt es nie.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    #[default]
+    None,
+    /// Im Rennen zurück auf die Strecke; wirkt erst, wenn es eine Weile gehalten wird.
+    Reset,
+    /// Bereit für die Runde; zählt nur in [`crate::Phase::Waiting`].
+    Ready,
+}
+
 /// Was ein Fahrer während eines Simulationsschritts will.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
@@ -14,6 +25,7 @@ pub struct Input {
     steering: i8,
     pub handbrake: bool,
     pub nitro: bool,
+    pub signal: Signal,
     /// Gewünschtes Auto für den nächsten Start.
     pub class: CarClass,
 }
@@ -33,6 +45,14 @@ impl Input {
 
     pub fn with_nitro(self, nitro: bool) -> Self {
         Self { nitro, ..self }
+    }
+
+    pub fn with_reset(self, reset: bool) -> Self {
+        if reset { Self { signal: Signal::Reset, ..self } } else { self }
+    }
+
+    pub fn with_ready(self, ready: bool) -> Self {
+        if ready { Self { signal: Signal::Ready, ..self } } else { self }
     }
 
     pub fn with_class(self, class: CarClass) -> Self {

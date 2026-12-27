@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::{AXLE, CAR_LENGTH, CAR_WIDTH};
+
 /// Größe und Charakter eines Autos.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CarClass {
@@ -12,12 +14,29 @@ pub enum CarClass {
     Medium,
     /// Träge, aber mit Masse.
     Heavy,
-    /// Rennwagen mit Triebwerk: braucht Anlauf, ist dann der Schnellste und hält nichts aus.
+    /// Rennwagen mit Triebwerk: zu schnell für Kurven mit Vollgas, und er hält nichts aus.
     Jet,
+    /// Zugmaschine mit Auflieger: lang, träge und kaum aufzuhalten.
+    Truck,
+    /// Lang und hoch: schiebt viel weg, kippt aber leicht um.
+    Bus,
+    /// Geländewagen: hält die Spur und kommt auch neben der Strecke voran.
+    Offroad,
+    /// Straßenwalze: die Langsamste, aber nichts Loses hält sie auf.
+    Roller,
 }
 
 impl CarClass {
-    pub const ALL: [Self; 4] = [Self::Light, Self::Medium, Self::Heavy, Self::Jet];
+    pub const ALL: [Self; 8] = [
+        Self::Light,
+        Self::Medium,
+        Self::Heavy,
+        Self::Jet,
+        Self::Truck,
+        Self::Bus,
+        Self::Offroad,
+        Self::Roller,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -25,7 +44,71 @@ impl CarClass {
             Self::Medium => "Muskelauto",
             Self::Heavy => "Panzerlimousine",
             Self::Jet => "Düsenrenner",
+            Self::Truck => "Sattelschlepper",
+            Self::Bus => "Linienbus",
+            Self::Offroad => "Geländewagen",
+            Self::Roller => "Straßenwalze",
         }
+    }
+
+    /// Was das Auto ausmacht, in wenigen Worten für die Auswahl.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Light => "wendig, hält wenig aus",
+            Self::Medium => "stark, bricht leicht aus",
+            Self::Heavy => "träge, aber schwer",
+            Self::Jet => "rasend, muss vor Kurven bremsen",
+            Self::Truck => "schwer, lang und träge",
+            Self::Bus => "lang und schwer, kippt leicht",
+            Self::Offroad => "griffig, auch neben der Strecke",
+            Self::Roller => "langsam, walzt Hindernisse platt",
+        }
+    }
+
+    /// Länge und Breite in Kacheln.
+    pub const fn size(self) -> (f32, f32) {
+        match self {
+            Self::Light | Self::Medium | Self::Heavy | Self::Jet => (CAR_LENGTH, CAR_WIDTH),
+            Self::Truck => (2.7, 1.14),
+            Self::Bus => (2.6, 1.1),
+            Self::Offroad => (CAR_LENGTH, 1.06),
+            Self::Roller => (2.2, 1.2),
+        }
+    }
+
+    /// Abstand der Achsen, die lenken und schieben, von der Mitte.
+    pub const fn axle(self) -> f32 {
+        match self {
+            Self::Light | Self::Medium | Self::Heavy | Self::Jet => AXLE,
+            Self::Truck => 0.82,
+            Self::Bus => 0.8,
+            Self::Offroad => 0.58,
+            Self::Roller => 0.7,
+        }
+    }
+
+    /// Ob es über Kisten und Reifenstapel einfach hinwegrollt.
+    pub(crate) fn flattens(self) -> bool {
+        self == Self::Roller
+    }
+
+    /// Das nächste Auto in der Auswahl, reihum.
+    pub fn following(self) -> Self {
+        self.beside(1)
+    }
+
+    /// Das Auto davor.
+    pub fn preceding(self) -> Self {
+        self.beside(Self::ALL.len() - 1)
+    }
+
+    fn beside(self, steps: usize) -> Self {
+        Self::ALL.into_iter().cycle().skip_while(|&other| other != self).nth(steps).unwrap_or(self)
+    }
+
+    /// Höchstes Tempo ohne Nitro in Kacheln pro Sekunde.
+    pub const fn top_speed(self) -> f32 {
+        self.tuning().speed
     }
 
     pub(crate) const fn tuning(self) -> Tuning {
@@ -38,6 +121,8 @@ impl CarClass {
                 grip: 13.0,
                 slide: 36.0,
                 armor: 0.95,
+                tilt: 1.0,
+                rough: 0.5,
             },
             Self::Medium => Tuning {
                 mass: 1.0,
@@ -47,6 +132,8 @@ impl CarClass {
                 grip: 8.0,
                 slide: 19.0,
                 armor: 1.0,
+                tilt: 1.0,
+                rough: 0.5,
             },
             Self::Heavy => Tuning {
                 mass: 1.45,
@@ -56,15 +143,63 @@ impl CarClass {
                 grip: 12.0,
                 slide: 27.0,
                 armor: 1.2,
+                tilt: 1.0,
+                rough: 0.5,
             },
             Self::Jet => Tuning {
                 mass: 0.7,
-                speed: 14.5,
-                thrust: 18.0,
-                turn: 2.7,
+                speed: 18.0,
+                thrust: 21.0,
+                turn: 3.2,
                 grip: 11.0,
-                slide: 28.0,
+                slide: 20.0,
                 armor: 0.85,
+                tilt: 1.0,
+                rough: 0.35,
+            },
+            Self::Truck => Tuning {
+                mass: 2.0,
+                speed: 9.4,
+                thrust: 11.5,
+                turn: 2.3,
+                grip: 12.0,
+                slide: 26.0,
+                armor: 1.2,
+                tilt: 0.9,
+                rough: 0.45,
+            },
+            Self::Bus => Tuning {
+                mass: 1.7,
+                speed: 9.8,
+                thrust: 12.5,
+                turn: 2.4,
+                grip: 10.5,
+                slide: 23.0,
+                armor: 1.1,
+                tilt: 1.6,
+                rough: 0.45,
+            },
+            Self::Offroad => Tuning {
+                mass: 1.15,
+                speed: 10.4,
+                thrust: 17.5,
+                turn: 3.2,
+                grip: 14.0,
+                slide: 38.0,
+                armor: 1.0,
+                tilt: 1.1,
+                rough: 0.85,
+            },
+            Self::Roller => Tuning {
+                mass: 2.25,
+                speed: 8.2,
+                thrust: 10.2,
+                turn: 2.4,
+                grip: 14.0,
+                slide: 32.0,
+                armor: 1.05,
+                tilt: 0.35,
+                rough: 0.7,
             },
         }
     }
@@ -88,4 +223,8 @@ pub(crate) struct Tuning {
     pub slide: f32,
     /// Teiler für erlittenen Schaden.
     pub armor: f32,
+    /// Wie leicht es umkippt, im Verhältnis zum Mittleren.
+    pub tilt: f32,
+    /// Was vom Höchsttempo neben einer offenen Strecke bleibt.
+    pub rough: f32,
 }

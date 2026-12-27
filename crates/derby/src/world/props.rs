@@ -9,9 +9,10 @@ use super::{
 use crate::{
     ARENA_HEIGHT, ARENA_WIDTH, BARRIER_RADIUS, Body, EventKind, Layout, MAX_PLAYERS, MAX_PROPS,
     PlayerId, Position, Prop, PropKind, Spot, TICK_SECONDS,
+    body::GRAVITY,
     contact::{
-        Ease, between, clearance, collide, confine_round, moved, nearest_point, rounds_touch,
-        separate, shove, side_towards,
+        Ease, between, clearance, collide, confine_round, level, moved, nearest_point,
+        rounds_touch, separate, shove, side_towards,
     },
 };
 
@@ -40,6 +41,9 @@ const BLAST_DAMAGE: f32 = 26.0;
 const REPEATED_BLAST: f32 = 0.25;
 const SINGED_TICKS: u8 = 60;
 const BLAST_PUSH: f32 = 8.0;
+/// Wucht, mit der sie Autos hochwirft, siehe [`Body::upset`], und wie weit nach oben sie reicht.
+const BLAST_UPSET: f32 = 9.0;
+const BLAST_HEIGHT: f32 = 1.5;
 /// Hindernisse sind leicht und fliegen trotzdem nicht weiter als Autos.
 const BLAST_THROW: f32 = 7.0;
 /// Schritte, bis ein getroffenes Fass der Kette folgt. So läuft sie sichtbar weiter.
@@ -54,7 +58,7 @@ pub(super) struct Item {
     pub id: u8,
     pub kind: PropKind,
     pub body: Body,
-    /// Zerbrochen oder dabei hochzugehen; stößt mit nichts mehr zusammen.
+    /// Zerbrochen, platt oder dabei hochzugehen; stößt mit nichts mehr zusammen.
     pub spent: bool,
     /// Schritte bis zur Explosion.
     fuse: Option<u8>,
@@ -69,7 +73,7 @@ impl Item {
     }
 
     pub(super) fn prop(&self) -> Prop {
-        Prop { id: self.id, kind: self.kind, spot: Spot::new(self.body.position) }
+        Prop::new(self.id, self.kind, Spot::new(self.body.position), self.body.height)
     }
 
     pub(super) fn ease(&self) -> Ease {
@@ -78,6 +82,11 @@ impl Item {
             PropKind::Crate => 0.25,
             PropKind::Barrel => 0.2,
         })
+    }
+
+    /// Ob es und ein Auto oder anderes Hindernis in dieser Höhe sich treffen können.
+    pub(super) fn is_level_with(&self, height: f32) -> bool {
+        level(self.body.height, height)
     }
 
     /// Wie schnell es zur Ruhe kommt, in Kacheln pro Sekunde².
@@ -119,10 +128,13 @@ fn groups(layout: Layout) -> [(PropKind, u8, u8); 3] {
     }
 }
 
-/// Ob an dieser Stelle nie ein Auto startet und nichts Festes zu nah ist.
+/// Ob an dieser Stelle nie ein Auto startet, der Boden eben und nichts Festes zu nah ist.
 pub(super) fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
     let barriers = layout.track().map_or(&[][..], |track| &track.barriers);
+    let highest = layout.floor(at, f32::MAX).height;
     clearance(layout, at) > radius + EDGE_SPACE
+        && highest <= 0.0
+        && !layout.ramps().iter().any(|ramp| ramp.needs(at))
         && (0..MAX_PLAYERS)
             .all(|slot| layout.start(slot).position.distance(at) > START_SPACE + radius)
         && layout
@@ -130,6 +142,14 @@ pub(super) fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
             .iter()
             .all(|pillar| pillar.position.distance(at) > pillar.radius + radius + EDGE_SPACE)
         && barriers.iter().all(|barrier| barrier.nearest(at).distance(at) > BARRIER_RADIUS + radius)
+}
+
+/// Lässt ein Hindernis fallen oder hält es auf dem Boden.
+fn fall(body: &mut Body, layout: Layout) {
+    let ground = layout.floor(body.position, body.height).height;
+    let climb = body.climb - GRAVITY * TICK_SECONDS;
+    let height = body.height + climb * TICK_SECONDS;
+    (body.height, body.climb) = if height > ground { (height, climb) } else { (ground, 0.0) };
 }
 
 impl World {
@@ -188,14 +208,17 @@ impl World {
         let layout = self.layout;
         for item in &mut self.items {
             let speed = item.body.speed();
-            if speed == 0.0 {
+            let ground = layout.floor(item.body.position, item.body.height).height;
+            let flies = item.body.height > ground;
+            if speed == 0.0 && !flies {
                 continue;
             }
-            let kept = (speed - item.friction() * TICK_SECONDS).max(0.0) / speed;
+            let friction = if flies { 0.0 } else { item.friction() };
+            let kept = (speed - friction * TICK_SECONDS).max(0.0) / speed.max(f32::MIN_POSITIVE);
             item.body.velocity = (item.body.velocity.0 * kept, item.body.velocity.1 * kept);
             item.body = item.body.coasting(1.0);
-            let Body { position, velocity, .. } = &mut item.body;
-            let impact = confine_round(position, velocity, item.kind.radius(), layout);
+            let impact = confine_round(&mut item.body, item.kind.radius(), layout);
+            fall(&mut item.body, layout);
             if item.is_ruined_by(impact) {
                 item.spent = true;
             }
@@ -208,6 +231,9 @@ impl World {
             let (before, others) = self.items.split_at_mut(index);
             let Some(a) = before.last_mut().filter(|item| !item.spent) else { continue };
             for b in others.iter_mut().filter(|item| !item.spent) {
+                if !a.is_level_with(b.body.height) {
+                    continue;
+                }
                 let (place_a, place_b) = (a.body.position, b.body.position);
                 let round_b = (place_b, b.kind.radius());
                 let Some(touch) = rounds_touch((place_a, a.kind.radius()), round_b) else {
@@ -231,8 +257,7 @@ impl World {
             }
         }
         for item in &mut self.items {
-            let Body { position, velocity, .. } = &mut item.body;
-            confine_round(position, velocity, item.kind.radius(), self.layout);
+            confine_round(&mut item.body, item.kind.radius(), self.layout);
         }
     }
 
@@ -280,7 +305,8 @@ impl World {
     /// Eine Explosion schleudert alles fort, zerbricht Kisten und zündet weitere Fässer. Der
     /// Schaden an anderen gehört dem, der sie ausgelöst hat.
     fn explode(&mut self, barrel: &Item) {
-        let center = barrel.body.position;
+        let (center, height) = (barrel.body.position, barrel.body.height);
+        let near = |body: &Body| (body.height - height).abs() < BLAST_HEIGHT;
         self.log.push(EventKind::Explosion { at: Spot::new(center) });
         // Richtung und Wucht an einer Stelle; im Zentrum selbst irgendwohin.
         let blast = |at: Position| {
@@ -294,14 +320,18 @@ impl World {
             (direction, force)
         };
         let mut burnt = Vec::new();
-        for player in self.players.values_mut().filter(|player| player.car.present) {
-            let ease = Ease::car(player.mass());
+        for player in self.players.values_mut() {
+            if !(player.car.present && near(&player.car.body)) {
+                continue;
+            }
+            let ease = player.ease();
             let body = &mut player.car.body;
             let at = nearest_point(body, center);
             let ((x, y), force) = blast(at);
             if force > 0.0 {
                 let side = side_towards(body, (-x, -y));
                 shove(body, ease, at, (x * BLAST_PUSH * force, y * BLAST_PUSH * force));
+                body.upset((x, y), BLAST_UPSET * force * ease.lightness());
                 *body = body.limited();
                 let share = if player.singed > 0 { REPEATED_BLAST } else { 1.0 };
                 player.singed = SINGED_TICKS;
@@ -310,7 +340,7 @@ impl World {
         }
         for item in &mut self.items {
             let ((x, y), force) = blast(item.body.position);
-            if force <= 0.0 {
+            if force <= 0.0 || !near(&item.body) {
                 continue;
             }
             item.body.velocity.0 += x * BLAST_THROW * force;

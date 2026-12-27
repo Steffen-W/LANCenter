@@ -163,12 +163,17 @@ pub(crate) enum Request {
     },
     Rematch,
     /// Nur vom Starter: Die Partie beginnt mit denen, die Platz genommen haben. Für
-    /// Brettspiele, die ihre Mitspieler vorher kennen müssen.
+    /// Brettspiele, die ihre Mitspieler vorher kennen müssen, und Autos, die noch nicht alle
+    /// bereit sind.
     Begin,
     /// Nur vom Starter: ein Bot dieser Stufe kommt ins Spiel.
     AddBot(Level),
     /// Nur vom Starter: der zuletzt gekommene Bot geht.
     RemoveBot,
+    /// Nur vom Starter: Arena oder Strecke für Blechschaden und Blechrennen.
+    Choose(derby::Layout),
+    /// Nur vom Starter: Die laufende Runde in Blechschaden oder Blechrennen endet ohne Sieger.
+    Abort,
 }
 
 /// Unzuverlässige Nachrichten der Echtzeitspiele. Die Spielnummer sortiert Nachzügler aus.
@@ -429,13 +434,20 @@ mod tests {
             id: PlayerId(id),
             class: CarClass::Heavy,
             next_class: CarClass::Heavy,
+            ready: true,
             present: true,
             body: Body {
+                class: CarClass::Heavy,
                 position: far,
                 heading: 6.0,
                 velocity: (-25.0, -25.0),
                 spin: -20.0,
                 steer: -1.0,
+                height: 30.0,
+                climb: -25.0,
+                pitch: -1.0,
+                roll: -3.0,
+                tilting: (-20.0, -20.0),
             },
             health: u8::MAX,
             nitro: u8::MAX,
@@ -449,7 +461,7 @@ mod tests {
             wins: u16::MAX,
         };
         let far = Spot::new(far);
-        let prop = |id| Prop { id, kind: PropKind::Barrel, spot: far };
+        let prop = |id| Prop::new(id, PropKind::Barrel, far, f32::MAX);
         let someone = PlayerId(u8::MAX);
         let hit = EventKind::Hit {
             by: someone,
@@ -461,6 +473,7 @@ mod tests {
         let state = State {
             round: u16::MAX,
             layout: Layout::Ring,
+            next: Layout::Flyover,
             phase: Phase::Over { winner: Some(someone), ticks_left: u16::MAX },
             cars: (0..derby::MAX_PLAYERS as u8).map(car).collect(),
             props: (0..MAX_PROPS as u8).map(prop).collect(),
@@ -478,6 +491,7 @@ mod tests {
         let input = derby::Input::new(-1.0, -1.0)
             .with_handbrake(true)
             .with_nitro(true)
+            .with_ready(true)
             .with_class(CarClass::Heavy);
         let inputs = vec![input; derby::MAX_INPUTS_PER_PACKET];
         let input = derby::InputPacket { newest: u32::MAX, inputs };

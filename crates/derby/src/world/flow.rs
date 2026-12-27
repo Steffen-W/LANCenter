@@ -6,8 +6,8 @@ use lancenter_realtime::World as _;
 
 use super::{Item, Player, TICK_RATE, World};
 use crate::{
-    Body, COUNTDOWN_TICKS, CarState, EventKind, FULL_PATIENCE, MAX_PLAYERS, PAUSE_TICKS, Phase,
-    PlayerId, RACE_TICKS, ROUND_TICKS, SURVIVOR_POINTS, contact::car_touches_round,
+    Body, CarState, EventKind, FULL_PATIENCE, MAX_PLAYERS, PAUSE_TICKS, Phase, PlayerId,
+    RACE_TICKS, ROUND_TICKS, SURVIVOR_POINTS, contact::car_touches_round,
 };
 
 /// Pause, bis ein Spieler allein nach einem Totalschaden weiterfährt (2 s).
@@ -32,6 +32,11 @@ impl World {
                     if self.rest == 0 {
                         self.start_round();
                     }
+                }
+            }
+            Phase::Waiting => {
+                if self.players.values().all(|player| player.car.ready) {
+                    self.begin();
                 }
             }
             Phase::Countdown { ticks_left } => {
@@ -129,7 +134,9 @@ impl World {
     pub(super) fn close_gap(&mut self, gone: &CarState) {
         match self.phase {
             // Eine verlassene Runde zu gewinnen wäre geschenkt. Der Letzte fährt frei weiter.
-            Phase::Countdown { .. } | Phase::Playing { .. } if self.players.len() < 2 => {
+            Phase::Waiting | Phase::Countdown { .. } | Phase::Playing { .. }
+                if self.players.len() < 2 =>
+            {
                 self.phase = Phase::Free;
                 for Player { car, .. } in self.players.values_mut() {
                     (car.points, car.wrecks, car.patience) = (0, 0, FULL_PATIENCE);
@@ -177,12 +184,15 @@ impl World {
         let start = self.start(id);
         let Some(player) = self.players.get_mut(&id) else { return };
         player.restart(start);
+        let class = player.car.class;
         let blocks = |body: &Body, item: &Item| {
             car_touches_round(body, item.body.position, item.kind.radius()).is_some()
         };
         let free = (0..MAX_PLAYERS).map(|slot| self.layout.start(slot));
+        // Ein langes Auto braucht mehr Platz als ein gewöhnliches.
+        let start = start.of(class);
         let body = iter::once(start)
-            .chain(free)
+            .chain(free.map(|body| body.of(class)))
             .find(|body| !self.items.iter().any(|item| blocks(body, item)))
             .unwrap_or(start);
         (player.car.body, player.before) = (body, body.position);
@@ -198,8 +208,8 @@ impl World {
 
     /// Wechselt den Schauplatz, stellt neue Hindernisse auf und alle an den Start.
     pub(super) fn start_round(&mut self) {
-        let next = usize::from(self.round) % self.venues.len();
-        self.layout = self.venues.get(next).copied().unwrap_or_default();
+        self.layout = self.next;
+        self.next = self.layout.following();
         self.round = self.round.wrapping_add(1);
         self.settled.clear();
         let starts: Vec<_> = self.players.keys().map(|&id| self.start(id)).collect();
@@ -211,10 +221,6 @@ impl World {
             Some(track) => self.set_up_track(track),
             None => self.set_up_items(),
         }
-        self.phase = if self.players.len() > 1 {
-            Phase::Countdown { ticks_left: COUNTDOWN_TICKS }
-        } else {
-            Phase::Free
-        };
+        self.phase = if self.players.len() > 1 { Phase::Waiting } else { Phase::Free };
     }
 }

@@ -11,7 +11,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 | Schrottwache (gemeinsam einen Recyclinghof gegen Wellen von Maschinen halten) | 1 bis 8 |
 | Blechschaden (Autos rammen, bis nur noch eines fährt) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
-| Blechrennen (dieselben Autos auf vier Strecken, Rammen erlaubt) | bis zu 8, auf Wunsch mit Bots; allein auf Zeit |
+| Blechrennen (dieselben Autos auf fünf Strecken, Rammen erlaubt) | bis zu 8, auf Wunsch mit Bots; allein auf Zeit |
 
 ## Spielen
 
@@ -217,15 +217,30 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
   Aus ihm und dem Radstand folgt die Kurve, die Hinterachse läuft nach.
 - **Fremde Autos** werden bis zu 0,1 s vorausgezeichnet (`interpolation.rs`). Sonst sähe man das
   eigene schon im anderen stecken, bevor der Treffer zählt.
-- **Autos:** Masse, Tempo, Haftung und Panzerung jeder Klasse stehen in `class.rs`.
+- **Gelände:** Wälle, Schanzen und erhöhte Fahrbahnen stehen in `terrain.rs`. Für eine Stelle und
+  die Höhe, aus der man schaut, liefert `Layout::floor` den Boden. So trägt eine Brücke, wer auf ihr
+  fährt, und lässt durch, wer unten kommt. Schanzen und Wälle je Schauplatz stehen in `field.rs`.
+- **Springen und Kippen:** Ohne Boden unter den Rädern greift weder Lenkung noch Gas. Harte Treffer
+  in Seite oder Heck heben ein Auto an und können es umwerfen; es dreht sich von selbst zurück.
+- **Autos:** Acht Klassen vom Flitzer bis zur Straßenwalze. Größe, Masse, Tempo, Haftung und
+  Panzerung stehen in `class.rs`, die Modelle in `client/src/games/derby/cars.rs`.
+- **Bereit:** Eine Runde beginnt erst, wenn alle bereit sind (`Phase::Waiting`); Bots sind es immer.
+  Wer das Spiel gestartet hat, kann ohne die anderen beginnen und wählt den Schauplatz: vor dem
+  Start sofort, sonst für die nächste Runde. Ohne Wahl geht es reihum. Er kann eine Runde auch
+  abbrechen; dann stehen alle wieder am Start und warten.
+- **Tafeln:** Unterwegs steht rechts nur, was für die Fahrt zählt. M zeigt auch die Auswahl von
+  Auto, Schauplatz und Bots.
 - **Kamera:** Übersicht oder mitfahrend (`client/src/games/derby/camera.rs`). Die Wahl gilt nur für
   einen selbst und bleibt gespeichert.
 
 - **Blechrennen** ist dasselbe Spiel mit anderem Schauplatz (`World::race`). Zustände, Bots und
   Darstellung teilen sich beide; was nur das Rennen braucht, steht in `world/race.rs`.
+- **Zurücksetzen:** Wer R eine halbe Sekunde hält, steht wieder am letzten Tor, vor dem ersten am
+  Startplatz. Der Schaden bleibt.
 - **Strecken** stehen in `track.rs`. Eine Strecke ist eine Liste von Punkten, durch die der Weg
   führt. An jedem steht ein Tor, und nur das jeweils nächste zählt. Fahrbahn, Leitplanken,
-  Startplätze und Karte entstehen daraus. Eine neue Strecke braucht ihre Punkte dort und Einträge
+  Startplätze und Karte entstehen daraus. `bridge` hebt den Weg an einem Tor an; Damm, Geländer und
+  Durchfahrt entstehen von selbst. Eine neue Strecke braucht ihre Punkte dort und Einträge
   in `Layout` (`field.rs`).
 
 Regeln für Schaden, Hindernisse und den Ablauf der Runden liegen in `world/`.
