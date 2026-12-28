@@ -11,7 +11,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 | Bombenarena (Kisten sprengen, Extras sammeln, als Letzter übrig bleiben) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
 | Schrottwache (gemeinsam einen Recyclinghof gegen Wellen von Maschinen halten) | 1 bis 8 |
 | Blechschaden (Autos rammen, bis nur noch eines fährt) | bis zu 8, auf Wunsch mit Bots; allein zum Üben |
-| Blechrennen (dieselben Autos auf fünf Strecken, Rammen erlaubt) | bis zu 8, auf Wunsch mit Bots; allein auf Zeit |
+| Blechrennen (dieselben Autos auf acht Strecken, Rammen erlaubt) | bis zu 8, auf Wunsch mit Bots; allein auf Zeit |
 
 ## Spielen
 
@@ -241,6 +241,11 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
   Start sofort, sonst für die nächste Runde. Ohne Wahl geht es reihum. Er kann eine Runde auch
   abbrechen; dann stehen alle wieder am Start und warten. In der Bombenarena ist es ebenso, nur
   ohne Countdown und ohne Wahl des Schauplatzes.
+- **Bebauung:** Häuser und alles, was sich kaputt fahren lässt, stehen je Schauplatz in `site.rs`:
+  Scheiben, Zäune, Mauern, Buden, Laternen, Hydranten, Zapfsäulen und Tanks. Jedes Stück hat ein
+  Tempo, ab dem es bricht; langsamer hält es auf. Übertragen wird nur ein Bit je Stück (`Ruins`),
+  Trümmer, Wasser und Feuer leitet jeder Rechner selbst daraus ab. Die Regeln stehen in
+  `world/ruin.rs`, die Modelle in `client/src/games/derby/town.rs`.
 - **Tafeln:** Unterwegs steht rechts nur, was für die Fahrt zählt. Die Auswahl von Auto,
   Schauplatz und Bots erscheint von selbst, solange keine Runde läuft.
 - **Kamera:** Übersicht oder mitfahrend (`client/src/games/derby/camera.rs`). Die Wahl gilt nur für
@@ -253,8 +258,14 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
 - **Strecken** stehen in `track.rs`. Eine Strecke ist eine Liste von Punkten, durch die der Weg
   führt. An jedem steht ein Tor, und nur das jeweils nächste zählt. Fahrbahn, Leitplanken,
   Startplätze und Karte entstehen daraus. `bridge` hebt den Weg an einem Tor an; Damm, Geländer und
-  Durchfahrt entstehen von selbst. Eine neue Strecke braucht ihre Punkte dort und Einträge
-  in `Layout` (`field.rs`).
+  Durchfahrt entstehen von selbst. Für mehrere Ebenen nennt `heights` die Höhe an jedem Punkt,
+  `open` die Abschnitte auf Stützen und `bare` die ohne Geländer. Eine neue Strecke braucht ihre
+  Punkte dort und Einträge in `Layout` (`field.rs`).
+- **Abkürzungen** (`detours`) sind Fahrbahnen neben dem Weg, die niemand nehmen muss. Die Tore
+  dazwischen entfallen (`ungated`). Bots bleiben auf dem Weg.
+- **Seen** sind Becken im Boden (`Layout::basins`). Wer darin versinkt, steht nach gut einer Sekunde
+  wieder am letzten Tor, ohne weiteren Schaden. Die Landschaft dazu zeichnet
+  `client/src/games/derby/lake.rs`.
 
 Regeln für Schaden, Hindernisse und den Ablauf der Runden liegen in `world/`.
 

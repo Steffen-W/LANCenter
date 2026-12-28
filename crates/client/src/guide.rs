@@ -134,8 +134,8 @@ const DERBY: Guide = Guide {
     tips: &[
         "Triff die Seite oder das Heck der anderen. Deine Front hält am meisten aus.",
         "Nitro gibt es fürs Rammen, Driften, Zerstören und für weite Sprünge.",
-        "Harte Treffer in die Seite können Autos umwerfen. Sie drehen sich von selbst zurück.",
-        "Fässer explodieren bei einem harten Treffer und reißen andere Fässer mit.",
+        "Glas, Buden und Zäune zerspringen, Mauern erst bei hohem Tempo. Langsam prallst du ab.",
+        "Fässer, Zapfsäulen und Tanks explodieren und reißen mit, was in der Nähe steht.",
         "Wer zu lange niemanden rammt, wird gewarnt und verliert dann Zustand.",
         "Zwischen den Runden wählt rechts die Arena und holt Bots, wer das Spiel gestartet hat.",
     ],
@@ -146,7 +146,7 @@ const RACE: Guide = Guide {
     summary: "Bis zu 8 Spieler fahren um die Wette, auch mit Bots",
     goal: &[
         "Fahrt als Erster alle Runden ins Ziel. Jedes Tor muss der Reihe nach durchfahren",
-        "werden, das nächste leuchtet grün. Wer abkürzt, muss zurück. Rammen ist erlaubt.",
+        "werden, das nächste leuchtet grün. Wer eins auslässt, muss zurück. Rammen ist erlaubt.",
     ],
     controls: &[
         ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
@@ -157,12 +157,12 @@ const RACE: Guide = Guide {
         ("C", "Kamera wechseln"),
     ],
     tips: &[
-        "Fünf Strecken wechseln sich ab. Zwischen den Rennen wählt rechts, wer das Spiel gestartet hat.",
-        "Neben offenen Strecken kommt man nur langsam voran.",
+        "Acht Strecken wechseln sich ab. Zwischen den Rennen wählt rechts, wer das Spiel gestartet hat.",
+        "Am Seeviadukt kürzt ein Sprung über die Bühne ab. Wer zu langsam ist, landet im See.",
         "Nach einem Totalschaden geht es nach zwei Sekunden am letzten Tor weiter.",
-        "Der Düsenrenner ist der Schnellste, aber nur, wer vor den Kurven bremst, gewinnt mit ihm.",
+        "In Innenstadt und Raffinerie führt eine Abkürzung mitten durch Glas, Zäune und Tanks.",
         "Nitro gibt es fürs Rammen, Driften, Zerstören und für weite Sprünge.",
-        "Ist der Erste im Ziel, haben die anderen noch 20 Sekunden.",
+        "Ist der Erste im Ziel, haben die anderen noch 30 Sekunden.",
     ],
 };
 

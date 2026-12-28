@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use crate::{
     BARRIER_RADIUS, Barrier, Body, CAR_HEIGHT, CAR_LENGTH, CAR_WIDTH, CHAMFER, CarClass, Layout,
-    Position, Side,
+    Position, Side, track::nearest_between,
 };
 
 pub(crate) type Vector = (f32, f32);
@@ -59,7 +59,7 @@ pub(crate) struct Ease {
 
 impl Ease {
     /// Rand und Pfeiler.
-    const FIXED: Self = Self { push: 0.0, turn: 0.0 };
+    pub(crate) const FIXED: Self = Self { push: 0.0, turn: 0.0 };
 
     /// Je länger, desto schwerer lässt es sich drehen.
     pub(crate) fn car(mass: f32, class: CarClass) -> Self {
@@ -88,12 +88,17 @@ pub(crate) struct Surface {
     pub friction: f32,
 }
 
-const WALL: Surface = Surface { bounce: 0.3, friction: 0.5 };
+pub(crate) const WALL: Surface = Surface { bounce: 0.3, friction: 0.5 };
 
 /// Tempo eines Punkts am Auto.
 pub(crate) fn velocity_at(body: &Body, at: Position) -> Vector {
     let arm = between(body.position, at);
     (body.velocity.0 - body.spin * arm.1, body.velocity.1 + body.spin * arm.0)
+}
+
+/// Tempo, mit dem ein Auto auf das zufährt, was es berührt.
+pub(crate) fn approach(body: &Body, touch: &Touch) -> f32 {
+    dot(velocity_at(body, touch.at), touch.normal)
 }
 
 /// Stößt ein Auto an einer Stelle.
@@ -307,12 +312,12 @@ fn barriers_near(
     (at, height): (Position, f32),
     reach: f32,
 ) -> impl Iterator<Item = Barrier> {
-    let barriers = layout.track().map_or(&[][..], |track| &track.barriers);
+    let barriers = layout.track().into_iter().flat_map(move |track| track.barriers_near(at));
+    let houses = layout.site().into_iter().flat_map(move |site| site.barriers_near(at));
     let ramps = layout.ramps().iter().flat_map(move |ramp| ramp.walls(at, height));
     let reach = reach + BARRIER_RADIUS;
     barriers
-        .iter()
-        .copied()
+        .chain(houses)
         .chain(ramps)
         .filter(move |barrier| barrier.blocks(height) && barrier.nearest(at).distance(at) < reach)
 }
@@ -354,14 +359,19 @@ fn wall_touch(body: &Body, inward: Vector, distance: f32) -> Option<Touch> {
     (weight > 0.0).then_some(Touch { normal: (-inward.0, -inward.1), depth, at })
 }
 
-/// Tiefste Berührung eines Autos mit einer Leitplanke. Am nächsten kommen sich beide immer an
-/// einer Ecke des Autos oder an einem Ende der Planke.
-fn barrier_touch(body: &Body, barrier: &Barrier) -> Option<Touch> {
-    let on = corners(body).map(|corner| barrier.nearest(corner));
-    let ends = [barrier.from, barrier.to, barrier.nearest(body.position)];
+/// Tiefste Berührung eines Autos mit einem geraden Stück mit runden Enden, etwa einer Leitplanke.
+/// Am nächsten kommen sich beide immer an einer Ecke des Autos oder an einem Ende des Stücks.
+pub(crate) fn car_touches_line(
+    body: &Body,
+    (from, to): (Position, Position),
+    radius: f32,
+) -> Option<Touch> {
+    let nearest = |at: Position| nearest_between(from, to, at);
+    let on = corners(body).map(nearest);
+    let ends = [from, to, nearest(body.position)];
     on.into_iter()
         .chain(ends)
-        .filter_map(|at| car_touches_round(body, at, BARRIER_RADIUS))
+        .filter_map(|at| car_touches_round(body, at, radius))
         .max_by(|a, b| a.depth.total_cmp(&b.depth))
 }
 
@@ -404,7 +414,8 @@ pub(crate) fn confine(body: &mut Body, ease: Ease, layout: Layout) -> Option<Cra
             }
         }
         for barrier in barriers_near(layout, (body.position, body.height), length) {
-            if let Some(touch) = barrier_touch(body, &barrier) {
+            if let Some(touch) = car_touches_line(body, (barrier.from, barrier.to), BARRIER_RADIUS)
+            {
                 meet(body, &touch);
                 free &= touch.depth < 1e-4;
             }

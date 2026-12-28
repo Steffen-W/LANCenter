@@ -8,9 +8,9 @@ use lancenter_realtime::World as _;
 
 use super::*;
 use crate::{
-    CHASERS_TICKS, COUNTDOWN_TICKS, InputQueue, MAX_PROPS, MAX_STEER, PAUSE_TICKS, Position,
-    Predictor, PropKind, RACE_TICKS, ROUND_TICKS, SURVIVOR_POINTS, Side, Snapshot, Spot,
-    WRECK_POINTS,
+    CHASERS_TICKS, COUNTDOWN_TICKS, FixtureKind, InputQueue, MAX_FIXTURES, MAX_PROPS, MAX_STEER,
+    PAUSE_TICKS, Position, Predictor, PropKind, RACE_TICKS, ROUND_TICKS, SURVIVOR_POINTS, Side,
+    Snapshot, Spot, WATER_LEVEL, WRECK_POINTS,
     bot::safe_speed,
     contact::{clearance, corners},
     turn_between,
@@ -387,7 +387,8 @@ fn every_set_up_leaves_starts_pillars_and_edges_free() {
             world.start_round();
             let state = world.state();
             assert!(state.is_plausible() && state.props.len() <= MAX_PROPS);
-            assert!(state.props.len() >= 15, "{seed}: {}", state.props.len());
+            let least = if state.layout.site().is_some() { 7 } else { 15 };
+            assert!(state.props.len() >= least, "{seed}: {}", state.props.len());
             for kind in PropKind::ALL {
                 assert!(state.props.iter().any(|prop| prop.kind == kind), "{seed}: {kind:?}");
             }
@@ -926,6 +927,8 @@ fn prediction_repeats_exactly_what_the_host_does() {
         let mut world = lined_up(1);
         world.layout = layout;
         world.items.clear();
+        // Zerstörbares ist wie ein Hindernis: Darüber entscheidet der ausrichtende Rechner.
+        (0..MAX_FIXTURES).for_each(|number| _ = world.ruins.insert(number));
         let mut body = car(&world, A).body;
         let mut rng = Rng::new(3);
         let (mut input, mut owed) = (Input::default(), 0);
@@ -1103,7 +1106,7 @@ fn the_first_through_all_laps_wins_and_the_others_get_a_little_time() {
     }
     assert_eq!(
         (world.layout, car(&world, B).gates, car(&world, B).place),
-        (Layout::Oncoming, 0, 0)
+        (Layout::Eight.following(), 0, 0)
     );
 }
 
@@ -1415,5 +1418,239 @@ fn only_the_jet_has_to_brake_for_curves() {
         let usual = alone_on(layout, CarClass::Light, false);
         assert!(usual.crashes == 0 && usual.astray < 1.0, "{layout:?}: {usual:?}");
         assert!(usual.seconds > careful.seconds, "{layout:?}: {usual:?} {careful:?}");
+    }
+}
+
+/// Fährt auf der Seebrücke vom Tor vor der Abkürzung bis zum Tor dahinter, höchstens so schnell.
+/// Liefert die Sekunden dafür, oder `None`, wenn das Auto im See landet.
+fn across_the_lake(class: CarClass, speed: f32, leaps: bool) -> Option<f32> {
+    const BEFORE: u8 = 13;
+    let track = Layout::Lake.track().unwrap();
+    let mut world = racing(Layout::Lake, 1);
+    let start = track.gates[usize::from(BEFORE) - 1].place(0.0);
+    let speed = speed.min(class.tuning().speed);
+    let player = world.players.get_mut(&A).unwrap();
+    (player.car.class, player.car.gates, player.before) = (class, BEFORE, start.position);
+    player.car.body = Body { velocity: (-0.8 * speed, 0.0), ..start.of(class) };
+    for tick in 1..1200_u16 {
+        world.items.clear();
+        let body = car(&world, A).body;
+        let goal = if leaps {
+            Position { x: body.position.x - 5.0, y: 27.2 }
+        } else {
+            track.ahead(BEFORE, body.position, 2.5 + 0.3 * body.speed()).0
+        };
+        let (dx, dy) = (goal.x - body.position.x, goal.y - body.position.y);
+        let turn = turn_between(body.heading, dy.atan2(dx));
+        let throttle = f32::from(body.speed() < speed);
+        world.apply(A, Input::new(throttle, 2.5 * turn - 0.15 * body.spin).with_class(class));
+        world.advance();
+        if car(&world, A).body.height < WATER_LEVEL {
+            return None;
+        }
+        if car(&world, A).gates > BEFORE {
+            return Some(f32::from(tick) / TICK_RATE as f32);
+        }
+    }
+    None
+}
+
+#[test]
+fn the_leap_over_the_lake_pays_off_only_for_the_fast() {
+    for class in CarClass::ALL {
+        let [around, over] = [false, true].map(|leaps| across_the_lake(class, 20.0, leaps));
+        let around = around.expect("außen herum kommt jeder an");
+        if class == CarClass::Roller {
+            assert_eq!(over, None, "die Walze ist zu langsam");
+        } else {
+            assert!(over.is_some_and(|over| over < around - 0.7), "{class:?}: {over:?} {around}");
+        }
+        assert_eq!(across_the_lake(class, 7.5, true), None, "{class:?}");
+    }
+}
+
+#[test]
+fn the_chosen_track_stays_when_the_second_driver_joins() {
+    let mut world = World::race(1);
+    world.spawn();
+    world.choose(Layout::Lake);
+    world.spawn();
+    assert_eq!((world.phase, world.layout), (Phase::Waiting, Layout::Lake));
+    assert_eq!(world.next, Layout::Lake.following());
+}
+
+#[test]
+fn whoever_sinks_into_the_lake_continues_at_the_last_gate() {
+    let track = Layout::Lake.track().unwrap();
+    let mut world = racing(Layout::Lake, 2);
+    world.items.clear();
+    let gate = track.gates[12];
+    let player = world.players.get_mut(&A).unwrap();
+    player.car.gates = 13;
+    let middle = Position { x: 63.0, y: 21.5 };
+    player.car.body = Body { height: 4.0, ..Body::resting(middle, 0.0) };
+    drive_all(&mut world, Input::default(), 60);
+    let sunken = car(&world, A).body;
+    assert!(sunken.height < WATER_LEVEL && sunken.position.distance(middle) < 1.0, "{sunken:?}");
+    drive_all(&mut world, Input::default(), 120);
+    let CarState { body, gates, health, .. } = car(&world, A);
+    assert!(body.position.distance(gate.position) < 0.1 && body.height > 4.0, "{body:?}");
+    assert_eq!((gates, health), (13, 100));
+}
+
+#[test]
+fn bots_keep_to_the_bridge_without_rails() {
+    let mut world = racing(Layout::Lake, 8);
+    let mut bots: Vec<_> = (0..8).map(|seed| crate::Bot::new(crate::Level::Hard, seed)).collect();
+    let mut sunken = 0;
+    while matches!(world.phase, Phase::Playing { .. }) {
+        let state = world.state();
+        for (bot, car) in bots.iter_mut().zip(&state.cars) {
+            world.apply(car.id, bot.step(&state, car.id, car.body));
+            sunken += u32::from(car.body.height < WATER_LEVEL);
+        }
+        world.advance();
+    }
+    assert!(sunken < 5 * TICK_RATE, "{sunken} Schritte im Wasser");
+    assert!(world.state().cars.iter().filter(|car| car.place > 0).count() >= 6);
+}
+
+/// Runde auf diesem Schauplatz ohne bewegliche Hindernisse.
+fn at_site(layout: Layout, players: usize) -> World {
+    let mut world = playing(players);
+    world.layout = layout;
+    (world.ruins, world.wicks) = Default::default();
+    world
+}
+
+/// Nummer des ersten Stücks dieser Art und seine Mitte.
+fn fixture(layout: Layout, kind: FixtureKind) -> (usize, Position) {
+    let fixtures = &layout.site().unwrap().fixtures;
+    let number = fixtures.iter().position(|fixture| fixture.kind == kind).unwrap();
+    (number, fixtures[number].middle())
+}
+
+#[test]
+fn glass_breaks_at_speed_and_holds_when_pushed() {
+    let (number, pane) = fixture(Layout::Station, FixtureKind::Pane);
+    let after = |speed: f32| {
+        let mut world = at_site(Layout::Station, 2);
+        put(&mut world, A, (pane.x, pane.y - 1.3), FRAC_PI_2, speed);
+        wait(&mut world, 30);
+        world
+    };
+    let through = after(9.0);
+    assert!(through.state().ruins.contains(number));
+    let car_after = car(&through, A);
+    assert!(car_after.body.position.y > pane.y && car_after.health == FULL_HEALTH);
+    assert!(car_after.nitro > START_NITRO as u8, "Zerstören bringt Nitro");
+    let held = after(0.8);
+    assert!(!held.state().ruins.contains(number));
+    assert!(car(&held, A).body.position.y < pane.y);
+}
+
+#[test]
+fn a_brick_wall_stops_only_the_slow() {
+    let (number, wall) = fixture(Layout::Station, FixtureKind::Wall);
+    for (speed, breaks) in [(3.5, false), (9.0, true)] {
+        let mut world = at_site(Layout::Station, 2);
+        put(&mut world, A, (wall.x - 1.3, wall.y), 0.0, speed);
+        wait(&mut world, 30);
+        assert_eq!(world.ruins.contains(number), breaks, "{speed}");
+        assert_eq!(car(&world, A).body.position.x > wall.x, breaks, "{speed}");
+    }
+}
+
+#[test]
+fn a_pump_blows_up_and_takes_its_neighbours_with_it() {
+    let (number, pump) = fixture(Layout::Station, FixtureKind::Pump);
+    let mut world = at_site(Layout::Station, 2);
+    put(&mut world, A, (pump.x - 1.6, pump.y), 0.0, 9.0);
+    // B steht daneben und bekommt etwas ab.
+    put(&mut world, B, (pump.x, pump.y - 2.0), 0.0, 0.0);
+    let mut blasts = BTreeSet::new();
+    for _ in 0..60 {
+        world.advance();
+        let events = world.state().events;
+        let boom = |event: &&Event| matches!(event.kind, EventKind::Explosion { .. });
+        blasts.extend(events.iter().filter(boom).map(|event| event.number));
+    }
+    assert!(world.ruins.contains(number) && blasts.len() >= 2, "{}", blasts.len());
+    assert!(car(&world, B).health < FULL_HEALTH && car(&world, A).points > 0);
+    assert!(world.wicks.is_empty());
+    world.start_round();
+    assert_eq!(world.ruins, Ruins::default(), "in der nächsten Runde steht alles wieder");
+}
+
+#[test]
+fn a_flying_crate_breaks_glass() {
+    let (number, pane) = fixture(Layout::Station, FixtureKind::Pane);
+    let mut world = at_site(Layout::Station, 1);
+    put_item(&mut world, PropKind::Tyres, pane.x, pane.y - 1.0);
+    world.items[0].body.velocity = (0.0, 9.0);
+    wait(&mut world, 20);
+    assert!(world.ruins.contains(number));
+}
+
+#[test]
+fn ruins_remember_every_number() {
+    let mut ruins = Ruins::default();
+    for number in (0..MAX_FIXTURES).step_by(3) {
+        assert!(ruins.insert(number) && !ruins.insert(number));
+    }
+    let kept = |number: usize| ruins.contains(number) == number.is_multiple_of(3);
+    assert!((0..MAX_FIXTURES).all(kept));
+    assert!(ruins.insert(MAX_FIXTURES) && !ruins.contains(MAX_FIXTURES), "mehr gibt es nicht");
+}
+
+/// Quer durch das Kaufhaus und das Tanklager geht es schneller, wenn man heil durchkommt.
+#[test]
+fn shortcuts_through_buildings_pay_off() {
+    for (layout, from, to, way) in [
+        (
+            Layout::City,
+            8,
+            14,
+            vec![(45.5, 12.4), (41.0, 13.9), (35.0, 14.5), (28.5, 13.0), (24.0, 11.0)],
+        ),
+        (Layout::Refinery, 8, 13, vec![(31.0, 10.8), (22.0, 10.4), (17.5, 9.0)]),
+    ] {
+        let track = layout.track().unwrap();
+        // Tore und Punkte des Wegs sind verschieden gezählt.
+        let gate = |node: usize| {
+            let at = track.path[node * 8];
+            track.gates.iter().position(|gate| gate.position.distance(at) < 0.1).unwrap()
+        };
+        let time = |points: &[(f32, f32)]| {
+            let mut world = racing(layout, 1);
+            world.items.clear();
+            let player = world.players.get_mut(&A).unwrap();
+            player.car.gates = gate(from) as u8;
+            let mut body = track.gates[gate(from)].place(0.0);
+            body.position =
+                track.beside(from as f32 * 8.0 / track.path.len() as f32 - 0.02, 0.0, 0.0);
+            let (x, y) = body.forward();
+            body.velocity = (x * 9.0, y * 9.0);
+            (player.car.body, player.before) = (body, body.position);
+            let mut points = points.iter().map(|&(x, y)| at(x, y)).peekable();
+            let mut ticks = 0;
+            while car(&world, A).gates <= gate(to) as u8 && ticks < 1500 {
+                let CarState { body, gates, .. } = car(&world, A);
+                let is_through = usize::from(gates) > gate(from);
+                points.next_if(|goal| is_through && goal.distance(body.position) < 2.2);
+                let along = track.ahead(gates, body.position, 2.5 + 0.3 * body.speed()).0;
+                let goal = points.peek().copied().filter(|_| is_through).unwrap_or(along);
+                let (dx, dy) = (goal.x - body.position.x, goal.y - body.position.y);
+                let turn = turn_between(body.heading, dy.atan2(dx));
+                let throttle = if turn.abs() > 0.6 { 0.3 } else { 1.0 };
+                world.apply(A, Input::new(throttle, 2.5 * turn - 0.15 * body.spin));
+                world.advance();
+                ticks += 1;
+            }
+            (ticks as f32 / TICK_RATE as f32, car(&world, A).health)
+        };
+        let ((usual, _), (short, health)) = (time(&[]), time(&way));
+        println!("{layout:?}: {usual} s, abgekürzt {short} s, Zustand {health}");
+        assert!(short < usual - 0.4 && health > 60, "{layout:?}: {usual} {short} {health}");
     }
 }

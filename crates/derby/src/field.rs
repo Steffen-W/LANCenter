@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ARENA_HEIGHT, ARENA_WIDTH, Body, Footing, GRID_HEIGHT, GRID_WIDTH, MAX_PLAYERS, Mound, Ramp,
-    Track,
-    terrain::{Rise, STEP},
-    track,
+    Site, TRACK_HEIGHT, TRACK_WIDTH, Track, site, terrain::STEP, track,
 };
 
 /// Stelle in der Arena in Kacheln.
@@ -50,12 +48,31 @@ pub enum Layout {
     Needle,
     /// Acht mit einer Brücke, einer Schanze und einem Wall.
     Flyover,
+    /// Große Strecke auf mehreren Ebenen, mit Brücken ohne Geländer über einen See.
+    Lake,
+    /// Tankstelle mit Laden und Waschhalle.
+    Station,
+    /// Marktplatz mit Buden um einen Brunnen.
+    Market,
+    /// Strecke durch die Innenstadt.
+    City,
+    /// Strecke um eine Raffinerie.
+    Refinery,
 }
 
 impl Layout {
-    pub const ARENAS: [Self; 4] = [Self::Pit, Self::Hills, Self::Pillars, Self::Ring];
-    pub const TRACKS: [Self; 5] =
-        [Self::Dirt, Self::Flyover, Self::Eight, Self::Oncoming, Self::Needle];
+    pub const ARENAS: [Self; 6] =
+        [Self::Pit, Self::Hills, Self::Pillars, Self::Ring, Self::Station, Self::Market];
+    pub const TRACKS: [Self; 8] = [
+        Self::Dirt,
+        Self::Flyover,
+        Self::Eight,
+        Self::Oncoming,
+        Self::Needle,
+        Self::Lake,
+        Self::City,
+        Self::Refinery,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -68,6 +85,11 @@ impl Layout {
             Self::Oncoming => "Gegenverkehr",
             Self::Needle => "Nadelöhr",
             Self::Flyover => "Hochbrücke",
+            Self::Lake => "Seeviadukt",
+            Self::Station => "Tankstelle",
+            Self::Market => "Marktplatz",
+            Self::City => "Innenstadt",
+            Self::Refinery => "Raffinerie",
         }
     }
 
@@ -99,22 +121,43 @@ impl Layout {
     /// `None` in den Arenen.
     pub fn track(self) -> Option<&'static Track> {
         match self {
-            Self::Pit | Self::Pillars | Self::Ring | Self::Hills => None,
+            Self::Pit | Self::Pillars | Self::Ring | Self::Hills | Self::Station | Self::Market => {
+                None
+            }
             Self::Dirt => Some(&track::DIRT),
             Self::Eight => Some(&track::EIGHT),
             Self::Oncoming => Some(&track::ONCOMING),
             Self::Needle => Some(&track::NEEDLE),
             Self::Flyover => Some(&track::FLYOVER),
+            Self::Lake => Some(&track::LAKE),
+            Self::City => Some(&track::CITY),
+            Self::Refinery => Some(&track::REFINERY),
+        }
+    }
+
+    /// Häuser und alles Zerstörbare; `None`, wo nichts davon steht.
+    pub fn site(self) -> Option<&'static Site> {
+        match self {
+            Self::Station => Some(&site::STATION),
+            Self::Market => Some(&site::MARKET),
+            Self::City => Some(&site::CITY),
+            Self::Refinery => Some(&site::REFINERY),
+            _ => None,
         }
     }
 
     /// Breite und Höhe in Kacheln, vom Ursprung aus.
     pub fn size(self) -> (f32, f32) {
         let (width, height) = match self {
-            Self::Pit | Self::Pillars | Self::Ring | Self::Hills => (ARENA_WIDTH, ARENA_HEIGHT),
-            Self::Dirt | Self::Eight | Self::Oncoming | Self::Needle | Self::Flyover => {
-                (GRID_WIDTH, GRID_HEIGHT)
+            Self::Pit | Self::Pillars | Self::Ring | Self::Hills | Self::Station | Self::Market => {
+                (ARENA_WIDTH, ARENA_HEIGHT)
             }
+            Self::Dirt | Self::Eight | Self::Oncoming | Self::Needle | Self::Flyover => {
+                (TRACK_WIDTH, TRACK_HEIGHT)
+            }
+            Self::Lake => (GRID_WIDTH, GRID_HEIGHT),
+            Self::City => (72, 45),
+            Self::Refinery => (64, 40),
         };
         (width.into(), height.into())
     }
@@ -133,6 +176,10 @@ impl Layout {
                 }
             }
             Self::Ring => const { &[pillar(16.0, 10.0, 2.6)] },
+            // Die Stützen über den Zapfsäulen, der Brunnen und eine Säule im Kaufhaus.
+            Self::Station => const { &[pillar(16.0, 8.8, 0.35), pillar(16.0, 11.2, 0.35)] },
+            Self::Market => const { &[pillar(16.0, 10.0, 1.6)] },
+            Self::City => const { &[pillar(35.5, 13.0, 0.45)] },
             _ => self.track().map_or(&[], Track::pillars),
         }
     }
@@ -149,7 +196,35 @@ impl Layout {
                     ]
                 }
             }
+            Self::Lake => {
+                const {
+                    &[
+                        // Zwei Wellen auf dem Rückweg am Ufer, dazu Hügel neben der Strecke.
+                        Mound::new((27.5, 42.0), (27.5, 49.6), 2.2, 0.5),
+                        Mound::new((22.5, 41.0), (21.5, 48.6), 2.2, 0.5),
+                        Mound::new((11.0, 31.0), (18.0, 33.5), 4.5, 1.1),
+                        Mound::new((88.0, 40.0), (89.5, 50.0), 5.0, 1.2),
+                        Mound::new((36.0, 6.0), (38.0, 5.5), 3.8, 1.0),
+                    ]
+                }
+            }
             Self::Flyover => const { &[Mound::new((2.6, 15.0), (7.6, 15.0), 2.1, 0.55)] },
+            _ => &[],
+        }
+    }
+
+    /// Becken der Seen; ihre Höhe ist negativ.
+    pub fn basins(self) -> &'static [Mound] {
+        match self {
+            Self::Lake => {
+                const {
+                    &[
+                        Mound::new((44.0, 29.5), (60.0, 29.5), 12.2, -2.4),
+                        Mound::new((52.0, 15.5), (62.0, 17.0), 11.5, -2.4),
+                        Mound::new((40.0, 19.0), (40.0, 19.0), 8.5, -2.0),
+                    ]
+                }
+            }
             _ => &[],
         }
     }
@@ -164,6 +239,7 @@ impl Layout {
                     ]
                 }
             }
+            Self::Lake => const { &[Ramp::new((50.0, 48.5), (-1.0, 0.0), [3.0, 2.2, 0.7])] },
             Self::Flyover => const { &[Ramp::new((6.2, 23.0), (0.0, -1.0), [3.0, 2.4, 0.7])] },
             _ => &[],
         }
@@ -174,24 +250,26 @@ impl Layout {
     /// darunter, wer auf ihr fährt, die Fahrbahn.
     pub fn floor(self, at: Position, from: f32) -> Footing {
         let ground = self.earth(at);
-        let rises = self.track().map_or(&[][..], Track::rises);
         self.ramps()
             .iter()
             .filter_map(|ramp| ramp.footing(at))
-            .chain(Rise::footing(rises, at))
             .filter(|footing| footing.height <= from + STEP)
+            .chain(self.track().and_then(|track| track.footing(at, from + STEP)))
             .fold(ground, |best, footing| if footing.height > best.height { footing } else { best })
     }
 
-    /// Der Boden ohne alles Gebaute: eben oder ein Erdwall.
+    /// Der Boden ohne alles Gebaute: eben, ein Erdwall oder der Grund eines Sees.
     pub fn earth(self, at: Position) -> Footing {
-        self.mounds().iter().map(|mound| mound.footing(at)).fold(
-            Footing::default(),
-            |sum, mound| Footing {
-                height: sum.height + mound.height,
-                slope: (sum.slope.0 + mound.slope.0, sum.slope.1 + mound.slope.1),
-            },
-        )
+        // Wo Becken ineinander übergehen, zählt das tiefere, sonst entstünden Löcher.
+        let bed = self
+            .basins()
+            .iter()
+            .map(|basin| basin.footing(at))
+            .fold(Footing::default(), |low, bed| if bed.height < low.height { bed } else { low });
+        self.mounds().iter().map(|mound| mound.footing(at)).fold(bed, |sum, mound| Footing {
+            height: sum.height + mound.height,
+            slope: (sum.slope.0 + mound.slope.0, sum.slope.1 + mound.slope.1),
+        })
     }
 
     /// Das Auto auf einem Startplatz: in Arenen am Rand verteilt mit Blick zur Mitte, auf

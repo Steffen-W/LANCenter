@@ -2,13 +2,16 @@
 
 use std::f32::consts::TAU;
 
+use lancenter_realtime::Rng;
+
 use super::{
-    BODYWORK, World,
+    BODYWORK, Player, World,
     damage::{BLAME_TICKS, Echo, HARD_CRASH, NUDGE, strength},
+    ruin,
 };
 use crate::{
     ARENA_HEIGHT, ARENA_WIDTH, BARRIER_RADIUS, Body, EventKind, Layout, MAX_PLAYERS, MAX_PROPS,
-    PlayerId, Position, Prop, PropKind, Spot, TICK_SECONDS,
+    PlayerId, Position, Prop, PropKind, Spot, TICK_SECONDS, WATER_LEVEL,
     body::GRAVITY,
     contact::{
         Ease, between, clearance, collide, confine_round, level, moved, nearest_point,
@@ -20,10 +23,12 @@ use crate::{
 /// Lücke passt ein Auto.
 const START_SPACE: f32 = 2.6;
 const EDGE_SPACE: f32 = 1.3;
+/// Abstand zu Häusern und Zerstörbarem.
+const SITE_SPACE: f32 = 0.7;
 /// So weit stehen Fässer von der Mitte weg: Dort treffen sich nach dem Start alle auf einmal.
 const CENTER_SPACE: f32 = 5.0;
 /// So oft wird ein neuer Ort für eine Gruppe gesucht, bevor sie entfällt.
-const TRIES: usize = 60;
+const TRIES: usize = 150;
 
 /// Aufpralltempo, bei dem Kisten zerbrechen und Fässer hochgehen.
 const BREAKING: f32 = 3.0;
@@ -63,7 +68,7 @@ pub(super) struct Item {
     /// Schritte bis zur Explosion.
     fuse: Option<u8>,
     /// Wer es zuletzt angestoßen hat.
-    by: Option<PlayerId>,
+    pub by: Option<PlayerId>,
 }
 
 impl Item {
@@ -123,6 +128,8 @@ fn groups(layout: Layout) -> [(PropKind, u8, u8); 3] {
         // Auf der offenen Fläche teilen Reifen das Feld auf.
         Layout::Pit => [(Tyres, 4, 4), (Crate, 3, 3), (Barrel, 4, 2)],
         Layout::Pillars => [(Barrel, 4, 2), (Crate, 4, 4), (Tyres, 3, 3)],
+        // Dort steht schon viel.
+        Layout::Station | Layout::Market => [(Tyres, 4, 2), (Barrel, 4, 1), (Crate, 4, 2)],
         // Strecken stellt `set_up_track` auf.
         _ => [(Crate, 5, 3), (Barrel, 6, 1), (Tyres, 5, 2)],
     }
@@ -132,8 +139,10 @@ fn groups(layout: Layout) -> [(PropKind, u8, u8); 3] {
 pub(super) fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
     let barriers = layout.track().map_or(&[][..], |track| &track.barriers);
     let highest = layout.floor(at, f32::MAX).height;
+    let is_built = layout.site().is_some_and(|site| !site.is_clear(at, radius + SITE_SPACE));
     clearance(layout, at) > radius + EDGE_SPACE
-        && highest <= 0.0
+        && highest.abs() < 1e-3
+        && !is_built
         && !layout.ramps().iter().any(|ramp| ramp.needs(at))
         && (0..MAX_PLAYERS)
             .all(|slot| layout.start(slot).position.distance(at) > START_SPACE + radius)
@@ -144,12 +153,53 @@ pub(super) fn is_open(layout: Layout, at: Position, radius: f32) -> bool {
         && barriers.iter().all(|barrier| barrier.nearest(at).distance(at) > BARRIER_RADIUS + radius)
 }
 
+/// Reifen, Kisten und Fässer schwimmen, statt auf den Grund zu sinken.
+fn floats(ground: f32) -> f32 {
+    ground.max(WATER_LEVEL - 0.25)
+}
+
 /// Lässt ein Hindernis fallen oder hält es auf dem Boden.
 fn fall(body: &mut Body, layout: Layout) {
-    let ground = layout.floor(body.position, body.height).height;
+    let ground = floats(layout.floor(body.position, body.height).height);
     let climb = body.climb - GRAVITY * TICK_SECONDS;
     let height = body.height + climb * TICK_SECONDS;
     (body.height, body.climb) = if height > ground { (height, climb) } else { (ground, 0.0) };
+}
+
+/// Eine Explosion; `power` 1 hat ein Fass.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Blast {
+    pub center: Position,
+    pub height: f32,
+    pub power: f32,
+    /// Wer sie ausgelöst hat.
+    pub by: Option<PlayerId>,
+}
+
+impl Blast {
+    /// Richtung und Wucht an einer Stelle; im Zentrum selbst irgendwohin.
+    pub(super) fn at(&self, at: Position) -> ((f32, f32), f32) {
+        let (offset, distance) = (between(self.center, at), self.center.distance(at));
+        let (core, radius) = (BLAST_CORE * self.power, BLAST_RADIUS * self.power);
+        let force = ((radius - distance) / (radius - core)).clamp(0.0, 1.0);
+        let direction =
+            if distance > 1e-3 { (offset.0 / distance, offset.1 / distance) } else { (1.0, 0.0) };
+        (direction, force)
+    }
+}
+
+impl Player {
+    /// Wer schuld ist, wenn dieser hier etwas trifft: Wer eben erst hineingestoßen wurde, kann
+    /// nichts dafür.
+    pub(super) fn culprit(&self) -> PlayerId {
+        let shoved = self.blame.filter(|&(_, ticks)| ticks + SHOVED_TICKS > BLAME_TICKS);
+        shoved.map_or(self.car.id, |(by, _)| by)
+    }
+}
+
+/// Schritte, bis Getroffenes einer Kette folgt.
+pub(super) fn chain_delay(rng: &mut Rng) -> u8 {
+    CHAIN_TICKS + (rng.draw() % CHAIN_SPREAD) as u8
 }
 
 impl World {
@@ -206,9 +256,10 @@ impl World {
     /// Bewegt die Hindernisse; Reibung bringt sie zur Ruhe.
     pub(super) fn roll_items(&mut self) {
         let layout = self.layout;
+        let mut thrown = Vec::new();
         for item in &mut self.items {
             let speed = item.body.speed();
-            let ground = layout.floor(item.body.position, item.body.height).height;
+            let ground = floats(layout.floor(item.body.position, item.body.height).height);
             let flies = item.body.height > ground;
             if speed == 0.0 && !flies {
                 continue;
@@ -218,10 +269,15 @@ impl World {
             item.body.velocity = (item.body.velocity.0 * kept, item.body.velocity.1 * kept);
             item.body = item.body.coasting(1.0);
             let impact = confine_round(&mut item.body, item.kind.radius(), layout);
+            let (broken, thud) = ruin::hurl(item, layout, &mut self.ruins);
+            thrown.extend(broken.map(|number| (number, item.by)));
             fall(&mut item.body, layout);
-            if item.is_ruined_by(impact) {
+            if item.is_ruined_by(impact.max(thud)) {
                 item.spent = true;
             }
+        }
+        for (number, by) in thrown {
+            self.light(number, 0, by);
         }
     }
 
@@ -264,11 +320,8 @@ impl World {
     /// Wertet den Stoß eines Autos gegen ein Hindernis.
     pub(super) fn bowl(&mut self, knock: &Knock) {
         let Some(player) = self.players.get_mut(&knock.car) else { return };
-        // Wer eben erst hineingestoßen wurde, kann nichts dafür.
-        let shoved =
-            player.blame.filter(|&(_, ticks)| ticks + SHOVED_TICKS > BLAME_TICKS).map(|(by, _)| by);
         let Some(item) = self.items.iter_mut().find(|item| item.id == knock.item) else { return };
-        item.by = Some(shoved.unwrap_or(knock.car));
+        item.by = Some(player.culprit());
         let is_loud = knock.speed > AUDIBLE && !player.echo.covers(knock.speed);
         if item.kind == PropKind::Crate && item.spent {
             player.fuel(CRATE_NITRO);
@@ -295,7 +348,12 @@ impl World {
         for item in due {
             let at = Spot::new(item.body.position);
             match item.kind {
-                PropKind::Barrel => self.explode(&item),
+                PropKind::Barrel => self.explode(&Blast {
+                    center: item.body.position,
+                    height: item.body.height,
+                    power: 1.0,
+                    by: item.by,
+                }),
                 PropKind::Crate => self.log.push(EventKind::Broken { at }),
                 PropKind::Tyres => {}
             }
@@ -304,21 +362,9 @@ impl World {
 
     /// Eine Explosion schleudert alles fort, zerbricht Kisten und zündet weitere Fässer. Der
     /// Schaden an anderen gehört dem, der sie ausgelöst hat.
-    fn explode(&mut self, barrel: &Item) {
-        let (center, height) = (barrel.body.position, barrel.body.height);
-        let near = |body: &Body| (body.height - height).abs() < BLAST_HEIGHT;
-        self.log.push(EventKind::Explosion { at: Spot::new(center) });
-        // Richtung und Wucht an einer Stelle; im Zentrum selbst irgendwohin.
-        let blast = |at: Position| {
-            let (offset, distance) = (between(center, at), center.distance(at));
-            let force = ((BLAST_RADIUS - distance) / (BLAST_RADIUS - BLAST_CORE)).clamp(0.0, 1.0);
-            let direction = if distance > 1e-3 {
-                (offset.0 / distance, offset.1 / distance)
-            } else {
-                (1.0, 0.0)
-            };
-            (direction, force)
-        };
+    pub(super) fn explode(&mut self, blast: &Blast) {
+        let near = |body: &Body| (body.height - blast.height).abs() < BLAST_HEIGHT;
+        self.log.push(EventKind::Explosion { at: Spot::new(blast.center) });
         let mut burnt = Vec::new();
         for player in self.players.values_mut() {
             if !(player.car.present && near(&player.car.body)) {
@@ -326,8 +372,8 @@ impl World {
             }
             let ease = player.ease();
             let body = &mut player.car.body;
-            let at = nearest_point(body, center);
-            let ((x, y), force) = blast(at);
+            let at = nearest_point(body, blast.center);
+            let ((x, y), force) = blast.at(at);
             if force > 0.0 {
                 let side = side_towards(body, (-x, -y));
                 shove(body, ease, at, (x * BLAST_PUSH * force, y * BLAST_PUSH * force));
@@ -335,28 +381,29 @@ impl World {
                 *body = body.limited();
                 let share = if player.singed > 0 { REPEATED_BLAST } else { 1.0 };
                 player.singed = SINGED_TICKS;
-                burnt.push((player.car.id, side, BLAST_DAMAGE * force * share));
+                burnt.push((player.car.id, side, BLAST_DAMAGE * blast.power * force * share));
             }
         }
         for item in &mut self.items {
-            let ((x, y), force) = blast(item.body.position);
+            let ((x, y), force) = blast.at(item.body.position);
             if force <= 0.0 || !near(&item.body) {
                 continue;
             }
             item.body.velocity.0 += x * BLAST_THROW * force;
             item.body.velocity.1 += y * BLAST_THROW * force;
-            item.by = barrel.by;
+            item.by = blast.by;
             match item.kind {
                 PropKind::Crate => item.spent = true,
                 PropKind::Barrel => {
-                    let delay = CHAIN_TICKS + (self.rng.draw() % CHAIN_SPREAD) as u8;
+                    let delay = chain_delay(&mut self.rng);
                     item.fuse = Some(item.fuse.map_or(delay, |fuse| fuse.min(delay)));
                 }
                 PropKind::Tyres => {}
             }
         }
+        self.shatter(blast);
         for &(id, side, cost) in &burnt {
-            self.hurt(id, side, cost, barrel.by);
+            self.hurt(id, side, cost, blast.by);
         }
         for (id, ..) in burnt {
             self.bury(id);
@@ -367,6 +414,9 @@ impl World {
     pub(super) fn disown_items(&mut self, id: PlayerId) {
         for item in &mut self.items {
             item.by = item.by.filter(|&by| by != id);
+        }
+        for wick in &mut self.wicks {
+            wick.by = wick.by.filter(|&by| by != id);
         }
     }
 }

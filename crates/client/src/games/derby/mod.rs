@@ -3,6 +3,7 @@
 //! - [`layout`]: Umrechnung zwischen Kacheln und Welt
 //! - [`camera`]: feste Übersicht und mitfahrende Kamera
 //! - [`render`]: Arena, Hindernisse und Schatten als Körper
+//! - [`town`]: Häuser und alles, was sich kaputt fahren lässt
 //! - [`track`]: Fahrbahn und Tore der Rennstrecken
 //! - [`laps`]: eigene Rundenzeiten
 //! - [`cars`]: Körper der Autos samt Schäden
@@ -13,9 +14,11 @@ mod camera;
 mod cars;
 mod effects;
 mod hud;
+mod lake;
 mod laps;
 mod layout;
 mod render;
+mod town;
 mod track;
 
 use lancenter_derby::{CarClass, Input, Interpolator, Phase, PlayerId, Predictor, TICK_SECONDS};
@@ -134,6 +137,8 @@ impl Derby {
                 me,
                 effects: &self.effects,
                 eye: camera::eye(&scene),
+                target: scene.target,
+                far: scene.fade.1,
                 overview: self.camera.is_overview(),
                 seconds,
                 time: get_time(),

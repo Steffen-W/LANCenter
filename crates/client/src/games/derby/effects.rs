@@ -6,17 +6,20 @@
 use std::collections::VecDeque;
 
 use lancenter_derby::{
-    Body, CarClass, CarState, Event, EventKind, Layout, MAX_PLAYERS, Phase, PlayerId, Position,
-    PropKind, Spot, State, scrape, turn_between,
+    Body, CarClass, CarState, Event, EventKind, Fixture, FixtureKind, Layout, MAX_PLAYERS, Phase,
+    PlayerId, Position, PropKind, Ruins, Spot, State, WATER_LEVEL, scrape, turn_between,
 };
 use macroquad::prelude::*;
 
-use super::layout;
+use super::{
+    layout,
+    town::{BRICK, GLASS, WATER},
+};
 use crate::{
     games::realtime::set,
     scene::{
-        Burst, Debris, Paint, Shape, Stage, approach, ease_out,
-        palette::{self, COAL, DUST, FLAME, FLAME_CORE, WARNING, WOOD},
+        Burst, Debris, Paint, Shape, Stage, approach, ease_out, grain,
+        palette::{self, COAL, DUST, EMBER, FLAME, FLAME_CORE, IVORY, STONE, WARNING, WOOD},
     },
     sound::{Motor, Sound, Speaker},
 };
@@ -306,12 +309,73 @@ pub(super) struct Effects {
     stunts: [Stunt; MAX_PLAYERS],
     /// Rußflecken und ihr Alter.
     scorches: VecDeque<(Vec3, f32)>,
+    /// Wer gerade im See liegt.
+    wet: [bool; MAX_PLAYERS],
     /// Wer schon im Ziel gefeiert wurde.
     cheered: [bool; MAX_PLAYERS],
     /// Fahrtwind und Schmerz des eigenen Autos von 0 bis 1.
     rush: f32,
     pain: f32,
     motor: Motor,
+    /// Was gerade als zerstört zu sehen ist; `None` vor dem ersten Zustand der Runde.
+    ruins: Option<Ruins>,
+    /// Was das eigene Auto schon umgefahren hat, ohne dass es bestätigt ist, und seit wann.
+    foreseen: Vec<(usize, f32)>,
+    leaks: Vec<Leak>,
+}
+
+/// Was aus Zerstörtem noch eine Weile herausschießt.
+struct Leak {
+    kind: FixtureKind,
+    place: Vec3,
+    age: f32,
+    /// Angefangener Anteil des nächsten Teilchens.
+    due: f32,
+}
+
+impl Leak {
+    /// Sekunden, bis es versiegt, und Teilchen je Sekunde; `None`, wenn nichts austritt.
+    fn of(kind: FixtureKind) -> Option<(f32, f32)> {
+        match kind {
+            FixtureKind::Hydrant => Some((30.0, 42.0)),
+            FixtureKind::Pipe => Some((14.0, 14.0)),
+            FixtureKind::Pump => Some((16.0, 13.0)),
+            FixtureKind::Tank => Some((26.0, 24.0)),
+            _ => None,
+        }
+    }
+
+    /// 1, solange es kräftig austritt; zum Schluss versiegt es langsam.
+    fn strength(&self) -> f32 {
+        Self::of(self.kind).map_or(0.0, |(life, _)| ((life - self.age) / 5.0).clamp(0.0, 1.0))
+    }
+
+    /// Größe des Feuers; `None`, wenn hier nichts brennt.
+    fn fire(&self) -> Option<f32> {
+        match self.kind {
+            FixtureKind::Pump => Some(0.65),
+            FixtureKind::Tank => Some(1.05),
+            _ => None,
+        }
+    }
+
+    fn burst(&self) -> Burst {
+        let place = self.place + Vec3::Y * 0.2;
+        match self.kind {
+            FixtureKind::Hydrant => {
+                let water = Burst::sparks(place, WATER);
+                Burst { speed: 1.1, lift: 7.0, size: 0.24, life: 1.2, ..water }
+            }
+            FixtureKind::Pipe => {
+                let steam = Burst { color: IVORY, ..Burst::dust(place) };
+                Burst { speed: 1.0, lift: 4.2, size: 0.5, life: 1.0, ..steam }
+            }
+            FixtureKind::Tank => {
+                Burst { size: 1.1, spread: 0.9, lift: 1.6, life: 0.8, ..Burst::flame(place) }
+            }
+            _ => Burst { size: 0.75, spread: 0.35, lift: 1.4, ..Burst::flame(place) },
+        }
+    }
 }
 
 impl Effects {
@@ -333,8 +397,13 @@ impl Effects {
         if now.round != self.before.round {
             self.tracks = Tracks::default();
             self.scorches.clear();
+            self.leaks.clear();
+            self.foreseen.clear();
+            self.ruins = None;
             (self.stunts, self.cheered) = Default::default();
         }
+        self.demolish(stage, world, viewer, seconds);
+        self.leak(stage, world, viewer, seconds);
         let first = !self.played.started;
         for event in self.played.fresh(&world.events) {
             self.play(stage, event.kind, world, cars, viewer);
@@ -348,12 +417,23 @@ impl Effects {
             self.slide(stage, car, world.layout, flies, seconds);
             self.scrape(stage, car, world.layout, flies, seconds);
             self.land(stage, car, flies, viewer, seconds);
+            self.splash(stage, car, viewer);
             self.cheer(stage, car, first, viewer);
         }
         let speed = viewer.own.map_or(0.0, |own| own.speed());
         self.rush = approach(self.rush, ((speed - RUSHING) / 7.0).clamp(0.0, 1.0), 6.0, seconds);
         self.pain = approach(self.pain, 0.0, 3.5, seconds);
         self.run_motor(viewer, seconds);
+    }
+
+    /// Was gerade brennt: Fuß und Größe der Flammen.
+    pub(super) fn fires(&self) -> impl Iterator<Item = (Vec3, f32)> {
+        self.leaks.iter().filter_map(|leak| Some((leak.place, leak.fire()? * leak.strength())))
+    }
+
+    /// Was als zerstört zu zeichnen ist.
+    pub(super) fn ruins(&self) -> Ruins {
+        self.ruins.unwrap_or_default()
     }
 
     pub(super) fn notes(&self) -> &[Note] {
@@ -514,6 +594,125 @@ impl Effects {
         }
     }
 
+    /// Zeigt, was neu zu Bruch ging. Was das eigene Auto umfährt, zerspringt sofort; das eigene Auto
+    /// ist dem Zustand voraus, und das Glas bräche sonst erst hinter ihm.
+    fn demolish(&mut self, stage: &mut Stage, world: &State, viewer: Viewer, seconds: f32) {
+        /// So lange wird auf die Bestätigung gewartet, bevor es doch wieder steht.
+        const PATIENCE: f32 = 0.6;
+        let Some(site) = world.layout.site() else { return };
+        self.foreseen.iter_mut().for_each(|(_, age)| *age += seconds);
+        self.foreseen.retain(|&(number, age)| age < PATIENCE && !world.ruins.contains(number));
+        if let Some(own) = &viewer.own {
+            for number in site.smashed_by(own) {
+                let is_known = self.foreseen.iter().any(|&(known, _)| known == number);
+                if !is_known && !world.ruins.contains(number) {
+                    self.foreseen.push((number, 0.0));
+                }
+            }
+        }
+        let mut now = world.ruins;
+        for &(number, _) in &self.foreseen {
+            now.insert(number);
+        }
+        // Was vor dem eigenen Beitritt zu Bruch ging, macht keinen Lärm mehr.
+        let Some(before) = self.ruins.replace(now) else { return };
+        for (number, fixture) in site.fixtures.iter().enumerate() {
+            if now.contains(number) && !before.contains(number) {
+                self.shatter(stage, fixture, viewer);
+            }
+        }
+    }
+
+    fn shatter(&mut self, stage: &mut Stage, fixture: &Fixture, viewer: Viewer) {
+        let [from, to] = [fixture.from, fixture.to].map(layout::ground);
+        let place = from.lerp(to, 0.5);
+        let above = place + Vec3::Y * 0.7;
+        let spread = 0.2 + from.distance(to) / 2.0;
+        let sparks = |color: Color| Burst { spread, ..Burst::sparks(above, color) };
+        let dust = Burst { spread, ..Burst::dust(place + Vec3::Y * 0.3) };
+        let (sound, shake) = match fixture.kind {
+            FixtureKind::Pane => {
+                stage.burst(&Burst { count: 26, speed: 4.2, size: 0.13, ..sparks(GLASS) });
+                stage.burst(&Burst { count: 10, speed: 2.4, size: 0.2, ..sparks(WHITE) });
+                self.debris.scatter(stage, above, GLASS, 5);
+                (Sound::Glass, 0.12)
+            }
+            FixtureKind::Booth => {
+                stage.burst(&Burst { count: 16, speed: 3.6, size: 0.13, ..sparks(GLASS) });
+                self.debris.scatter(stage, above, EMBER, 6);
+                (Sound::Glass, 0.2)
+            }
+            FixtureKind::Stall => {
+                self.debris.scatter(stage, above, WOOD, 7);
+                self.debris.scatter(stage, above, WARNING, 4);
+                self.debris.scatter(stage, above, palette::GOOD, 3);
+                stage.burst(&Burst { count: 5, ..dust });
+                (Sound::Splinter, 0.15)
+            }
+            FixtureKind::Wall => {
+                self.debris.scatter(stage, above, BRICK, 9);
+                stage.burst(&Burst { count: 12, size: 0.8, life: 1.1, ..dust });
+                (Sound::Crash, 0.45)
+            }
+            FixtureKind::Fence | FixtureKind::Lamp => {
+                stage.burst(&Burst { count: 12, ..sparks(FLAME_CORE) });
+                self.debris.scatter(stage, above, STONE, 3);
+                (Sound::Clang, 0.15)
+            }
+            FixtureKind::Hydrant | FixtureKind::Pipe => {
+                stage.burst(&Burst { count: 8, ..sparks(FLAME_CORE) });
+                (Sound::Clang, 0.2)
+            }
+            FixtureKind::Pump => {
+                self.debris.scatter(stage, above, EMBER, 5);
+                (Sound::Clang, 0.3)
+            }
+            FixtureKind::Tank => {
+                // Zusätzlich zur gewöhnlichen Explosion aus dem Ereignis.
+                self.explode(stage, place + Vec3::Y * 0.8, 1.7);
+                self.debris.scatter(stage, above, IVORY, 9);
+                (Sound::Explosion, 0.8)
+            }
+        };
+        viewer.hear(sound, place, 0.9);
+        viewer.quake(stage, place, shake);
+        if Leak::of(fixture.kind).is_some() {
+            self.leaks.push(Leak { kind: fixture.kind, place, age: 0.0, due: 0.0 });
+        }
+    }
+
+    /// Wasser, Dampf und Feuer in der Nähe. Der Vorrat an Teilchen ist begrenzt, deshalb sprudeln
+    /// nur die nächsten.
+    fn leak(&mut self, stage: &mut Stage, world: &State, viewer: Viewer, seconds: f32) {
+        const MOST: usize = 6;
+        if world.layout == Layout::Market
+            && let Some(fountain) = world.layout.pillars().first()
+            && !self.leaks.iter().any(|leak| leak.kind == FixtureKind::Hydrant && leak.age < 0.0)
+        {
+            // Der Brunnen läuft immer.
+            let place = layout::ground(fountain.position) + Vec3::Y * 0.9;
+            let age = f32::MIN;
+            self.leaks.push(Leak { kind: FixtureKind::Hydrant, place, age, due: 0.0 });
+        }
+        for leak in &mut self.leaks {
+            leak.age += seconds;
+        }
+        self.leaks.retain(|leak| Leak::of(leak.kind).is_some_and(|(life, _)| leak.age < life));
+        let near = viewer.near().unwrap_or_else(|| layout::middle(world.layout));
+        self.leaks.sort_by(|a, b| a.place.distance(near).total_cmp(&b.place.distance(near)));
+        for leak in self.leaks.iter_mut().take(MOST) {
+            let Some((_, rate)) = Leak::of(leak.kind) else { continue };
+            leak.due += rate * leak.strength() * seconds;
+            let count = leak.due.floor();
+            leak.due -= count;
+            stage.burst(&Burst { count: count as usize, ..leak.burst() });
+            if leak.fire().is_some() && grain((leak.age * 60.0) as usize, 281) < 4.0 * seconds {
+                let smoke = Burst { color: COAL, life: 2.0, ..Burst::dust(leak.place) };
+                stage.burst(&Burst { count: 1, size: 1.1, lift: 2.4, ..smoke });
+            }
+        }
+    }
+
     fn explode(&mut self, stage: &mut Stage, place: Vec3, size: f32) {
         let middle = place + Vec3::Y * 0.4;
         let sparks = Burst::sparks(middle, FLAME_CORE);
@@ -623,7 +822,8 @@ impl Effects {
                 viewer.hear(Sound::Bump, place, 0.3 + 0.5 * force);
                 if own {
                     stage.shake(0.15 + 0.3 * force);
-                    if airborne > PROUD_JUMP && car.drives() {
+                    let sinks = car.body.height < WATER_LEVEL;
+                    if airborne > PROUD_JUMP && car.drives() && !sinks {
                         let text = format!("Sprung {airborne:.1} s").replace('.', ",");
                         self.note(text, above, palette::GOOD, None);
                     }
@@ -633,6 +833,24 @@ impl Effects {
                 self.note("Überschlag!".into(), above, WARNING, None);
             }
             Landing::Rolled => {}
+        }
+    }
+
+    /// Gischt, wenn ein Auto in den See fällt.
+    fn splash(&mut self, stage: &mut Stage, car: &CarState, viewer: Viewer) {
+        let Some(wet) = self.wet.get_mut(usize::from(car.id.0)) else { return };
+        let is_wet = car.present && car.body.height < WATER_LEVEL;
+        if std::mem::replace(wet, is_wet) || !is_wet {
+            return;
+        }
+        let place = layout::ground(car.body.position) + Vec3::Y * WATER_LEVEL;
+        let color = palette::mix(palette::BOARD_LIGHT, WHITE, 0.72);
+        let spray = Burst { color, ..Burst::dust(place + Vec3::Y * 0.2) };
+        stage.burst(&Burst { count: 26, speed: 3.4, lift: 4.6, size: 0.5, ..spray });
+        stage.burst(&Burst { count: 14, speed: 5.2, lift: 1.2, size: 0.7, ..spray });
+        viewer.hear(Sound::Splash, place, 0.9);
+        if viewer.me == Some(car.id) {
+            stage.shake(0.4);
         }
     }
 
@@ -734,7 +952,9 @@ fn motor(body: &Body, throttle: f32) -> Motor {
 fn is_loose(ground: Layout, at: Position) -> bool {
     match ground {
         Layout::Pit | Layout::Hills | Layout::Dirt | Layout::Needle => true,
-        _ => ground.track().is_some_and(|track| track.distance(at) > track.width / 2.0),
+        _ => ground.track().is_some_and(|track| {
+            !track.is_paved() && track.distance(at) > track.width / 2.0 && !track.is_built(at)
+        }),
     }
 }
 

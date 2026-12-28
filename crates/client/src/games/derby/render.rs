@@ -1,25 +1,30 @@
 //! Arena, Hindernisse und Schatten als Körper.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     f32::consts::{FRAC_PI_2, TAU},
 };
 
 use lancenter_derby::{
-    CarState, Layout, Mound, PlayerId, Position, Prop, PropKind, Ramp, State, Track,
+    CarState, DECK, Layout, Mound, PlayerId, Position, Prop, PropKind, Ramp, State, Track,
 };
 use macroquad::prelude::*;
 
 use super::{
     cars::{Exhibit, Fleet},
     effects::Effects,
-    layout, track,
+    lake::{self, Lake},
+    layout,
+    town::{self, Fixtures, Torches},
+    track,
 };
 use crate::{
     games::realtime::LEAP,
     scene::{
         Body, Layer, Paint, Shape, Spring, Stage, approach, grain,
-        palette::{self, COAL, DUST, EMBER, FLAME_CORE, FLOOR, IVORY, STONE, TABLE, WARNING, WOOD},
+        palette::{
+            self, COAL, DUST, EMBER, FLAME, FLAME_CORE, FLOOR, IVORY, STONE, TABLE, WARNING, WOOD,
+        },
         pose, pulse,
     },
 };
@@ -36,6 +41,7 @@ const GRAVEL: Color = Color::new(0.43, 0.385, 0.35, 1.0);
 const EARTH: Color = Color::new(0.34, 0.29, 0.265, 1.0);
 const CONCRETE: Color = Color::new(0.375, 0.39, 0.425, 1.0);
 const ASPHALT: Color = Color::new(0.285, 0.305, 0.355, 1.0);
+const PAVING: Color = Color::new(0.40, 0.41, 0.44, 1.0);
 const MOSS: Color = Color::new(0.36, 0.47, 0.30, 1.0);
 const RUBBER: Color = Color::new(0.155, 0.16, 0.19, 1.0);
 const SIGNAL_RED: Color = Color::new(0.76, 0.26, 0.22, 1.0);
@@ -52,6 +58,9 @@ pub(super) struct Shot<'a> {
     pub effects: &'a Effects,
     /// Ort der Kamera.
     pub eye: Vec3,
+    /// Wohin sie blickt, und ab welchem Abstand davon nichts mehr zu sehen ist.
+    pub target: Vec3,
+    pub far: f32,
     /// Ob nur die Arena von oben zu sehen ist und nicht, was weiter draußen steht.
     pub overview: bool,
     pub seconds: f32,
@@ -125,8 +134,19 @@ struct Ground {
     layout: Layout,
     /// Boden, Rand und Pfeiler.
     arena: Model<Coat>,
-    /// Brücke, für sich, damit sie durchscheinen kann, siehe [`Self::hides`].
-    bridge: Model<Coat>,
+    /// Brücken in Abschnitten und danach jedes Haus, damit sie einzeln durchscheinen können, siehe
+    /// [`Self::hides`].
+    bridges: Vec<Model<Coat>>,
+    /// Stützen der Brücken und Wald, auch in der Übersicht zu sehen.
+    built: Model<Coat>,
+    /// Kleine Lichter an Brücken.
+    studs: Vec<Vec3>,
+    lanterns: Vec<Vec3>,
+    lake: Option<Lake>,
+    /// Was sich kaputt fahren lässt.
+    fixtures: Option<Fixtures>,
+    torches: Torches,
+    flame: Shape,
     /// Was so weit draußen steht, dass es die feste Übersicht nicht zeigt.
     beyond: Model<Coat>,
     /// Lampen auf den Flutlichtmasten.
@@ -154,8 +174,8 @@ pub(super) struct Scenery {
     shoves: Vec<Shove>,
     pieces: Pieces,
     fleet: Fleet,
-    /// Wie weit die Brücke gerade durchscheint, von 0 bis 1.
-    glassy: f32,
+    /// Wie weit jeder Abschnitt der Brücken gerade durchscheint, von 0 bis 1.
+    glassy: Vec<f32>,
 }
 
 /// Die beweglichen Hindernisse, mit dem Fuß im Ursprung.
@@ -218,12 +238,20 @@ impl Scenery {
             self.shoves.clear();
             self.fleet = Fleet::default();
         }
-        stage.floor(layout::middle(chosen), Vec2::splat(140.0), TABLE);
-        if let Some(ground) = &self.ground {
+        // Ein See liegt tiefer als der Tisch und wäre sonst zugedeckt.
+        let sunk = if chosen.basins().is_empty() { 0.0 } else { 3.0 };
+        let table = layout::middle(chosen) - Vec3::Y * sunk;
+        stage.floor(table, Vec2::splat(140.0), TABLE);
+        if let Some(ground) = &mut self.ground {
             let own = shot.me.and_then(|me| shot.cars.iter().find(|car| car.id == me));
-            let hidden = own.is_some_and(|own| ground.hides(shot.eye, layout::place(&own.body)));
-            self.glassy = approach(self.glassy, f32::from(hidden), 12.0, shot.seconds);
-            ground.draw(stage, shot.overview, self.glassy);
+            let place = own.map(|own| layout::place(&own.body));
+            let hidden = place.map_or(vec![], |place| ground.hides(shot.eye, place));
+            self.glassy.resize(ground.bridges.len(), 0.0);
+            for (number, glassy) in self.glassy.iter_mut().enumerate() {
+                let wanted = f32::from(hidden.contains(&number));
+                *glassy = approach(*glassy, wanted, 12.0, shot.seconds);
+            }
+            ground.draw(stage, shot, &self.glassy);
         }
         shot.effects.draw_tracks(stage);
         let own = shot.me.and_then(|me| shot.state.car(me));
@@ -313,7 +341,14 @@ impl Ground {
         let mut ground = Self {
             layout: chosen,
             arena: Model::default(),
-            bridge: Model::default(),
+            bridges: Vec::new(),
+            built: Model::default(),
+            studs: Vec::new(),
+            lanterns: Vec::new(),
+            lake: Lake::new(chosen),
+            fixtures: Fixtures::new(chosen),
+            torches: Vec::new(),
+            flame: flame(),
             beyond: Model::default(),
             lamps: Vec::new(),
         };
@@ -325,21 +360,38 @@ impl Ground {
             Layout::Eight | Layout::Flyover => {
                 (palette::shade(MOSS, 0.6), palette::mix(TABLE, MOSS, 0.45))
             }
+            Layout::Lake => (palette::shade(MOSS, 0.7), palette::shade(MOSS, 0.52)),
             Layout::Needle => (EARTH, palette::mix(TABLE, EARTH, 0.6)),
+            Layout::Station => (ASPHALT, palette::mix(TABLE, MOSS, 0.4)),
+            Layout::Market => (PAVING, palette::shade(PAVING, 0.8)),
+            Layout::City => (PAVING, palette::shade(ASPHALT, 0.8)),
+            Layout::Refinery => (palette::shade(CONCRETE, 1.05), palette::mix(TABLE, EARTH, 0.5)),
         };
-        ground.arena.add((verge, Layer::Ground), &plate(&layout::rim(chosen, 3.0)), lifted(0.005));
-        ground.arena.add(
-            (floor, Layer::Ground),
-            &plate(&layout::rim(chosen, 0.05)),
-            lifted(FLOOR_LIFT),
-        );
+        if let Some(lake) = &ground.lake {
+            lake.add_shore(&mut ground.arena, floor, FLOOR_LIFT);
+            for (from, to, tone) in [(-0.05, 3.0, verge), (3.0, 60.0, palette::shade(verge, 0.85))]
+            {
+                let border = border(layout::rim(chosen, from), layout::rim(chosen, to));
+                ground.arena.add((tone, Layer::Ground), &border, lifted(0.005));
+            }
+        } else {
+            let (inner, outer) = (layout::rim(chosen, 0.05), layout::rim(chosen, 3.0));
+            ground.arena.add((verge, Layer::Ground), &plate(&outer), lifted(0.005));
+            ground.arena.add((floor, Layer::Ground), &plate(&inner), lifted(FLOOR_LIFT));
+        }
         match chosen {
             Layout::Pit | Layout::Hills => ground.furnish_pit(),
             Layout::Pillars => ground.furnish_site(),
             Layout::Ring => ground.furnish_roundabout(),
-            Layout::Dirt | Layout::Eight | Layout::Oncoming | Layout::Needle | Layout::Flyover => {
-                ground.furnish_track();
-            }
+            Layout::Dirt
+            | Layout::Eight
+            | Layout::Oncoming
+            | Layout::Needle
+            | Layout::Flyover
+            | Layout::Lake
+            | Layout::City
+            | Layout::Refinery => ground.furnish_track(),
+            Layout::Station | Layout::Market => ground.furnish_square(),
         }
         for mound in chosen.mounds() {
             ground.add_mound(mound, floor);
@@ -347,37 +399,101 @@ impl Ground {
         for ramp in chosen.ramps() {
             ground.add_ramp(ramp);
         }
-        for pillar in chosen.pillars() {
+        // Am See sind es Bäume und der Leuchtturm.
+        let pillars = if ground.lake.is_some() { &[] } else { chosen.pillars() };
+        for pillar in pillars {
             let place = layout::ground(pillar.position);
-            if chosen == Layout::Ring {
-                ground.add_island(place, pillar.radius);
-            } else {
-                ground.add_pillar(place, pillar.radius);
+            match chosen {
+                Layout::Ring => ground.add_island(place, pillar.radius),
+                Layout::Market => town::add_fountain(&mut ground.arena, place, pillar.radius),
+                _ => ground.add_pillar(place, pillar.radius),
             }
         }
-        ground.add_stands();
+        ground.add_town();
         ground.add_masts();
+        if ground.is_vast() {
+            for model in [&mut ground.arena, &mut ground.built, &mut ground.beyond] {
+                *model = divided(std::mem::take(model));
+            }
+        }
         ground
     }
 
-    fn draw(&self, stage: &mut Stage, overview: bool, glassy: f32) {
+    /// Ob der Schauplatz zu groß ist, um ihn in der mitfahrenden Kamera immer ganz zu zeichnen.
+    fn is_vast(&self) -> bool {
+        self.lake.is_some() || self.fixtures.is_some() && self.layout.track().is_some()
+    }
+
+    fn draw(&mut self, stage: &mut Stage, shot: &Shot, glassy: &[f32]) {
         let paint = |(color, layer): Coat| Paint {
             color,
             glow: if layer == Layer::Decal { 1.0 } else { 0.0 },
             layer,
         };
-        self.arena.draw(stage, Mat4::IDENTITY, paint);
-        self.bridge.draw(stage, Mat4::IDENTITY, |coat| {
-            if glassy < 0.02 { paint(coat) } else { Paint::ghost(coat.0, 1.0 - 0.75 * glassy) }
-        });
+        let sees_all = shot.overview || !self.is_vast();
+        let far = if sees_all { f32::MAX } else { shot.far };
+        let is_near = |shape: &Shape| sees_all || is_in_sight(shape, (shot.eye, shot.target), far);
+        if let Some(lake) = &self.lake {
+            lake.draw(stage, shot.time);
+        }
+        let mut draw = |model: &Model<Coat>| {
+            for (coat, shape) in model.parts.iter().filter(|(_, shape)| is_near(shape)) {
+                stage.shape(shape, Mat4::IDENTITY, paint(*coat));
+            }
+        };
+        draw(&self.arena);
+        draw(&self.built);
+        if !shot.overview {
+            draw(&self.beyond);
+        }
+        for (bridge, &glassy) in self.bridges.iter().zip(glassy) {
+            for ((color, layer), shape) in bridge.parts.iter().filter(|(_, shape)| is_near(shape)) {
+                let clear = Paint::ghost(*color, 1.0 - 0.75 * glassy);
+                let paint = if glassy < 0.02 { paint((*color, *layer)) } else { clear };
+                stage.shape(shape, Mat4::IDENTITY, paint);
+            }
+        }
         for pillar in self.layout.pillars() {
             let reach = Vec2::splat(pillar.radius * 1.35);
-            stage.shadow(layout::ground(pillar.position) + vec3(0.12, 0.02, -0.1), reach, 0.4);
+            let place = layout::ground(pillar.position);
+            if place.distance(shot.target) < far {
+                stage.shadow(place + vec3(0.12, 0.02, -0.1), reach, 0.4);
+            }
         }
-        if overview {
+        if let Some(fixtures) = &mut self.fixtures {
+            fixtures.draw(stage, shot.effects.ruins(), (shot.target, far), paint);
+        }
+        self.draw_lights(stage, shot, far);
+    }
+
+    /// Lichter an den Brücken und die Flutlichter.
+    fn draw_lights(&self, stage: &mut Stage, shot: &Shot, far: f32) {
+        /// Weiter weg sind die kleinen Lichter nicht mehr zu erkennen.
+        const VISIBLE: f32 = 46.0;
+        let is_near = |place: &&Vec3| place.distance(shot.target) < far.min(VISIBLE);
+        for &stud in self.studs.iter().filter(is_near) {
+            let size = vec3(0.16, 0.1, 0.16);
+            stage.body(Body::Cube, pose(stud, size), Paint::glowing(WARNING, 1.0));
+            stage.halo(stud, 0.42, WARNING, 0.32);
+        }
+        for &foot in self.lanterns.iter().filter(is_near) {
+            let pole = pose(foot + Vec3::Y * 0.6, vec3(0.09, 1.2, 0.09));
+            stage.body(Body::Cube, pole, palette::shade(STEEL, 0.5));
+            let lamp = foot + Vec3::Y * 1.25;
+            stage.body(Body::Sphere, pose(lamp, Vec3::splat(0.3)), Paint::glowing(FLAME_CORE, 1.0));
+            stage.halo(lamp, 1.5, FLAME_CORE, 0.34);
+        }
+        let near = |&(place, size): &(Vec3, f32)| size > 0.02 && place.distance(shot.target) < far;
+        for (number, (place, size)) in shot.effects.fires().filter(near).enumerate() {
+            draw_fire(stage, &self.flame, place, size, shot.time + 0.37 * number as f64);
+        }
+        if shot.overview {
             return;
         }
-        self.beyond.draw(stage, Mat4::IDENTITY, paint);
+        for (number, &torch) in self.torches.iter().enumerate() {
+            draw_fire(stage, &self.flame, torch, 0.9, shot.time + number as f64);
+            stage.halo(torch + Vec3::Y * 0.5, 3.4, FLAME, 0.4);
+        }
         for &lamp in &self.lamps {
             stage.body(
                 Body::Cube,
@@ -388,17 +504,30 @@ impl Ground {
         }
     }
 
-    /// Ob die Brücke zwischen der Kamera und einem Auto liegt.
-    fn hides(&self, eye: Vec3, car: Vec3) -> bool {
+    /// Abschnitte der Brücken, die zwischen der Kamera und einem Auto liegen.
+    fn hides(&self, eye: Vec3, car: Vec3) -> Vec<usize> {
         const LOOKS: u8 = 24;
-        !self.bridge.parts.is_empty()
-            && (1..=LOOKS).any(|step| {
-                // Knapp über dem Auto beginnen, sonst zählte die Fahrbahn unter ihm.
-                let share = f32::from(step) / f32::from(LOOKS);
-                let at = (car + Vec3::Y * 0.5).lerp(eye, share);
-                let above = self.layout.floor(layout::position(at), f32::MAX).height;
-                above > at.y && above > car.y + 0.5
-            })
+        let blocks = self.layout.site().map_or(&[][..], |site| &site.blocks);
+        let sections = self.bridges.len() - blocks.len();
+        let houses = (sections..).zip(blocks);
+        let mut hidden: Vec<_> = houses
+            .filter(|(_, block)| town::stands_between(block, car + Vec3::Y * 0.5, eye))
+            .map(|(number, _)| number)
+            .collect();
+        let Some(track) = self.layout.track().filter(|_| sections > 0) else { return hidden };
+        // Knapp über dem Auto beginnen, sonst zählte die Fahrbahn unter ihm.
+        let look = |step: u8| (car + Vec3::Y * 0.5).lerp(eye, f32::from(step) / f32::from(LOOKS));
+        hidden.extend(
+            (1..=LOOKS)
+                .filter_map(|step| {
+                    let (before, at) = (look(step - 1), look(step));
+                    let heights = (before.y.min(at.y), before.y.max(at.y));
+                    track.hiding(layout::position(at), heights, car.y)
+                })
+                .map(|index| track::section(track, index)),
+        );
+        hidden.dedup();
+        hidden
     }
 
     /// Punkt auf dem Achteck mit Abstand `outset` vom Rand, `share` seines Umfangs weit.
@@ -606,19 +735,39 @@ impl Ground {
         self.arena.add((palette::shade(RUST, 0.85), Layer::Ground), &frame, Mat4::IDENTITY);
     }
 
-    /// Damm und Überführung einer Strecke.
-    fn add_bridge(&mut self, track: &Track) {
-        let Some(bridge) = track::bridge(track) else { return };
-        let mut add = |color: Color, shape: &Shape, height: f32| {
-            self.bridge.add((color, Layer::Solid), shape, lifted(height));
-        };
-        add(palette::shade(ASPHALT, 1.1), &bridge.road, 0.028);
-        for line in &bridge.lines {
-            add(palette::mix(ASPHALT, IVORY, 0.6), line, 0.036);
+    /// Dämme, Brücken und ihre Stützen.
+    fn add_bridges(&mut self, track: &Track) {
+        for bridge in track::bridges(track) {
+            let mut model = Model::default();
+            let mut add = |color: Color, shape: &Shape, height: f32| {
+                if !shape.points().is_empty() {
+                    model.add((color, Layer::Solid), shape, lifted(height));
+                }
+            };
+            add(palette::shade(ASPHALT, 1.1), &bridge.road, 0.028);
+            for line in &bridge.lines {
+                add(palette::mix(ASPHALT, IVORY, 0.6), line, 0.036);
+            }
+            add(palette::shade(STONE, 0.85), &bridge.walls, 0.0);
+            for (rail, tone) in bridge.rails.iter().zip([SIGNAL_RED, IVORY]) {
+                add(palette::shade(tone, 0.85), rail, 0.0);
+            }
+            for (stripe, tone) in bridge.stripes.iter().zip([WARNING, COAL]) {
+                add(tone, stripe, 0.028);
+            }
+            self.bridges.push(model);
+            self.studs.extend(bridge.studs);
+            self.lanterns.extend(bridge.lamps);
         }
-        add(palette::shade(STONE, 0.85), &bridge.walls, 0.0);
-        for (rail, tone) in bridge.rails.iter().zip([SIGNAL_RED, IVORY]) {
-            add(palette::shade(tone, 0.85), rail, 0.0);
+        for &(at, height) in &track.posts {
+            let foot = self.layout.earth(at).height - 0.2;
+            let tall = height - DECK - foot;
+            let shaft = lifted(foot + tall / 2.0) * Mat4::from_translation(layout::ground(at));
+            let tone = palette::shade(STONE, 0.72);
+            self.built.add((tone, Layer::Solid), &Shape::cylinder(0.3, tall, 0.0, 10), shaft);
+            let cap = layout::ground(at) + Vec3::Y * (height - DECK - 0.12);
+            let cap = pose(cap, vec3(1.0, 0.24, 1.0));
+            self.built.add((tone, Layer::Solid), &Shape::cylinder(0.5, 1.0, 0.0, 10), cap);
         }
     }
 
@@ -798,9 +947,92 @@ impl Ground {
             let top = vec3(length, 0.16, 0.7 * track::RAIL);
             self.solid(palette::shade(tone, 0.85), frame, Vec3::Y * 0.38, top);
         }
-        self.add_bridge(track);
+        self.add_bridges(track);
         self.add_guard_rail();
-        self.add_trees();
+        if let Some(lake) = &self.lake {
+            lake.add_tower(&mut self.built);
+            lake::add_woods(&mut self.built, self.layout);
+            lake::add_houses(&mut self.built, self.layout);
+            lake::add_fields(&mut self.arena, self.layout);
+            let mut mountains = Model::default();
+            lake::add_mountains(&mut mountains, |share, outset| self.around(share, outset));
+            lake::add_farms(&mut mountains, |share, outset| self.around(share, outset));
+            self.beyond = mountains;
+        }
+        if self.layout == Layout::City {
+            self.add_crossings(track);
+        }
+        if !self.layout.track().is_some_and(Track::is_paved) {
+            self.add_trees();
+        }
+    }
+
+    /// Tankstelle und Marktplatz.
+    fn furnish_square(&mut self) {
+        self.add_blots([DUST, COAL], 16);
+        let joint = Shape::block(Vec3::ONE, 0.0);
+        if self.layout == Layout::Market {
+            // Ringe aus hellerem Pflaster um den Brunnen.
+            for (radius, count) in [(3.0, 24_u8), (6.6, 48)] {
+                for number in 0..count {
+                    let turn = f32::from(number) / f32::from(count) * TAU;
+                    let stone = vec3(TAU * radius / f32::from(count) * 0.86, 0.002, 0.34);
+                    let frame =
+                        Mat4::from_rotation_y(turn) * pose(vec3(0.0, DECAL_LIFT, radius), stone);
+                    self.decal(IVORY, 0.2, &joint, frame);
+                }
+            }
+        } else {
+            // Haltebuchten vor den Zapfsäulen.
+            for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                for side in [-1.5, 1.5] {
+                    let line = vec3(2.4 * x + side, DECAL_LIFT, 3.2 * z);
+                    self.decal(WARNING, 0.5, &joint, pose(line, vec3(0.1, 0.002, 2.2)));
+                }
+            }
+            town::add_canopy(&mut self.built, self.layout);
+        }
+        self.add_guard_rail();
+        self.add_bushes();
+    }
+
+    /// Häuser am Schauplatz und was dahinter steht.
+    fn add_town(&mut self) {
+        self.bridges.extend(town::blocks(self.layout));
+        let mut beyond = std::mem::take(&mut self.beyond);
+        let around = |share: f32, outset: f32| self.around(share, outset);
+        match self.layout {
+            Layout::City => town::add_skyline(&mut beyond, around, CLEARING),
+            Layout::Station | Layout::Market => {
+                town::add_skyline(&mut beyond, around, CLEARING + STANDS + 3.0);
+            }
+            Layout::Refinery => self.torches = town::add_plant(&mut beyond, around),
+            _ => {}
+        }
+        self.beyond = beyond;
+        if self.layout == Layout::City {
+            town::add_arcade(&mut self.built, self.layout);
+        }
+        if self.lake.is_none() && !self.is_vast() {
+            self.add_stands();
+        }
+    }
+
+    /// Zebrastreifen quer über die Fahrbahn, hinter jedem dritten Tor.
+    fn add_crossings(&mut self, track: &Track) {
+        let bar = Shape::block(vec3(0.42, 0.002, 1.7), 0.0);
+        for gate in track.gates.iter().skip(2).step_by(3) {
+            let along = layout::along(gate.direction);
+            let turn = Quat::from_rotation_y(along.x.atan2(along.z));
+            let place = layout::ground(gate.position) + along * 2.4 + Vec3::Y * 0.026;
+            let frame = Mat4::from_rotation_translation(turn, place);
+            let count = (track.width / 0.85) as u8;
+            for number in 0..count {
+                let x = (f32::from(number) + 0.5) * track.width / f32::from(count);
+                let shift = Mat4::from_translation(Vec3::X * (x - track.width / 2.0));
+                self.decal(IVORY, 0.4, &bar, frame * shift);
+            }
+        }
     }
 
     /// Kleine Brocken auf dem Streifen gleich hinter dem Rand.
@@ -917,6 +1149,33 @@ impl Ground {
     }
 }
 
+/// Eine Flammenzunge der Höhe 1: unten bauchig, oben spitz.
+fn flame() -> Shape {
+    let outline = [(0.0, 1.0), (0.07, 0.72), (0.17, 0.42), (0.21, 0.2), (0.14, 0.0)];
+    Shape::turned(&outline.map(|(x, y)| vec2(x, y)), 7)
+}
+
+/// Züngelnde Flammen über einer Stelle.
+fn draw_fire(stage: &mut Stage, tongues: &Shape, foot: Vec3, size: f32, time: f64) {
+    const TONGUES: u8 = 6;
+    for tongue in 0..TONGUES {
+        let number = f32::from(tongue);
+        let beat = pulse(time + 0.23 * f64::from(tongue), 0.27 + 0.05 * f64::from(tongue));
+        // Die mittlere ist die höchste und hellste.
+        let (away, tall, tone) =
+            if tongue == 0 { (0.0, 1.7, FLAME_CORE) } else { (0.42, 1.0, FLAME) };
+        let (sin, cos) = (number * 2.4).sin_cos();
+        let place = foot + vec3(cos, 0.0, sin) * away * size;
+        let tall = tall * size * (0.7 + 0.5 * beat);
+        let lean = Quat::from_euler(EulerRot::XYZ, 0.25 * (beat - 0.5), number, 0.2 * sin);
+        let scale = vec3(1.1 * size, tall, 1.1 * size);
+        let pose = Mat4::from_scale_rotation_translation(scale, lean, place);
+        stage.shape(tongues, pose, Paint::glowing(tone, 1.0));
+    }
+    // So hoch, dass ihn der Boden nicht abschneidet.
+    stage.halo(foot + Vec3::Y * 1.3 * size, 1.5 * size, FLAME, 0.4);
+}
+
 /// Ring unter dem eigenen Auto, damit man es in der Übersicht nie aus den Augen verliert.
 pub(super) fn draw_marker(stage: &mut Stage, ring: &Shape, stand: Mat4, color: Color, time: f64) {
     let beat = pulse(time, 1.6);
@@ -945,6 +1204,56 @@ fn plate(corners: &[Vec3]) -> Shape {
         shape.triangle(middle, from, to);
     }
     shape
+}
+
+/// Liegender Streifen zwischen zwei Achtecken.
+fn border(inner: [Vec3; 8], outer: [Vec3; 8]) -> Shape {
+    let mut shape = Shape::default();
+    let ends = inner.into_iter().zip(outer);
+    for ((a, b), (d, c)) in ends.clone().zip(ends.cycle().skip(1)) {
+        track::face(&mut shape, [a, b, c, d], Vec3::Y);
+    }
+    shape
+}
+
+/// Zerlegt große Körper in Stücke, die je in einem Feld dieser Größe liegen, damit nur gezeichnet
+/// werden muss, was in Sicht ist.
+fn divided(model: Model<Coat>) -> Model<Coat> {
+    const FIELD: f32 = 16.0;
+    let mut parts = Vec::new();
+    for (coat, shape) in model.parts {
+        let mut fields: BTreeMap<(i32, i32), (Shape, HashMap<u16, u16>)> = BTreeMap::new();
+        for corners in shape.indices().as_chunks::<3>().0 {
+            let points = corners.map(|index| shape.points().get(usize::from(index)));
+            let [Some(a), Some(b), Some(c)] = points else { continue };
+            let middle = (a.position + b.position + c.position) / (3.0 * FIELD);
+            let field = (middle.x.floor() as i32, middle.z.floor() as i32);
+            let (part, known) = fields.entry(field).or_default();
+            let mut take = |index: u16, position: Vec3, normal: Vec3| {
+                *known.entry(index).or_insert_with(|| part.point(position, normal))
+            };
+            let &[first, second, third] = corners;
+            let a = take(first, a.position, a.normal);
+            let b = take(second, b.position, b.normal);
+            let c = take(third, c.position, c.normal);
+            part.triangle(a, b, c);
+        }
+        parts.extend(fields.into_values().map(|(shape, _)| (coat, shape)));
+    }
+    Model { parts }
+}
+
+/// Ob ein Körper in Sichtweite und nicht ganz hinter der Kamera liegt.
+fn is_in_sight(shape: &Shape, (eye, target): (Vec3, Vec3), far: f32) -> bool {
+    let Some(first) = shape.points().first() else { return false };
+    let ends = (first.position, first.position);
+    let (low, high) = shape
+        .points()
+        .iter()
+        .fold(ends, |(low, high), point| (low.min(point.position), high.max(point.position)));
+    let (middle, reach) = ((low + high) / 2.0, low.distance(high) / 2.0);
+    let forward = (target - eye).normalize_or(Vec3::Z);
+    middle.distance(target) < far + reach && (middle - eye).dot(forward) > -reach
 }
 
 /// Unregelmäßiger Fleck mit Halbmesser um 1.
@@ -1029,7 +1338,7 @@ mod tests {
                 ..Pose::resting(at, y.atan2(x))
             };
             let view = camera.view(Some(&body), true, (1, layout), seconds);
-            let hides = ground.hides(camera::eye(&view), layout::place(&body));
+            let hides = !ground.hides(camera::eye(&view), layout::place(&body)).is_empty();
             if step >= count && hides {
                 hidden += 1;
                 let above = layout.floor(at, f32::MAX).height;
@@ -1044,16 +1353,53 @@ mod tests {
         for layout in Layout::ARENAS.into_iter().chain(Layout::TRACKS) {
             let ground = Ground::new(layout);
             let mut corners = 0;
-            for (_, shape) in
-                ground.arena.parts.iter().chain(&ground.beyond.parts).chain(&ground.bridge.parts)
+            for (_, shape) in ground
+                .arena
+                .parts
+                .iter()
+                .chain(&ground.beyond.parts)
+                .chain(&ground.built.parts)
+                .chain(ground.bridges.iter().flat_map(|bridge| &bridge.parts))
+                .chain(ground.fixtures.iter().flat_map(Fixtures::parts))
             {
                 assert!(shape.points().len() < DRAW_CALL_VERTICES, "{layout:?}");
                 assert!(shape.indices().len() < DRAW_CALL_INDICES, "{layout:?}");
                 corners += shape.points().len();
             }
             // Strecken sind größer und haben ihre Leitplanken.
-            let most = if layout.track().is_some() { 32_000 } else { 24_000 };
+            let most = match layout {
+                // Davon ist nur in der Übersicht alles zu sehen.
+                Layout::Lake => 70_000,
+                Layout::City | Layout::Refinery => 50_000,
+                _ if layout.track().is_some() => 32_000,
+                // Ringsum steht eine Stadt.
+                Layout::Station | Layout::Market => 30_000,
+                _ => 24_000,
+            };
             assert!(corners < most, "{layout:?} ist mit {corners} Ecken zu aufwendig");
+        }
+    }
+
+    #[test]
+    fn only_a_part_of_a_vast_track_is_drawn_while_driving() {
+        for layout in [Layout::Lake, Layout::City, Layout::Refinery] {
+            let (ground, track) = (Ground::new(layout), layout.track().unwrap());
+            let mut most = 0;
+            for (index, pair) in track.path.windows(2).enumerate().step_by(4) {
+                let place = |at: Position| layout::ground(at) + Vec3::Y * track.height(index);
+                let (at, next) = (place(pair[0]), place(pair[1]));
+                let eye = at - (next - at).normalize() * 8.0 + Vec3::Y * 3.5;
+                let models = [&ground.arena, &ground.built, &ground.beyond];
+                let parts =
+                    models.into_iter().chain(&ground.bridges).flat_map(|model| &model.parts);
+                let parts = parts.chain(ground.fixtures.iter().flat_map(Fixtures::parts));
+                let corners = parts
+                    .filter(|(_, shape)| is_in_sight(shape, (eye, at), 62.0))
+                    .map(|(_, shape)| shape.points().len())
+                    .sum::<usize>();
+                most = most.max(corners);
+            }
+            assert!(most < 50_000, "{layout:?}: {most} Ecken in einem Bild");
         }
     }
 

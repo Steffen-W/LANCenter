@@ -616,6 +616,9 @@ pub(super) fn notice(ui: &Ui, table: &Table, stalled: bool) {
                 Some(Trouble::MissedGate) => {
                     ("Tor verpasst! Zurück zum grünen Tor oder R halten.".into(), WARNING, 450.0)
                 }
+                Some(Trouble::Fallen) => {
+                    ("Heruntergefallen! R halten bringt dich zurück.".into(), WARNING, 420.0)
+                }
                 _ => ("Falsche Richtung!".into(), WARNING, 210.0),
             }
         }

@@ -25,6 +25,8 @@ pub(super) struct Laps {
 pub(super) enum Trouble {
     WrongWay,
     MissedGate,
+    /// Von einer Brücke gefallen; die Fahrbahn liegt weit oben.
+    Fallen,
 }
 
 impl Laps {
@@ -64,7 +66,9 @@ impl Laps {
         let trouble = track.zip(car).and_then(|(track, car)| {
             let (_, (x, y)) = track.ahead(car.gates, car.body.position, 0.0);
             let pace = car.body.velocity.0 * x + car.body.velocity.1 * y;
-            if track.has_missed(car.gates, car.body.position) {
+            if track.has_fallen(car.gates, &car.body) {
+                Some(Trouble::Fallen)
+            } else if track.has_missed(car.gates, car.body.position) {
                 Some(Trouble::MissedGate)
             } else {
                 (pace < -WRONG_SPEED).then_some(Trouble::WrongWay)

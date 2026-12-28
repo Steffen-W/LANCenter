@@ -11,7 +11,7 @@ use super::{
 };
 
 /// Mehr Teilchen gibt es nie gleichzeitig; kommen weitere, weichen die ältesten.
-const CAPACITY: usize = 384;
+const CAPACITY: usize = 640;
 /// Mit „Einfache Grafik“ entsteht nur jedes so vielte Teilchen.
 const SPARSE: usize = 3;
 

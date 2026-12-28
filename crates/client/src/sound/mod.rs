@@ -72,11 +72,14 @@ pub(crate) enum Sound {
     CarWrecked,
     Beep,
     Go,
+    Splash,
+    Glass,
+    Clang,
 }
 
 impl Sound {
     /// In der Reihenfolge der Varianten.
-    const ALL: [Self; Self::Go as usize + 1] = [
+    const ALL: [Self; Self::Clang as usize + 1] = [
         Self::Rivet,
         Self::RapidRivet,
         Self::Scatter,
@@ -120,6 +123,9 @@ impl Sound {
         Self::CarWrecked,
         Self::Beep,
         Self::Go,
+        Self::Splash,
+        Self::Glass,
+        Self::Clang,
     ];
 
     /// Klang zum Ende einer Partie: `winner` ist `None` bei Unentschieden, `me` bei

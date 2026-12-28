@@ -480,6 +480,7 @@ mod tests {
             phase: Phase::Over { winner: Some(someone), ticks_left: u16::MAX },
             cars: (0..derby::MAX_PLAYERS as u8).map(car).collect(),
             props: (0..MAX_PROPS as u8).map(prop).collect(),
+            ruins: derby::Ruins::default(),
             events: vec![Event { number: u8::MAX, kind: hit }; MAX_EVENTS],
         };
         let snapshot = derby::Snapshot {

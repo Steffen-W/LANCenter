@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Body, CarClass, FULL_HEALTH, FULL_PATIENCE, GRID_HEIGHT, GRID_WIDTH, LOW_PATIENCE, Layout,
-    MAX_EVENTS, MAX_PLAYERS, MAX_PROPS, PlayerId, Position, TICK_SECONDS, body::Course,
+    MAX_EVENTS, MAX_FIXTURES, MAX_PLAYERS, MAX_PROPS, PlayerId, Position, TICK_SECONDS,
+    body::Course,
 };
 
 /// Seite eines Autos.
@@ -104,12 +105,12 @@ impl CarState {
     }
 }
 
-/// Stelle in vier Bytes, auf 1/1024 Kachel genau und nach dem Empfang immer in der Arena.
+/// Stelle in vier Bytes, auf 1/512 Kachel genau und nach dem Empfang immer in der Arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spot([u8; 4]);
 
 impl Spot {
-    const STEP: f32 = 1.0 / 1024.0;
+    const STEP: f32 = 1.0 / 512.0;
 
     pub fn new(position: Position) -> Self {
         let position = position.clamped();
@@ -160,19 +161,40 @@ pub struct Prop {
 }
 
 impl Prop {
-    const STEP: f32 = 1.0 / 64.0;
+    const STEP: f32 = 1.0 / 40.0;
+    /// Im Wasser liegt etwas tiefer als der ebene Boden.
+    const LOWEST: f32 = -1.0;
 
     pub fn new(id: u8, kind: PropKind, spot: Spot, height: f32) -> Self {
         Self { id, kind, spot, rise: 0 }.at_height(height)
     }
 
     pub(crate) fn at_height(self, height: f32) -> Self {
-        Self { rise: (height / Self::STEP).round() as u8, ..self }
+        Self { rise: ((height - Self::LOWEST) / Self::STEP).round() as u8, ..self }
     }
 
     /// Höhe des Fußes über dem ebenen Boden in Kacheln.
     pub fn height(&self) -> f32 {
-        f32::from(self.rise) * Self::STEP
+        f32::from(self.rise) * Self::STEP + Self::LOWEST
+    }
+}
+
+/// Was auf dem Schauplatz schon zerstört ist: je Stück aus [`crate::Site::fixtures`] ein Bit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ruins([u8; MAX_FIXTURES / 8]);
+
+impl Ruins {
+    pub fn contains(&self, number: usize) -> bool {
+        self.0.get(number / 8).is_some_and(|byte| byte >> (number % 8) & 1 == 1)
+    }
+
+    /// `false`, wenn es schon zerstört war.
+    pub fn insert(&mut self, number: usize) -> bool {
+        let is_new = !self.contains(number);
+        if let Some(byte) = self.0.get_mut(number / 8) {
+            *byte |= 1 << (number % 8);
+        }
+        is_new
     }
 }
 
@@ -252,6 +274,7 @@ pub struct State {
     pub cars: Vec<CarState>,
     /// Aufsteigend nach Nummer.
     pub props: Vec<Prop>,
+    pub ruins: Ruins,
     /// Die jüngsten Ereignisse, das neueste zuletzt.
     pub events: Vec<Event>,
 }
@@ -307,4 +330,4 @@ impl State {
 pub type Snapshot = lancenter_realtime::Snapshot<State>;
 
 // Jede Stelle der Arena muss in zwei Bytes je Achse passen.
-const _: () = assert!(GRID_WIDTH < 64 && GRID_HEIGHT < 64);
+const _: () = assert!(GRID_WIDTH < 128 && GRID_HEIGHT < 128);

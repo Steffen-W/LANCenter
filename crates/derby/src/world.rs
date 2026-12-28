@@ -1,13 +1,14 @@
 //! Verbindliche Spielwelt und ihre Regeln.
 //!
 //! Hier stehen die Spieler, ihre Fahrt und wer auf wen trifft. Was ein Treffer kostet, steht
-//! in [`damage`], Hindernisse in [`props`], der Ablauf der Runden in [`flow`] und was nur ein
+//! in [`damage`], Hindernisse in [`props`], was am Schauplatz zu Bruch geht, in [`ruin`], der Ablauf der Runden in [`flow`] und was nur ein
 //! Rennen braucht, in [`race`].
 
 mod damage;
 mod flow;
 mod props;
 mod race;
+mod ruin;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +19,7 @@ use lancenter_realtime::Rng;
 use crate::{
     Body, COUNTDOWN_TICKS, CarClass, CarState, Dents, Event, EventKind, FULL_HEALTH, FULL_NITRO,
     FULL_PATIENCE, Input, Layout, MAX_EVENTS, MAX_PLAYERS, Phase, PlayerId, Position, PropKind,
-    Signal, State, TICK_RATE, TICK_SECONDS, TICKS_PER_SNAPSHOT,
+    Ruins, Signal, State, TICK_RATE, TICK_SECONDS, TICKS_PER_SNAPSHOT,
     body::{boosts, drive, roll},
     contact::{
         Crash, Ease, Surface, Touch, car_touches_round, cars_touch, collide, confine, dot,
@@ -27,6 +28,7 @@ use crate::{
 };
 use damage::{Echo, Hit};
 use props::{Item, Knock};
+use ruin::Wick;
 
 /// Damit beginnt jeder; mehr will verdient sein.
 const START_NITRO: f32 = 40.0;
@@ -75,6 +77,8 @@ struct Player {
     repair: u16,
     /// Schritte, die [`Input::reset`] schon gehalten wird; siehe [`race::RESET_TICKS`].
     reset: u16,
+    /// Schritte, die er schon im See liegt.
+    sunken: u16,
     /// Ob er seit Beginn der Runde schon einmal nicht bereit war. Sonst zählte eine verspätete
     /// Eingabe von vorher.
     asked: bool,
@@ -114,6 +118,7 @@ impl Player {
             wrecked: false,
             repair: 0,
             reset: 0,
+            sunken: 0,
             asked: false,
             before: body.position,
         }
@@ -161,6 +166,9 @@ pub struct World {
     players: BTreeMap<PlayerId, Player>,
     /// Aufsteigend nach Nummer.
     items: Vec<Item>,
+    /// Was am Schauplatz schon zerstört ist und was dort gleich hochgeht.
+    ruins: Ruins,
+    wicks: Vec<Wick>,
     /// Schritte, bis ein neuer Stoß zwischen zwei Autos wieder zählt.
     settled: BTreeMap<(PlayerId, PlayerId), Echo>,
     /// Schritte, bis ein Spieler allein ein neues Auto bekommt.
@@ -224,6 +232,8 @@ impl lancenter_realtime::World for World {
         player.car.present = is_open || !waits;
         self.players.insert(id, player);
         if self.phase == Phase::Free && self.players.len() > 1 {
+            // Auf dem Schauplatz, den der Erste gerade fährt oder gewählt hat.
+            self.next = self.layout;
             self.start_round();
         }
         Some(id)
@@ -266,6 +276,7 @@ impl lancenter_realtime::World for World {
         self.roll_items();
         self.resolve();
         self.burn_fuses();
+        self.burn_wicks();
         self.wear();
         self.referee();
     }
@@ -338,6 +349,8 @@ impl World {
             phase: Phase::Free,
             players: BTreeMap::new(),
             items: Vec::new(),
+            ruins: Ruins::default(),
+            wicks: Vec::new(),
             settled: BTreeMap::new(),
             rest: 0,
             log: Log::default(),
@@ -355,6 +368,7 @@ impl World {
             phase: self.phase,
             cars: Vec::new(),
             props: Vec::new(),
+            ruins: self.ruins,
             events: Vec::new(),
         }
     }
@@ -428,6 +442,7 @@ impl World {
             })
             .collect();
         let (mut hits, mut knocks, mut crashes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut smashes = Vec::new();
         for _ in 0..PASSES {
             for index in 1..movers.len() {
                 let (before, rest) = movers.split_at_mut(index);
@@ -440,6 +455,9 @@ impl World {
                 for item in self.items.iter_mut().filter(|item| !item.spent) {
                     knocks.extend(knock(mover, item));
                 }
+            }
+            for mover in &mut movers {
+                ruin::smash(mover, self.layout, &mut self.ruins, &mut smashes);
             }
             self.collide_items();
             for mover in movers.iter_mut().filter(|mover| mover.touched) {
@@ -457,6 +475,9 @@ impl World {
         }
         for knock in &knocks {
             self.bowl(knock);
+        }
+        for smash in &smashes {
+            self.clear_away(smash);
         }
         for (id, crash) in &crashes {
             self.crash(*id, crash);

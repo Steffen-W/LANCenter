@@ -314,6 +314,45 @@ fn recipe(sound: Sound) -> (f32, Vec<Layer>) {
                 ],
             )
         }
+        // Der Schlag aufs Wasser, dann fällt die Gischt zurück, und es gluckert.
+        Sound::Splash => (
+            0.6,
+            vec![
+                L::sine(95.0, 42.0, 0.22, 0.8),
+                L::noise(2600.0, 500.0, 0.3, 1.0),
+                L::noise(4200.0, 900.0, 0.45, 0.45).after(0.14),
+                L::sine(210.0, 330.0, 0.08, 0.35).after(0.42),
+                L::sine(180.0, 290.0, 0.08, 0.25).after(0.56),
+            ],
+        ),
+        // Ein Knall, dann klirren die Scherben in immer höheren Tönen nach.
+        Sound::Glass => {
+            let ring = |pitch: f32, level| L::sine(pitch, 0.97 * pitch, 0.12, level);
+            (
+                0.4,
+                vec![
+                    L::noise(9000.0, 3500.0, 0.09, 1.0),
+                    ring(3100.0, 0.35),
+                    ring(4300.0, 0.3).after(0.05),
+                    ring(3700.0, 0.25).after(0.11),
+                    ring(5200.0, 0.22).after(0.16),
+                    L::noise(8000.0, 5000.0, 0.16, 0.35).after(0.1),
+                    ring(4700.0, 0.14).after(0.25),
+                    ring(5900.0, 0.1).after(0.33),
+                ],
+            )
+        }
+        // Hohles Metall: Die Obertöne passen nicht zueinander.
+        Sound::Clang => (
+            0.42,
+            vec![
+                L::noise(3500.0, 700.0, 0.05, 0.9),
+                L::sine(410.0, 396.0, 0.42, 0.7),
+                L::sine(1130.0, 1105.0, 0.3, 0.4),
+                L::sine(1870.0, 1845.0, 0.2, 0.25),
+                L::noise(1600.0, 500.0, 0.05, 0.4).after(0.17),
+            ],
+        ),
         // Gummi federt zurück: Der Ton steigt, statt wie bei einem Schlag zu fallen.
         Sound::TyreBounce => (
             0.35,

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CarClass, Input, Layout, Position, TICK_SECONDS,
     contact::{Crash, Ease, Vector, confine, dot},
-    terrain::{Footing, STEP},
+    terrain::{Footing, STEP, WATER_LEVEL},
 };
 
 /// Maße eines gewöhnlichen Autos in Kacheln; siehe [`CarClass::size`].
@@ -31,6 +31,8 @@ const MAX_SPEED: f32 = 25.0;
 const MAX_SPIN: f32 = 20.0;
 /// Höher fliegt nichts, und steiler richtet sich kein Bug auf (Bogenmaß).
 const MAX_HEIGHT: f32 = 30.0;
+/// Tiefer ist kein See.
+const MIN_HEIGHT: f32 = -4.0;
 const MAX_PITCH: f32 = 1.3;
 
 /// Ein Auto in Bewegung. Auf dem Weg durchs Netz belegt es sechsundzwanzig Bytes und ist danach in
@@ -79,7 +81,8 @@ struct Packed {
     class: CarClass,
 }
 
-const PLACE_STEP: f32 = 1.0 / 1024.0;
+const PLACE_STEP: f32 = 1.0 / 512.0;
+const RISE_STEP: f32 = 1.0 / 1024.0;
 const TURN_STEP: f32 = TAU / 65536.0;
 const SPEED_STEP: f32 = MAX_SPEED / 32767.0;
 const SPIN_STEP: f32 = MAX_SPIN / 32767.0;
@@ -100,7 +103,7 @@ impl From<Body> for Packed {
             velocity_y: signed(body.velocity.1, SPEED_STEP),
             spin: signed(body.spin, SPIN_STEP),
             steer: (body.steer / STEER_STEP).round() as i8,
-            height: unsigned(body.height, PLACE_STEP),
+            height: signed(body.height, RISE_STEP),
             climb: signed(body.climb, SPEED_STEP),
             pitch: signed(body.pitch, TILT_STEP),
             roll: signed(body.roll, TILT_STEP),
@@ -127,7 +130,7 @@ impl From<Packed> for Body {
             ),
             spin: signed(packed.spin, SPIN_STEP),
             steer: f32::from(packed.steer) * STEER_STEP,
-            height: unsigned(packed.height, PLACE_STEP),
+            height: signed(packed.height, RISE_STEP),
             climb: signed(packed.climb, SPEED_STEP),
             pitch: signed(packed.pitch, TILT_STEP),
             roll: signed(packed.roll, TILT_STEP),
@@ -224,7 +227,7 @@ impl Body {
             velocity: (x * slower, y * slower),
             spin: finite(self.spin).clamp(-MAX_SPIN, MAX_SPIN),
             steer: finite(self.steer).clamp(-MAX_STEER, MAX_STEER),
-            height: finite(self.height).clamp(0.0, MAX_HEIGHT),
+            height: finite(self.height).clamp(MIN_HEIGHT, MAX_HEIGHT),
             climb: finite(self.climb).clamp(-MAX_SPEED, MAX_SPEED),
             pitch: finite(self.pitch).clamp(-MAX_PITCH, MAX_PITCH),
             roll: turn_between(0.0, finite(self.roll)),
@@ -365,6 +368,9 @@ const TURN_FORCE: f32 = 32.0;
 /// Sekunde im Exponenten. Sonst führte die Leitplanke jeden mit Vollgas durch die Kurve.
 const SCRAPING: f32 = 8.0;
 const SCRAPING_SPEED: f32 = 6.0;
+/// Wasser bremst als Anteil je Sekunde im Exponenten, und schneller sinkt darin nichts.
+const WADING: f32 = 3.0;
+const SINKING: f32 = 1.6;
 /// Reibung eines Wracks: Kacheln pro Sekunde² und Drehung als Anteil je Sekunde.
 const WRECK_FRICTION: f32 = 7.0;
 const WRECK_TURN_LOSS: f32 = 3.0;
@@ -539,6 +545,11 @@ fn settle(body: Body, ease: Ease, layout: Layout, rights: bool) -> (Body, Option
         body.velocity = (body.velocity.0 * kept, body.velocity.1 * kept);
     }
     ride(&mut body, layout, rights);
+    if body.height < WATER_LEVEL {
+        let kept = (-WADING * TICK_SECONDS).exp();
+        body.velocity = (body.velocity.0 * kept, body.velocity.1 * kept);
+        body.climb = body.climb.max(-SINKING);
+    }
     (body.limited(), crash)
 }
 

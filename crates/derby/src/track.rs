@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use crate::{Body, CAR_HEIGHT, Pillar, Position, terrain::Rise};
+use crate::{Body, CAR_HEIGHT, Footing, Pillar, Position, cells::Cells, terrain::Rise};
 
 /// Eine von mehreren Strecken; siehe [`crate::Layout::track`].
 #[derive(Debug)]
@@ -22,9 +22,55 @@ pub struct Track {
     pub heights: Vec<f32>,
     /// Auf offenen Strecken nur an Brücken. Sonst bremst dort das Gelände daneben.
     pub barriers: Vec<Barrier>,
+    /// Wände quer unter der Fahrbahn, wo ein Damm in eine Brücke übergeht.
+    pub abutments: Vec<Barrier>,
+    /// Stützen der Brücken: Fuß und Höhe der Fahrbahn.
+    pub posts: Vec<(Position, f32)>,
+    /// Abkürzungen neben dem Weg, siehe [`Detour`].
+    pub detours: Vec<Detour>,
+    /// Bäume, Häuser und ein Leuchtturm. Wie alle Pfeiler halten sie Autos auf.
+    pub trees: Vec<Pillar>,
+    pub houses: Vec<Pillar>,
+    pub tower: Option<Pillar>,
+    /// Äcker: Mitte, Breite und Tiefe. Man fährt einfach darüber.
+    pub fields: &'static [(f32, f32, f32, f32)],
+    /// Stelle von `path`, an der jedes Tor steht.
+    stops: Vec<usize>,
+    /// Bauweise jedes Stücks von `path`.
+    builds: Vec<Build>,
     pillars: Vec<Pillar>,
     rises: Vec<Rise>,
     walled: bool,
+    paved: bool,
+    near: Near,
+}
+
+/// Bauweise eines erhöhten Stücks Fahrbahn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Build {
+    /// Brücke, unter der Platz ist, statt eines Damms.
+    pub open: bool,
+    /// Ohne Geländer.
+    pub bare: bool,
+}
+
+/// Gerades Stück Fahrbahn neben dem Weg, das niemand nehmen muss: eine Bühne mit Absprung oder
+/// Landung. Es hat kein Geländer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Detour {
+    pub from: Position,
+    pub to: Position,
+    /// Höhe an beiden Enden.
+    pub heights: (f32, f32),
+    pub width: f32,
+}
+
+/// Welche Teile einer Strecke in der Nähe einer Stelle liegen.
+#[derive(Debug, Default)]
+struct Near {
+    rises: Cells,
+    barriers: Cells,
+    path: Cells,
 }
 
 /// Tor quer über der Fahrbahn.
@@ -99,11 +145,6 @@ impl Barrier {
         Self { from, to, low: 0.0, high: RAIL_HEIGHT }
     }
 
-    /// Ob es die Wand ist, die eine Brücke dort abschließt, wo man unter ihr hindurchfährt.
-    pub fn is_abutment(&self) -> bool {
-        (self.high - HEADROOM).abs() < f32::EPSILON
-    }
-
     /// Ob ein Auto anstößt, dessen Räder in dieser Höhe sind.
     pub(crate) fn blocks(&self, height: f32) -> bool {
         height < self.high && height + CAR_HEIGHT > self.low
@@ -148,8 +189,58 @@ impl Track {
         self.walled
     }
 
-    pub(crate) fn rises(&self) -> &[Rise] {
-        &self.rises
+    /// Ob es neben der Fahrbahn ebenso gut vorangeht wie auf ihr.
+    pub fn is_paved(&self) -> bool {
+        self.paved
+    }
+
+    /// Die höchste Fahrbahn über dem Boden, die hier nicht über `limit` liegt.
+    pub(crate) fn footing(&self, at: Position, limit: f32) -> Option<Footing> {
+        let near = self.near.rises.at(at).filter_map(|index| self.rises.get(index));
+        Rise::footing(near, at, limit)
+    }
+
+    /// Ob sie in einer gestalteten Landschaft liegt statt in einem Stadion.
+    pub fn is_scenic(&self) -> bool {
+        self.tower.is_some()
+    }
+
+    /// Ob hier erhöhte Fahrbahn liegt.
+    pub fn is_built(&self, at: Position) -> bool {
+        self.footing(at, f32::MAX).is_some()
+    }
+
+    /// Nummer eines erhöhten Stücks, das an dieser Stelle den Blick zwischen zwei Höhen versperrt
+    /// und deutlich über `car` liegt. Abkürzungen zählen hinter allen Stücken von `path`.
+    pub fn hiding(&self, at: Position, (low, high): (f32, f32), car: f32) -> Option<usize> {
+        let near = self.near.rises.at(at).filter_map(|index| self.rises.get(index));
+        near.filter(|rise| rise.spans(at))
+            .filter_map(|rise| Some((rise.index, rise.reaches(at)?)))
+            .find(|&(index, height)| {
+                let is_between = if rise_is_open(self, index) {
+                    height - DECK < high && low < height
+                } else {
+                    // Ein Damm verdeckt alles, was tiefer liegt als er selbst.
+                    high < height
+                };
+                height > car + 0.5 && is_between
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// Leitplanken im Umkreis von [`Self::NEARBY`].
+    pub(crate) fn barriers_near(&self, at: Position) -> impl Iterator<Item = Barrier> {
+        self.near.barriers.at(at).filter_map(|index| self.barriers.get(index)).copied()
+    }
+
+    /// Bauweise eines Stücks; die Nummern laufen im Kreis.
+    pub fn build(&self, index: usize) -> Build {
+        self.builds.get(index % self.builds.len()).copied().unwrap_or_default()
+    }
+
+    /// Ob die Fahrbahn zwischen dieser Stelle und der nächsten erhöht ist.
+    pub fn is_raised(&self, index: usize) -> bool {
+        self.height(index) > 0.0 || self.height(index + 1) > 0.0
     }
 
     pub(crate) fn pillars(&self) -> &[Pillar] {
@@ -171,7 +262,14 @@ impl Track {
 
     /// Ob es hier abseits der Fahrbahn schwer vorangeht.
     pub(crate) fn is_rough(&self, at: Position) -> bool {
-        !self.is_walled() && self.distance(at) > self.width / 2.0 + 0.3
+        let reach = self.width / 2.0 + ROUGH_MARGIN;
+        let count = self.path.len();
+        let is_near = |index: usize| {
+            let ends = self.path.get(index).zip(self.path.get((index + 1) % count));
+            ends.is_some_and(|(&from, &to)| nearest_between(from, to, at).distance(at) <= reach)
+        };
+        let is_smooth = self.is_walled() || self.paved;
+        !is_smooth && !self.near.path.at(at).any(is_near) && self.footing(at, f32::MAX).is_none()
     }
 
     /// Stelle `distance` Kacheln weiter auf dem Weg, von `at` aus, und die Richtung dort.
@@ -179,15 +277,14 @@ impl Track {
     /// Gesucht wird nur zwischen dem zuletzt durchfahrenen und dem nächsten Tor: Wo sich die
     /// Strecke kreuzt oder zwei Richtungen nebeneinander liegen, ginge es sonst falsch weiter.
     pub fn ahead(&self, passed: u8, at: Position, distance: f32) -> (Position, (f32, f32)) {
-        let gates = self.gates.len();
-        let leg = (usize::from(passed) + gates - 1) % gates * PIECES;
+        let (leg, pieces) = self.leg(passed);
         let count = self.path.len();
         let piece = |step: usize| {
             let from = self.path.get((leg + step) % count).copied().unwrap_or(at);
             let to = self.path.get((leg + step + 1) % count).copied().unwrap_or(at);
             (from, to)
         };
-        let nearest = (0..PIECES)
+        let nearest = (0..pieces)
             .map(|step| {
                 let (from, to) = piece(step);
                 let on = nearest_between(from, to, at);
@@ -207,6 +304,33 @@ impl Track {
             on = to;
         }
         (on, (1.0, 0.0))
+    }
+
+    /// Stelle von `path` am zuletzt durchfahrenen Tor und die Zahl der Stücke bis zum nächsten.
+    fn leg(&self, passed: u8) -> (usize, usize) {
+        let gates = self.gates.len();
+        let next = usize::from(passed) % gates;
+        let stop = |gate: usize| self.stops.get(gate % gates).copied().unwrap_or(0);
+        let (from, to) = (stop(next + gates - 1), stop(next));
+        (from, (to + self.path.len() - from - 1) % self.path.len() + 1)
+    }
+
+    /// Nummer des Stücks, auf dem jemand zwischen zwei Toren gerade ist.
+    pub fn piece(&self, passed: u8, at: Position) -> usize {
+        let ((leg, pieces), count) = (self.leg(passed), self.path.len());
+        let distance = |index: usize| {
+            let ends = self.path.get(index).zip(self.path.get((index + 1) % count));
+            ends.map_or(f32::MAX, |(&from, &to)| nearest_between(from, to, at).distance(at))
+        };
+        let pieces = (leg..leg + pieces).map(|index| index % count);
+        pieces.min_by(|&a, &b| distance(a).total_cmp(&distance(b))).unwrap_or(leg)
+    }
+
+    /// Ob jemand von der Brücke gefallen ist und die Fahrbahn weit über ihm liegt.
+    pub fn has_fallen(&self, passed: u8, body: &Body) -> bool {
+        const DEEP: f32 = 1.2;
+        let index = self.piece(passed, body.position);
+        self.height(index).min(self.height(index + 1)) > body.height + DEEP
     }
 
     /// Stelle neben dem Weg: bei diesem Anteil der Runde, etwas weiter und so weit rechts.
@@ -266,10 +390,11 @@ impl Track {
         let reach = plan.width / 2.0 + GATE_MARGIN;
         let heights: Vec<f32> = match plan.bridge {
             Some(node) => bridge(&path, node * PIECES),
-            None => vec![0.0; path.len()],
+            None => climbs(plan.heights, path.len()),
         };
         let height = |index: usize| heights.get(index).copied().unwrap_or(0.0);
-        let gates = (0..nodes.len())
+        let marked = || (0..nodes.len()).filter(|index| !plan.ungated.contains(index));
+        let gates = marked()
             .map(|index| Gate {
                 position: node(index),
                 direction: along(index * PIECES),
@@ -277,6 +402,12 @@ impl Track {
                 height: height(index * PIECES),
             })
             .collect();
+        let round = |radius: f32| {
+            move |&(x, y): &(f32, f32)| Pillar { position: Position { x, y }, radius }
+        };
+        let trees: Vec<_> = plan.trees.iter().map(round(TRUNK)).collect();
+        let houses: Vec<_> = plan.houses.iter().map(round(HOUSE)).collect();
+        let tower = plan.tower.as_ref().map(round(TOWER));
         let pillars = plan
             .narrow
             .iter()
@@ -289,6 +420,8 @@ impl Track {
                     radius: PILLAR,
                 })
             })
+            .chain(trees.iter().chain(&houses).copied())
+            .chain(tower)
             .collect();
         let mut track = Self {
             laps: plan.laps,
@@ -297,14 +430,26 @@ impl Track {
             path,
             heights,
             barriers: vec![],
+            abutments: vec![],
+            posts: vec![],
+            detours: plan.detours.iter().map(Detour::new).collect(),
+            trees,
+            houses,
+            tower,
+            fields: plan.fields,
+            stops: marked().map(|index| index * PIECES).collect(),
+            builds: vec![],
             pillars,
             rises: vec![],
             walled: plan.walled,
+            paved: plan.paved,
+            near: Near::default(),
         };
         if plan.walled {
             track.barriers = [-1.0, 1.0].into_iter().flat_map(|side| track.fence(side)).collect();
         }
-        track.raise();
+        track.raise(plan);
+        track.sort();
         track
     }
 
@@ -313,60 +458,113 @@ impl Track {
         self.heights.get(index % self.heights.len()).copied().unwrap_or(0.0)
     }
 
-    /// Baut die Brücke: Fahrbahn, Geländer und was sie trägt.
+    /// Merkt sich, was wo in der Nähe liegt.
+    fn sort(&mut self) {
+        let rises = self.rises.iter().map(|rise| (rise.from, rise.to, rise.half));
+        let barriers = self.barriers.iter().map(|barrier| (barrier.from, barrier.to, NEARBY));
+        let reach = self.width / 2.0 + ROUGH_MARGIN;
+        self.near = Near {
+            rises: Cells::sorted(rises),
+            barriers: Cells::sorted(barriers),
+            path: Cells::sorted(self.segments().map(|(_, from, to)| (from, to, reach))),
+        };
+    }
+
+    /// Baut alles Erhöhte: Fahrbahn, Geländer und was sie trägt.
     ///
-    /// Sie ist ein Damm mit senkrechten Flanken. Nur wo eine andere Fahrbahn unter ihr
-    /// hindurchführt, ist er offen, und dort schließt ihn an beiden Enden eine Wand ab.
-    fn raise(&mut self) {
+    /// Wo unter einer Brücke Platz ist, tragen sie Stützen. Sonst liegt sie auf einem Damm mit
+    /// senkrechten Flanken, und dort, wo er beginnt, schließt eine Wand die Durchfahrt ab.
+    fn raise(&mut self, plan: &Plan) {
         let away = self.width / 2.0 + BARRIER_RADIUS;
-        let raised = |index: usize| self.height(index) > 0.0 || self.height(index + 1) > 0.0;
-        let at = |index: usize| self.path.get(index % self.path.len()).copied();
-        let pieces: Vec<_> = self.segments().filter(|&(index, ..)| raised(index)).collect();
-        let rises = pieces
-            .iter()
-            .map(|&(index, from, to)| {
-                let heights = (self.height(index), self.height(index + 1));
-                Rise { from, to, heights, half: away }
+        let count = self.path.len();
+        let at = |index: usize| self.path.get(index % count).copied();
+        // Beide Ränder der Fahrbahn an einer Stelle.
+        let edges = |index: usize| {
+            let direction = direction(at(index + count - 1)?, at(index + 1)?);
+            let middle = Gate { position: at(index)?, direction, reach: 0.0, height: 0.0 };
+            Some([-away, away].map(|aside| middle.place(aside).position))
+        };
+        let crosses = |post: Position| {
+            self.segments()
+                .filter(|&(index, ..)| !self.is_raised(index))
+                .any(|(_, from, to)| nearest_between(from, to, post).distance(post) < away + 0.4)
+        };
+        let within = |nodes: &[(usize, usize)], index: usize| {
+            nodes.iter().any(|&(from, to)| (from * PIECES..to * PIECES).contains(&index))
+        };
+        let builds: Vec<Build> = (0..count)
+            .map(|index| {
+                let high = self.height(index).min(self.height(index + 1)) > HEADROOM;
+                let bridges = || {
+                    let posts = [index, index + 1].into_iter().filter_map(edges).flatten();
+                    posts.into_iter().any(crosses)
+                };
+                Build {
+                    open: high && (within(plan.open, index) || bridges()),
+                    bare: within(plan.bare, index),
+                }
             })
             .collect();
-        let below = |post: Position| {
-            self.segments()
-                .filter(|&(index, ..)| !raised(index))
-                .map(|(_, from, to)| nearest_between(from, to, post).distance(post))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let mut rails = Vec::new();
-        // Je Seite das erste und das letzte offene Stück.
-        let mut gaps = Vec::new();
-        for side in [-1.0, 1.0] {
-            let post = |index: usize| {
-                let before = at(index + self.path.len() - 1)?;
-                let direction = direction(before, at(index + 1)?);
-                let middle = Gate { position: at(index)?, direction, reach: 0.0, height: 0.0 };
-                Some(middle.place(side * away).position)
-            };
-            let mut gap: Option<[Barrier; 2]> = None;
-            for &(index, ..) in &pieces {
-                let Some((from, to)) = post(index).zip(post(index + 1)) else { continue };
-                let (start, end) = (self.height(index), self.height(index + 1));
-                let is_open = start.min(end) > HEADROOM
-                    && [from, to].into_iter().any(|post| below(post) < away + 0.4);
-                let low = if is_open { start.min(end) - DECK } else { 0.0 };
-                let rail = Barrier { from, to, low, high: start.max(end) + RAIL_HEIGHT };
-                if is_open {
-                    gap = Some([gap.map_or(rail, |[first, _]| first), rail]);
-                }
-                rails.push(rail);
+        let build = |index: usize| builds.get(index % count).copied().unwrap_or_default();
+        let (mut rises, mut rails, mut abutments) = (Vec::new(), Vec::new(), Vec::new());
+        let mut posts = Vec::new();
+        for (index, from, to) in self.segments().filter(|&(index, ..)| self.is_raised(index)) {
+            let heights = (self.height(index), self.height(index + 1));
+            let half = if build(index).bare { self.width / 2.0 } else { away };
+            rises.push(Rise { index, from, to, heights, half, cut: false });
+            let Some((start, end)) = edges(index).zip(edges(index + 1)) else { continue };
+            let Build { open, bare } = build(index);
+            let (lowest, highest) = (heights.0.min(heights.1), heights.0.max(heights.1));
+            let low = if open { lowest - DECK } else { FOOT };
+            // Ohne Geländer hält nur die Flanke des Damms auf, und nur, wer neben ihm fährt.
+            let high = if bare { lowest - 0.05 } else { highest + RAIL_HEIGHT };
+            if !(bare && open) && high > 0.0 {
+                rails.extend(start.into_iter().zip(end).map(|(from, to)| Barrier {
+                    from,
+                    to,
+                    low,
+                    high,
+                }));
             }
-            gaps.extend(gap);
-        }
-        if let [[first_left, last_left], [first_right, last_right]] = gaps[..] {
-            for (from, to) in [(first_left.from, first_right.from), (last_left.to, last_right.to)] {
-                rails.push(Barrier { from, to, low: 0.0, high: HEADROOM });
+            if open != build(index + count - 1).open {
+                let [from, to] = start;
+                abutments.push(Barrier { from, to, low: FOOT, high: heights.0.min(HEADROOM) });
+            }
+            if open && index.is_multiple_of(POST_GAP) {
+                let clear = |&post: &Position| {
+                    self.segments()
+                        .filter(|&(other, ..)| {
+                            let apart = other.abs_diff(index);
+                            apart.min(count - apart) > 2 * PIECES
+                        })
+                        .all(|(_, from, to)| {
+                            nearest_between(from, to, post).distance(post) > away + 0.8
+                        })
+                };
+                let inner = start.map(|post| from.lerp(post, 0.8));
+                posts.extend(inner.into_iter().filter(clear).map(|post| (post, heights.0)));
             }
         }
+        for (number, detour) in self.detours.iter().enumerate() {
+            let Detour { from, to, heights, width } = *detour;
+            // Weit genug auseinander, dass jedes Stück als eigene Ebene zählt.
+            let index = (number + 1) * 1000 + count;
+            rises.push(Rise { index, from, to, heights, half: width / 2.0, cut: true });
+            let middle = f32::midpoint(heights.0, heights.1);
+            let way = direction(from, to);
+            let stand =
+                Gate { position: from.lerp(to, 0.5), direction: way, reach: 0.0, height: 0.0 };
+            posts.extend([-0.36, 0.36].map(|side| (stand.place(side * width).position, middle)));
+        }
+        rails.extend(posts.iter().map(|&(at, height)| Barrier {
+            from: at,
+            to: at,
+            low: FOOT,
+            high: height - DECK - 0.1,
+        }));
+        rails.extend(&abutments);
         self.barriers.extend(rails);
-        self.rises = rises;
+        (self.rises, self.builds, self.abutments, self.posts) = (rises, builds, abutments, posts);
     }
 
     /// Leitplanke entlang einer Seite. Wo dort schon ein anderes Stück Fahrbahn liegt, etwa an
@@ -395,8 +593,43 @@ impl Track {
     }
 }
 
-/// Halbmesser der Pfeiler an Engstellen.
+impl Detour {
+    fn new(&[from, to]: &[(f32, f32, f32); 2]) -> Self {
+        /// Schmaler als die Fahrbahn: Wer hier fährt, muss zielen.
+        const WIDTH: f32 = 4.6;
+        let at = |(x, y, _)| Position { x, y };
+        Self { from: at(from), to: at(to), heights: (from.2, to.2), width: WIDTH }
+    }
+}
+
+/// So weit neben der Fahrbahn beginnt das schwere Gelände.
+const ROUGH_MARGIN: f32 = 0.3;
+/// Weiter reicht kein Auto von seiner Mitte bis zu einer Leitplanke, die es berührt.
+pub(crate) const NEARBY: f32 = 3.6;
+/// So tief reichen Dämme und Stützen, auch in einen See.
+const FOOT: f32 = -4.0;
+/// Stücke des Wegs von einem Paar Stützen zum nächsten.
+const POST_GAP: usize = 5;
+
+/// Höhe an jeder Stelle des Wegs, weich zwischen den Höhen der Punkte.
+fn climbs(nodes: &[f32], count: usize) -> Vec<f32> {
+    let node = |index: usize| nodes.get(index % nodes.len().max(1)).copied().unwrap_or(0.0);
+    let height = |index: usize| {
+        let (at, share) = (index / PIECES + nodes.len(), (index % PIECES) as f32 / PIECES as f32);
+        let flat = |height: f32| Position { x: height, y: 0.0 };
+        let around = [at.max(1) - 1, at, at + 1, at + 2].map(node).map(flat);
+        let height = bent(around, share).x;
+        // Ein Fingerbreit über dem Boden lohnt keine Brücke.
+        if height < 0.03 { 0.0 } else { height }
+    };
+    (0..count).map(height).collect()
+}
+
+/// Halbmesser der Pfeiler an Engstellen, der Baumstämme, der Häuser und des Leuchtturms.
 const PILLAR: f32 = 0.6;
+const TRUNK: f32 = 0.35;
+const HOUSE: f32 = 1.05;
+const TOWER: f32 = 1.3;
 
 /// So hoch ragen Leitplanken und Geländer über die Fahrbahn.
 pub(crate) const RAIL_HEIGHT: f32 = 0.46;
@@ -428,6 +661,11 @@ fn bridge(path: &[Position], middle: usize) -> Vec<f32> {
     heights
 }
 
+/// Ob unter diesem Stück Platz ist; Abkürzungen stehen immer auf Stützen.
+fn rise_is_open(track: &Track, index: usize) -> bool {
+    index >= track.path.len() || track.build(index).open
+}
+
 fn direction(from: Position, to: Position) -> (f32, f32) {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     let length = dx.hypot(dy).max(f32::MIN_POSITIVE);
@@ -449,11 +687,48 @@ struct Plan {
     laps: u8,
     width: f32,
     walled: bool,
+    /// Ob es neben der Fahrbahn ebenso gut vorangeht wie auf ihr.
+    paved: bool,
     nodes: &'static [(f32, f32)],
     /// Engstellen: Stück des Wegs und Breite der Lücke.
     narrow: &'static [(usize, f32)],
     /// Der Punkt, an dem die Fahrbahn über eine andere hinwegführt.
     bridge: Option<usize>,
+    /// Statt einer einzelnen Brücke die Höhe an jedem Punkt.
+    heights: &'static [f32],
+    /// Von Punkt zu Punkt: wo die Fahrbahn auf Stützen steht und wo ihr das Geländer fehlt.
+    open: &'static [(usize, usize)],
+    bare: &'static [(usize, usize)],
+    /// Punkte ohne Tor, weil dort auch eine Abkürzung erlaubt ist.
+    ungated: &'static [usize],
+    trees: &'static [(f32, f32)],
+    houses: &'static [(f32, f32)],
+    fields: &'static [(f32, f32, f32, f32)],
+    tower: Option<(f32, f32)>,
+    /// Beide Enden jeder Abkürzung mit ihrer Höhe.
+    detours: &'static [[(f32, f32, f32); 2]],
+}
+
+impl Plan {
+    /// Ebene Strecke ohne alles Weitere.
+    const FLAT: Self = Self {
+        laps: 1,
+        width: 6.0,
+        walled: false,
+        paved: false,
+        nodes: &[],
+        narrow: &[],
+        bridge: None,
+        heights: &[],
+        open: &[],
+        bare: &[],
+        ungated: &[],
+        trees: &[],
+        houses: &[],
+        fields: &[],
+        tower: None,
+        detours: &[],
+    };
 }
 
 /// Schnell und breit, mit einem Knick in der Gegengeraden.
@@ -477,8 +752,7 @@ pub(crate) static DIRT: LazyLock<Track> = LazyLock::new(|| {
             (7.0, 11.0),
             (15.0, 6.0),
         ],
-        narrow: &[],
-        bridge: None,
+        ..Plan::FLAT
     })
 });
 
@@ -506,8 +780,7 @@ pub(crate) static EIGHT: LazyLock<Track> = LazyLock::new(|| {
             (28.0, 17.5),
             (36.0, 9.5),
         ],
-        narrow: &[],
-        bridge: None,
+        ..Plan::FLAT
     })
 });
 
@@ -535,8 +808,7 @@ pub(crate) static ONCOMING: LazyLock<Track> = LazyLock::new(|| {
             (12.5, 26.5),
             (19.0, 19.5),
         ],
-        narrow: &[],
-        bridge: None,
+        ..Plan::FLAT
     })
 });
 
@@ -565,7 +837,7 @@ pub(crate) static NEEDLE: LazyLock<Track> = LazyLock::new(|| {
             (19.0, 30.5),
         ],
         narrow: &[(12, 3.0), (28, 3.4), (68, 3.4), (100, 3.0)],
-        bridge: None,
+        ..Plan::FLAT
     })
 });
 
@@ -593,8 +865,200 @@ pub(crate) static FLYOVER: LazyLock<Track> = LazyLock::new(|| {
             (51.8, 23.5),
             (51.8, 17.5),
         ],
-        narrow: &[],
         bridge: Some(11),
+        ..Plan::FLAT
+    })
+});
+
+/// Über drei Ebenen: eine Schleife hinauf, eine Brücke ohne Geländer im Bogen über den See, eine
+/// Schleife unter ihr hindurch hinab und auf einem flachen Damm durchs Wasser zurück. Den Bogen
+/// spart, wer geradeaus über die Lücke zwischen zwei Bühnen springt.
+pub(crate) static LAKE: LazyLock<Track> = LazyLock::new(|| {
+    Track::new(&Plan {
+        laps: 2,
+        width: 6.4,
+        nodes: &[
+            (38.0, 54.5),
+            (49.0, 54.5),
+            (60.0, 54.5),
+            (70.5, 53.0),
+            (78.0, 46.5),
+            (79.5, 37.5),
+            (79.0, 28.0),
+            (79.0, 18.0),
+            (82.0, 9.5),
+            (88.5, 7.5),
+            (91.5, 15.5),
+            (88.5, 24.5),
+            (79.0, 27.5),
+            (69.5, 22.0),
+            (61.5, 13.0),
+            (49.0, 9.5),
+            (37.0, 15.5),
+            (28.0, 26.0),
+            (18.0, 25.0),
+            (9.0, 21.5),
+            (5.5, 13.5),
+            (10.5, 6.5),
+            (19.5, 6.5),
+            (26.0, 13.0),
+            (28.5, 22.0),
+            (30.5, 30.5),
+            (37.5, 35.0),
+            (47.0, 34.5),
+            (56.0, 34.5),
+            (64.5, 35.5),
+            (69.5, 40.5),
+            (65.5, 46.0),
+            (56.0, 46.5),
+            (45.0, 46.5),
+            (34.0, 46.5),
+            (23.0, 45.0),
+            (12.5, 42.0),
+            (5.6, 45.5),
+            (6.0, 52.3),
+            (14.0, 55.0),
+            (26.0, 54.5),
+        ],
+        heights: &[
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 1.0, 2.0, 3.0, 3.8, 4.5, 5.0, 5.2, 5.2, 5.0, 4.6, 4.1,
+            3.6, 3.2, 2.7, 2.2, 1.9, 1.6, 1.3, 0.9, 0.7, 0.6, 0.6, 0.6, 0.3, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ],
+        open: &[(7, 23)],
+        bare: &[(12, 17), (25, 29)],
+        ungated: &[13, 14, 15, 16],
+        trees: &[
+            (31.7, 10.2),
+            (24.3, 34.2),
+            (72.6, 34.1),
+            (2.0, 25.4),
+            (64.4, 4.7),
+            (80.4, 58.0),
+            (52.0, 3.1),
+            (88.6, 57.7),
+            (68.6, 2.7),
+            (5.5, 2.9),
+            (47.0, 1.8),
+            (1.9, 29.5),
+            (85.3, 18.1),
+            (94.3, 35.1),
+            (88.9, 32.8),
+            (85.7, 58.2),
+            (82.6, 2.8),
+            (56.1, 1.6),
+            (9.9, 36.9),
+            (46.4, 4.6),
+            (74.5, 14.2),
+            (62.2, 2.9),
+            (1.8, 21.8),
+            (74.3, 42.2),
+            (7.7, 35.1),
+            (86.5, 55.2),
+            (30.6, 37.3),
+            (2.0, 40.4),
+            (69.3, 6.4),
+            (36.6, 40.5),
+            (74.7, 10.5),
+            (4.7, 57.9),
+        ],
+        houses: &[
+            (13.2, 12.6),
+            (18.6, 12.4),
+            (12.8, 17.4),
+            (18.8, 17.6),
+            (16.0, 15.0),
+            (77.2, 4.2),
+            (4.2, 39.0),
+            (4.2, 26.6),
+            (92.0, 33.0),
+            (25.6, 37.2),
+        ],
+        fields: &[
+            (72.5, 5.6, 5.0, 4.4),
+            (81.0, 55.0, 7.4, 4.4),
+            (28.3, 4.0, 6.2, 3.8),
+            (32.4, 40.2, 4.6, 3.4),
+            (13.4, 48.5, 4.4, 3.4),
+            (4.6, 35.2, 3.4, 3.6),
+            (91.6, 29.3, 3.8, 3.2),
+        ],
+        tower: Some((51.5, 19.0)),
+        detours: &[
+            [(75.5, 27.2, 5.2), (62.0, 27.2, 5.2)],
+            [(62.0, 27.2, 5.2), (58.0, 27.2, 5.9)],
+            [(53.0, 27.2, 4.2), (41.0, 27.2, 4.2)],
+            [(41.0, 27.2, 4.2), (30.0, 26.8, 3.7)],
+        ],
+        ..Plan::FLAT
+    })
+});
+
+/// Runde durch die Innenstadt. Abkürzen lässt es sich quer durch das Kaufhaus, über die
+/// Tankstelle und über den Markt; dazwischen steht überall etwas, das zu Bruch geht.
+pub(crate) static CITY: LazyLock<Track> = LazyLock::new(|| {
+    Track::new(&Plan {
+        laps: 3,
+        width: 7.0,
+        paved: true,
+        nodes: &[
+            (30.0, 40.0),
+            (42.0, 40.0),
+            (54.0, 40.0),
+            (64.5, 38.6),
+            (66.8, 29.0),
+            (66.8, 18.0),
+            (65.0, 7.5),
+            (55.5, 5.5),
+            (47.8, 7.6),
+            (46.5, 17.5),
+            (44.6, 24.4),
+            (35.0, 25.0),
+            (25.8, 24.4),
+            (24.0, 16.5),
+            (21.0, 7.5),
+            (13.5, 5.5),
+            (6.4, 7.6),
+            (5.5, 19.0),
+            (5.5, 29.0),
+            (7.2, 38.4),
+            (18.0, 40.0),
+        ],
+        ungated: &[3, 9, 10, 11, 12, 13, 19],
+        ..Plan::FLAT
+    })
+});
+
+/// Runde um eine Raffinerie. Quer durch das Tanklager ist es kürzer, aber dort explodiert, wer
+/// nicht genau zielt.
+pub(crate) static REFINERY: LazyLock<Track> = LazyLock::new(|| {
+    Track::new(&Plan {
+        laps: 3,
+        width: 7.0,
+        paved: true,
+        nodes: &[
+            (26.0, 35.0),
+            (35.0, 35.0),
+            (44.5, 35.0),
+            (56.8, 34.8),
+            (58.8, 24.5),
+            (58.0, 14.5),
+            (56.8, 5.8),
+            (44.5, 5.6),
+            (36.2, 7.4),
+            (34.8, 17.0),
+            (27.0, 22.8),
+            (18.4, 20.4),
+            (17.0, 11.6),
+            (13.2, 5.4),
+            (6.0, 7.4),
+            (5.5, 19.0),
+            (5.6, 29.0),
+            (8.4, 34.2),
+            (17.0, 35.0),
+        ],
+        ungated: &[9, 10, 11, 12],
+        ..Plan::FLAT
     })
 });
 
@@ -657,6 +1121,30 @@ mod tests {
             let loose = track.barriers.iter().filter(|barrier| ends(barrier.from) < 2).count();
             assert!(loose <= 4, "{loose} offene Enden");
             assert!(track.barriers.len() > 100);
+        }
+    }
+
+    #[test]
+    fn roads_above_each_other_leave_room_for_a_car() {
+        for (layout, track) in tracks() {
+            let count = track.path.len();
+            let mut crossings = 0;
+            for (index, from, _) in track.segments() {
+                for (other, start, end) in track.segments() {
+                    let apart = other.abs_diff(index);
+                    let is_far = apart.min(count - apart) > 2 * PIECES;
+                    let on = nearest_between(start, end, from);
+                    let (low, high) = (track.height(index), track.height(other));
+                    if !is_far || on.distance(from) > 0.5 * track.width || high <= low {
+                        continue;
+                    }
+                    crossings += 1;
+                    assert!(high - low > HEADROOM, "{layout:?} {index} {other}: {low} {high}");
+                    assert!(track.build(other).open, "{layout:?} {index} {other}");
+                }
+            }
+            let has_levels = matches!(layout, Layout::Flyover | Layout::Lake);
+            assert_eq!(crossings > 0, has_levels, "{layout:?}");
         }
     }
 

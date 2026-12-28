@@ -15,8 +15,8 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use lancenter_realtime::{Level, Rng};
 
 use crate::{
-    BARRIER_RADIUS, Body, CAR_LENGTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, Input, Layout,
-    Phase, PlayerId, Position, PropKind, Ramp, Side, State, Track, WRECK_POINTS,
+    BARRIER_RADIUS, Body, CAR_LENGTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, FixtureKind,
+    Input, Layout, Phase, PlayerId, Position, PropKind, Ramp, Side, State, Track, WRECK_POINTS,
     body::{BRAKE, Course, step, turn_between},
     contact::{cars_touch, level, side_towards},
 };
@@ -187,7 +187,11 @@ impl Bot {
                 self.rehearse(state, me, body, plan)
             });
         }
-        self.plan.map_or(Input::default(), |plan| drive(plan, body)).with_class(self.class)
+        let track = state.layout.track();
+        let fell = track.is_some_and(|track| track.has_fallen(me.gates, &body));
+        let input = self.plan.map_or(Input::default(), |plan| drive(plan, body));
+        // Von unten kommt er nicht mehr hinauf, sondern nur zurück ans letzte Tor.
+        input.with_class(self.class).with_reset(fell)
     }
 
     /// Folgt der Strecke auf einer eigenen Spur und bremst vor Kurven.
@@ -198,7 +202,9 @@ impl Bot {
         let top = me.class.tuning().speed * (0.35 + 0.65 * self.tuning.pace);
         let look = 2.5 + 0.4 * body.speed();
         let (mut goal, (x, y)) = track.ahead(me.gates, body.position, look);
-        let spread = track.width / 2.0 - 1.6;
+        // Ohne Geländer bleibt er in der Mitte.
+        let is_bare = track.build(track.piece(me.gates, goal)).bare;
+        let spread = (track.width / 2.0 - 1.6) * if is_bare { 0.3 } else { 1.0 };
         let lane = f32::from(self.whim(u32::from(me.gates))) / 32767.5 - 1.0;
         goal = Position { x: goal.x - y * lane * spread, y: goal.y + x * lane * spread };
         if let Some(gate) = track.next_gate(me.gates)
@@ -391,8 +397,12 @@ impl Bot {
                 let part = (self.rng.draw() >> 16) as f32 / 65535.0;
                 size * (0.2 + 0.6 * part)
             };
-            let (width, height) = ground.state.layout.size();
-            Position { x: within(width), y: within(height) }
+            let layout = ground.state.layout;
+            let (width, height) = layout.size();
+            let mut any = || Position { x: within(width), y: within(height) };
+            let goal = any();
+            // Nicht mitten in ein Haus.
+            if layout.site().is_none_or(|site| site.is_clear(goal, 1.5)) { goal } else { any() }
         });
         self.stroll = Some(goal);
         let (dx, dy) = delta(body.position, goal);
@@ -453,10 +463,11 @@ pub(crate) fn safe_speed(track: &Track, gates: u8, body: &Body) -> f32 {
     const PIECE: f32 = 2.0;
     const PIECES: u8 = 9;
     /// Anteile von Haftung und Bremse, auf die er sich verlässt. Wo Leitplanken stehen, trägt
-    /// es ihn schlimmstenfalls bis dorthin, sonst ins Gelände.
+    /// es ihn schlimmstenfalls bis dorthin, und auf Pflaster kostet es kaum Tempo; sonst geht es
+    /// ins Gelände.
     const HOLD: (f32, f32) = (1.5, 0.95);
     const BRAKING: f32 = 0.75;
-    let hold = if track.is_walled() { HOLD.0 } else { HOLD.1 };
+    let hold = if track.is_walled() || track.is_paved() { HOLD.0 } else { HOLD.1 };
     let slide = body.class.tuning().slide;
     let facing = |distance: f32| {
         let (_, (x, y)) = track.ahead(gates, body.position, distance);
@@ -594,7 +605,19 @@ impl Ground<'_> {
                 PropKind::Barrel => self.tuning.wary,
             })
             .map(|prop| (prop.spot.position(), prop.kind.radius()));
-        wrecks.chain(props)
+        // Glas, Zäune und Buden halten ihn nicht auf, Zapfsäulen und Tanks sind zu gefährlich.
+        let ruins = self.state.ruins;
+        let fixtures = self.state.layout.site().map_or(&[][..], |site| &site.fixtures);
+        let fixtures = fixtures
+            .iter()
+            .enumerate()
+            .filter(move |&(number, _)| !ruins.contains(number))
+            .filter(|(_, fixture)| match fixture.kind {
+                FixtureKind::Pump | FixtureKind::Tank => self.tuning.wary,
+                kind => kind.is_sturdy(),
+            })
+            .map(|(_, fixture)| (fixture.middle(), fixture.kind.radius()));
+        wrecks.chain(props).chain(fixtures)
     }
 
     /// So weit kommt das Auto von hier in diese Richtung (Länge 1), bis etwas im Weg steht.
@@ -605,8 +628,10 @@ impl Ground<'_> {
         let posts = self.state.layout.track().map_or(&[][..], |track| &track.barriers);
         // Die Rückseite einer Schanze fehlt hier, sonst führe niemand hinauf.
         let sides = self.state.layout.ramps().iter().flat_map(Ramp::sides);
+        let houses = self.state.layout.site().map_or(&[][..], |site| &site.barriers);
         let posts = posts
             .iter()
+            .chain(houses)
             .copied()
             .chain(sides)
             .filter(|barrier| barrier.blocks(self.height))

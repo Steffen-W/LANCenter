@@ -9,7 +9,7 @@ use super::{Body, Noise, Stage, ease_out, palette};
 const CHUNK_SECONDS: f32 = 0.85;
 const FLASH_SECONDS: f32 = 0.32;
 /// Mehr Trümmer fliegen nie gleichzeitig; kommen weitere, weichen die ältesten.
-const MAX_CHUNKS: usize = 90;
+const MAX_CHUNKS: usize = 130;
 
 struct Chunk {
     position: Vec3,

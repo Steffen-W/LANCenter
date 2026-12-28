@@ -217,6 +217,7 @@ impl World {
             player.restart(start);
         }
         self.items.clear();
+        (self.ruins, self.wicks) = Default::default();
         match self.track() {
             Some(track) => self.set_up_track(track),
             None => self.set_up_items(),

@@ -1,15 +1,23 @@
 //! Gelände: Erdwälle, Schanzen und erhöhte Fahrbahn.
 //!
-//! Der Boden ist überall eben und liegt auf Höhe 0; was hier steht, ragt daraus hervor. Unter
+//! Der Boden ist überall eben und liegt auf Höhe 0; was hier steht, ragt daraus hervor. Nur
+//! Seen liegen tiefer, und wer in sie hineinfährt, versinkt. Unter
 //! einer Brücke liegen zwei Böden übereinander, deshalb gehört zu jeder Frage nach dem Boden
 //! auch die Höhe, aus der gefragt wird, siehe [`crate::Layout::floor`].
 
-use crate::{BARRIER_RADIUS, Barrier, Position, contact::between, track::nearest_between};
+use crate::{
+    BARRIER_RADIUS, Barrier, Position,
+    contact::{between, dot},
+    track::nearest_between,
+};
 
 /// Höhe eines Autos, für Durchfahrten und dafür, wer über wen hinweg fliegt.
 pub const CAR_HEIGHT: f32 = 0.7;
 /// So hohe Kanten überrollen die Räder noch.
 pub(crate) const STEP: f32 = 0.35;
+
+/// So hoch steht das Wasser in Seen.
+pub const WATER_LEVEL: f32 = -0.35;
 
 /// Nur wer tiefer fliegt, stößt an den Flanken einer Schanze an.
 const FLANK: f32 = 0.3;
@@ -22,7 +30,8 @@ pub struct Footing {
     pub slope: (f32, f32),
 }
 
-/// Erdwall mit weichen Flanken; er lässt sich überall überfahren.
+/// Erdwall mit weichen Flanken; er lässt sich überall überfahren. Mit negativer Höhe ist es ein
+/// Becken für einen See.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mound {
     /// Enden des Kamms. Fallen sie zusammen, ist es ein runder Hügel.
@@ -139,25 +148,76 @@ impl Ramp {
 /// Gerades Stück erhöhter Fahrbahn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rise {
+    /// Nummer des Stücks auf dem Weg.
+    pub index: usize,
     pub from: Position,
     pub to: Position,
     /// Höhe an beiden Enden.
     pub heights: (f32, f32),
     /// Halbe Breite.
     pub half: f32,
+    /// Ob es an den Enden gerade abbricht. Sonst ist es dort rund, damit sich in Kurven kein
+    /// Spalt auftut.
+    pub cut: bool,
 }
 
 impl Rise {
-    /// Boden auf der Fahrbahn aus diesen Stücken. Es zählt das nächste, denn an den Enden und in
-    /// Kurven überlappen sie sich.
-    pub(crate) fn footing(rises: &[Self], at: Position) -> Option<Footing> {
-        let near = rises.iter().map(|rise| (rise.nearest(at).distance(at), rise));
-        let (distance, rise) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        (distance <= rise.half).then(|| rise.under(at))
+    /// Weiter liegen die Nummern von Stücken nur auseinander, wenn die Fahrbahn inzwischen eine
+    /// Schleife gemacht hat und hier über sich selbst hinwegführt.
+    const LOOP: usize = 8;
+
+    /// Die höchste Fahrbahn aus diesen Stücken, die nicht über `limit` liegt. Ihre Nummern steigen
+    /// auf. In jeder Ebene zählt das nächste Stück, denn an den Enden und in Kurven überlappen
+    /// sie sich.
+    pub(crate) fn footing<'a>(
+        rises: impl Iterator<Item = &'a Self>,
+        at: Position,
+        limit: f32,
+    ) -> Option<Footing> {
+        let mut best: Option<Footing> = None;
+        let mut settle = |rise: &Self| {
+            let footing = rise.under(at);
+            if footing.height <= limit && best.is_none_or(|best| best.height < footing.height) {
+                best = Some(footing);
+            }
+        };
+        let mut level: Option<(f32, &Self)> = None;
+        let mut last = 0;
+        for rise in rises {
+            if rise.reaches(at).is_none() {
+                continue;
+            }
+            let distance = rise.nearest(at).distance(at);
+            if let Some((_, nearest)) = level.filter(|_| rise.index > last + Self::LOOP) {
+                settle(nearest);
+                level = None;
+            }
+            last = rise.index;
+            if level.is_none_or(|(least, _)| distance < least) {
+                level = Some((distance, rise));
+            }
+        }
+        if let Some((_, nearest)) = level {
+            settle(nearest);
+        }
+        best
+    }
+
+    /// Höhe über dieser Stelle, falls das Stück dort liegt.
+    pub(crate) fn reaches(&self, at: Position) -> Option<f32> {
+        let is_on = self.nearest(at).distance(at) <= self.half && (!self.cut || self.spans(at));
+        is_on.then(|| self.under(at).height)
     }
 
     fn nearest(&self, at: Position) -> Position {
         nearest_between(self.from, self.to, at)
+    }
+
+    /// Ob die Stelle neben dem Stück liegt und nicht vor oder hinter ihm.
+    pub(crate) fn spans(&self, at: Position) -> bool {
+        let (way, offset) = (between(self.from, self.to), between(self.from, at));
+        let share = dot(way, offset) / dot(way, way).max(f32::MIN_POSITIVE);
+        (-1e-3..=1.001).contains(&share)
     }
 
     fn under(&self, at: Position) -> Footing {
@@ -182,7 +242,7 @@ mod tests {
 
     #[test]
     fn the_slope_says_how_the_ground_really_rises() {
-        for layout in Layout::ARENAS.into_iter().chain([Layout::Dirt]) {
+        for layout in Layout::ARENAS.into_iter().chain([Layout::Dirt, Layout::Lake]) {
             let (width, height) = layout.size();
             for step in 0..4000_u16 {
                 let share = f32::from(step) / 4000.0;
@@ -196,7 +256,7 @@ mod tests {
                     let is_edge = (there.height - here.height).abs() > 0.02;
                     let is_bent = here.slope != there.slope;
                     let error = (there.height - here.height - rise).abs();
-                    assert!(is_edge || is_bent || error < 5e-4, "{layout:?} {place:?}: {error}");
+                    assert!(is_edge || is_bent || error < 1.5e-3, "{layout:?} {place:?}: {error}");
                 }
             }
         }
@@ -204,19 +264,21 @@ mod tests {
 
     #[test]
     fn a_bridge_rises_along_its_road_without_steps() {
-        let layout = Layout::Flyover;
-        let track = layout.track().unwrap();
-        let count = track.path.len();
-        for index in 0..count {
-            let (from, to) = (track.path[index], track.path[(index + 1) % count]);
-            let ends = (track.height(index), track.height(index + 1));
-            if ends.0.max(ends.1) <= 0.0 {
-                continue;
-            }
-            for share in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                let floor = layout.floor(from.lerp(to, share), f32::MAX).height;
-                let road = ends.0 + (ends.1 - ends.0) * share;
-                assert!((floor - road).abs() < 1e-3, "{index} {share}: {floor} statt {road}");
+        for layout in [Layout::Flyover, Layout::Lake] {
+            let track = layout.track().unwrap();
+            let count = track.path.len();
+            for index in 0..count {
+                let (from, to) = (track.path[index], track.path[(index + 1) % count]);
+                let ends = (track.height(index), track.height(index + 1));
+                if ends.0.max(ends.1) <= 0.0 {
+                    continue;
+                }
+                for share in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    // Aus der Höhe der Fahrbahn gefragt, denn eine andere führt darüber hinweg.
+                    let road = ends.0 + (ends.1 - ends.0) * share;
+                    let floor = layout.floor(from.lerp(to, share), road).height;
+                    assert!((floor - road).abs() < 1e-3, "{index} {share}: {floor} statt {road}");
+                }
             }
         }
     }

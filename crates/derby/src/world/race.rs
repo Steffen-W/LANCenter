@@ -2,7 +2,7 @@
 
 use super::{Player, TICK_RATE, World};
 use crate::{
-    Body, CHASERS_TICKS, Dents, FULL_HEALTH, MAX_PROPS, Phase, PropKind, Track,
+    Body, CHASERS_TICKS, Dents, FULL_HEALTH, MAX_PROPS, Phase, PropKind, Track, WATER_LEVEL,
     contact::{car_touches_round, cars_touch},
     world::props::Item,
 };
@@ -11,6 +11,10 @@ use crate::{
 pub(super) const REPAIR_TICKS: u16 = 2 * TICK_RATE as u16;
 /// So lange muss die Taste gehalten werden, damit niemand aus Versehen zurückgesetzt wird (0,5 s).
 pub(super) const RESET_TICKS: u16 = TICK_RATE as u16 / 2;
+/// So lange liegt ein Auto im See, bevor es herausgezogen wird (1,2 s), und so tief muss es dafür
+/// eingetaucht sein. Am Ufer kommt es noch von selbst heraus.
+const SUNKEN_TICKS: u16 = TICK_RATE as u16 * 6 / 5;
+const SUNKEN: f32 = WATER_LEVEL - 0.4;
 /// Hindernisse je Strecke: Art, Anzahl der Gruppen und Größe jeder Gruppe.
 const GROUPS: [(PropKind, u8, u8); 3] =
     [(PropKind::Barrel, 7, 1), (PropKind::Crate, 6, 2), (PropKind::Tyres, 6, 2)];
@@ -74,7 +78,7 @@ impl World {
     }
 
     /// Setzt Wracks nach einer Pause an ihr letztes Tor, wo gerade Platz ist, und ebenso jeden,
-    /// der darum bittet. Wer noch durch kein Tor fuhr, kommt an seinen Startplatz: Auf der
+    /// der darum bittet oder im See versunken ist. Wer noch durch kein Tor fuhr, kommt an seinen Startplatz: Auf der
     /// Linie zählte das erste Tor nicht mehr, und davor wäre es ein Vorsprung.
     fn repair(&mut self, track: &Track) {
         let mut due = Vec::new();
@@ -83,7 +87,10 @@ impl World {
                 player.repair = player.repair.saturating_sub(1);
             }
             let asks = player.car.drives() && player.reset == RESET_TICKS;
-            if asks || player.wrecked && player.repair == 0 {
+            let is_sunken = player.car.body.height < SUNKEN;
+            player.sunken = if is_sunken { player.sunken.saturating_add(1) } else { 0 };
+            let drowns = player.car.drives() && player.sunken >= SUNKEN_TICKS;
+            if asks || drowns || player.wrecked && player.repair == 0 {
                 due.push((player.car.id, player.car.gates, player.car.class));
             }
         }
@@ -159,7 +166,7 @@ impl Player {
 
     /// Stellt das Auto stehend hierher. Erst wer loslässt, kann erneut darum bitten.
     fn put_back(&mut self, body: Body) {
-        (self.car.body, self.before) = (body, body.position);
+        (self.car.body, self.before, self.sunken) = (body, body.position, 0);
         if self.reset > 0 {
             self.reset = RESET_TICKS + 1;
         }
