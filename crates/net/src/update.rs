@@ -34,7 +34,7 @@ use crate::{
     endpoint::connect,
     group::Dialed,
     invite::Secret,
-    protocol::{CloseCode, HANDSHAKE_TIMEOUT, RejectReason, read_frame, write_frame},
+    protocol::{CloseCode, HANDSHAKE_TIMEOUT, RejectReason, read_frame, write_frame, write_last},
 };
 
 /// Darf sich nie ändern, ebenso wenig wie die Nachrichten in dieser Datei.
@@ -275,22 +275,26 @@ impl UpdateService {
         .await?;
 
         if request.secret != reception.secret {
-            answer(connection, &mut send, Answer::InvalidInvite).await?;
+            write_last(connection, &mut send, &Answer::InvalidInvite).await.map_err(interrupted)?;
             return Ok(None);
         }
         match request.intent {
             Intent::Introduce { version, contact } => {
                 let (own, name) = (reception.release.version, reception.name.clone());
-                answer(connection, &mut send, Answer::Version { version: own, name }).await?;
+                write_last(connection, &mut send, &Answer::Version { version: own, name })
+                    .await
+                    .map_err(interrupted)?;
                 Ok((contact.id() == connection.remote_id()).then_some((contact, version)))
             }
             Intent::Fetch => {
                 let Some(bundle) = reception.release.bundle() else {
-                    answer(connection, &mut send, Answer::Unavailable).await?;
+                    write_last(connection, &mut send, &Answer::Unavailable)
+                        .await
+                        .map_err(interrupted)?;
                     return Ok(None);
                 };
                 let Ok(_upload) = self.uploads.try_acquire() else {
-                    answer(connection, &mut send, Answer::Busy).await?;
+                    write_last(connection, &mut send, &Answer::Busy).await.map_err(interrupted)?;
                     return Ok(None);
                 };
                 drop(permit);
@@ -300,19 +304,6 @@ impl UpdateService {
             }
         }
     }
-}
-
-/// Schickt eine kurze Antwort und wartet, bis sie angekommen ist.
-async fn answer(
-    connection: &Connection,
-    send: &mut SendStream,
-    answer: Answer,
-) -> Result<(), UpdateError> {
-    write_frame(send, &answer).await.map_err(interrupted)?;
-    send.finish().ok();
-    // Der Empfänger schließt, sobald er die Antwort gelesen hat.
-    timeout(Duration::from_secs(3), connection.closed()).await.ok();
-    Ok(())
 }
 
 /// Schickt das ganze Paket und wartet, bis der Empfänger es bestätigt.

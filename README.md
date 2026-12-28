@@ -49,6 +49,26 @@ Der Code gilt, solange es die Gruppe gibt, und enthält IP-Adressen. Er gehört 
 nur in private Kanäle. Mitglieder lassen sich nicht aussperren: Wer jemanden nicht mehr
 dabeihaben will, erstellt eine neue Gruppe.
 
+### Dateien teilen
+
+Dateien und Ordner einfach ins Fenster ziehen, auch mitten im Spiel, oder in der Gruppe mit
+Strg+V einfügen. Alle in der Gruppe sehen das Angebot unter **„Dateien“** und holen es mit
+**„Laden“**. Es landet im Ordner `LANCenter` unter den eigenen Downloads; vorhandene Dateien
+werden nie überschrieben.
+
+- Der Inhalt bleibt auf dem Rechner, der ihn anbietet, und wird erst beim Laden gelesen. Wer
+  anbietet, muss also online bleiben und darf die Dateien so lange nicht ändern.
+- Reißt die Verbindung ab, etwa im Zug, wartet der Download und macht von selbst an derselben
+  Stelle weiter. „Abbrechen“ löscht, was schon da ist.
+- Auch nach einem Neustart des Programms geht es von selbst weiter. Dabei zählt, was sicher auf
+  der Festplatte liegt; bei sehr vielen kleinen Dateien kann ein Teil noch einmal kommen. Hat der
+  Anbieter neu gestartet, muss er dasselbe noch einmal anbieten.
+- Während des Ladens zeigt ein Verlauf die Geschwindigkeit der letzten zwei Minuten. Gelbe
+  Striche sind Sekunden, in denen nichts ankam.
+- Ein laufendes Echtzeitspiel hat Vorrang: Steigt sein Ping, werden Übertragungen auf diesem
+  Rechner langsamer. Mehr als 2 MB/s nutzen sie währenddessen nie.
+- Jedes Mitglied kann bis zu 8 Angebote machen. Verknüpfungen (Symlinks) werden ausgelassen.
+
 ### Das Menü im Spiel
 
 **Esc** öffnet in jedem Spiel dasselbe Menü: Anleitung, Lautstärke und „Spiel verlassen“, dazu,
@@ -65,6 +85,7 @@ keine Eingaben an.
 | Eingabe, Leertaste | auslösen |
 | Strg+V im Startmenü | mit kopiertem Code beitreten |
 | Strg+C in der Gruppe | Einladung kopieren |
+| Strg+V in der Gruppe | kopierte Dateien und Ordner anbieten |
 | Esc im Spiel | Menü öffnen, darin eine Ebene zurück |
 
 Auf dem Mac gilt Cmd statt Strg.
@@ -186,11 +207,15 @@ cargo test --workspace
 | `arena` | Regeln und Bots der Bombenarena; ohne Netz und Grafik |
 | `scrapyard` | Regeln der Schrottwache; ohne Netz und Grafik |
 | `derby` | Fahrphysik, Strecken, Regeln und Bots von Blechschaden und Blechrennen; ohne Netz und Grafik |
-| `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates |
+| `files` | Dateien einlesen, in Blöcke packen, Teilstände sichern, Tempo messen; ohne Netz und Grafik |
+| `net` | Gruppe, Verbindungen, Einladungen, LAN-Suche, Übertragung von Updates und Dateien |
 | `update` | signiertes Paketformat, Prüfung und Installation |
 | `client` | Oberfläche |
 | `headless` | Testspieler für die Kommandozeile |
 | `release` | Werkzeug zum Signieren |
+
+`vendor/miniquad` ist eine Kopie der Fensterbibliothek mit kleinen Korrekturen beim Ablegen von
+Dateien. Was sich gegenüber dem Original unterscheidet, steht in ihrer `README.md`.
 
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 
@@ -203,6 +228,14 @@ Die Testspieler spielen selbst und melden jede Sekunde, wie es steht und was ank
 Mit `--chess` ziehen sie zufällig; `--moves=e7e5,g8f6` gibt die ersten eigenen Züge vor,
 um eine bestimmte Stellung zu erreichen. Mit `--ludo` beginnt der Testspieler das
 Würfelrennen, sobald jemand mitspielt und einige Sekunden lang niemand mehr dazukam.
+
+Auch Übertragungen lassen sich so messen. `--fetch` lädt alles, was angeboten wird, und meldet
+dabei Tempo, Restzeit und Unterbrechungen. Mit `--release` übersetzt, sonst bremst der Rechner:
+
+```sh
+cargo run --release -p lancenter-headless -- create --offer=PFAD
+cargo run --release -p lancenter-headless -- join --fetch=ORDNER CODE
+```
 
 `RUST_LOG=info` oder `RUST_LOG=iroh=debug` zeigt, was im Netzwerk passiert.
 
@@ -326,6 +359,8 @@ Tests mit dem Namen `…never_change…` halten sie fest. Alles andere darf sich
   Gruppen stehen dort jedem offen.
 - Geräteschlüssel und Gruppe liegen im Benutzerordner (unter Linux `~/.config/lancenter`)
   und sind unter Linux und macOS nur für den eigenen Benutzer lesbar.
+- Angebotene Dateien kann jedes Mitglied laden, sonst niemand. Pfade aus dem Netz werden geprüft:
+  Ein Download kann nur in seinen eigenen Ordner schreiben. Vor Schadsoftware schützt das nicht.
 - Wer ein Spiel startet, dessen Rechner entscheidet verbindlich. Mitspieler schicken nur
   Züge und Tastendrücke; ungültige bleiben ohne Wirkung.
 - Der Starter selbst könnte schummeln. Das lässt sich ohne neutralen Server nicht

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     contact::Contact,
+    files::Offer,
     invite::Secret,
     matches::{MatchId, MatchInfo},
 };
@@ -46,7 +47,7 @@ pub(crate) enum CloseCode {
     ProtocolViolation = 3,
     /// Es gibt eine neuere Verbindung zwischen denselben Mitgliedern.
     Replaced = 4,
-    /// Update vollständig übertragen und geprüft.
+    /// Update oder Dateien vollständig übertragen.
     Delivered = 5,
 }
 
@@ -149,6 +150,8 @@ pub(crate) enum Message {
     Request { id: MatchId, request: Request },
     /// Es gibt keinen freien Platz mehr.
     Refused(MatchId),
+    /// Alle Dateien, die der Absender gerade anbietet.
+    Offers(Vec<Offer>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +246,19 @@ pub(crate) async fn write_frame<T: Serialize>(
     send_frame(stream, &encode_frame(message)?).await
 }
 
+/// Schickt eine letzte Nachricht und wartet, bis sie angekommen ist.
+pub(crate) async fn write_last<T: Serialize>(
+    connection: &Connection,
+    stream: &mut SendStream,
+    message: &T,
+) -> io::Result<()> {
+    write_frame(stream, message).await?;
+    stream.finish().ok();
+    // Der Empfänger schließt, sobald er sie gelesen hat.
+    tokio::time::timeout(Duration::from_secs(3), connection.closed()).await.ok();
+    Ok(())
+}
+
 /// Liest eine Nachricht. Nicht abbruchsicher: nach einem Abbruch darf derselbe
 /// Stream nicht weiter gelesen werden.
 pub(crate) async fn read_frame<T: DeserializeOwned>(stream: &mut RecvStream) -> io::Result<T> {
@@ -270,6 +286,7 @@ mod tests {
     use super::*;
     use crate::{
         contact::{MAX_ADDRESSES, MAX_RELAY_URL, usable},
+        files::{MAX_OFFERS, OfferName},
         group::MAX_LINKED,
     };
 
@@ -303,6 +320,15 @@ mod tests {
         };
         let contacts = std::iter::repeat_with(longest).take(MAX_LINKED + 1).collect();
         assert!(encode_frame(&Message::Contacts(contacts)).unwrap().len() > MAX_FRAME / 2);
+    }
+
+    #[test]
+    fn even_the_longest_offers_fit_into_a_frame() {
+        let id = postcard::from_bytes(&[0xff; 32]).unwrap();
+        let name = OfferName::from("\u{1f3ae}".repeat(1000));
+        let offer = Offer { id, name, files: u32::MAX, bytes: u64::MAX };
+        let offers = Message::Offers(vec![offer; MAX_OFFERS]);
+        assert!(encode_frame(&offers).unwrap().len() < MAX_FRAME / 4);
     }
 
     #[test]

@@ -35,6 +35,12 @@ pub(crate) fn is_for_someone_else(incoming: &Incoming, own: EndpointId) -> bool 
     alpns.flatten().any(|alpn| names_someone_else(&alpn, own))
 }
 
+/// Ob das Gegenüber dieses Protokoll sprechen möchte.
+pub(crate) fn offers(incoming: &Incoming, wanted: &[u8]) -> bool {
+    let alpns = incoming.decrypt().and_then(|initial| initial.alpns());
+    alpns.is_some_and(|alpns| alpns.flatten().any(|alpn| *alpn == *wanted))
+}
+
 fn names_someone_else(alpn: &[u8], own: EndpointId) -> bool {
     alpn.strip_prefix(PREFIX)
         .and_then(|rest| rest.split_first_chunk())

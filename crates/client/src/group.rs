@@ -10,6 +10,7 @@ use lancenter_update::{StagedUpdate, Version};
 use macroquad::prelude::*;
 
 use crate::{
+    files::Files,
     games::{
         arena::Arena,
         chess::ChessScreen,
@@ -22,11 +23,13 @@ use crate::{
     guide::guide,
     scene::palette::{FIELD, GOOD, MUTED, TEXT, WARNING},
     settings::Settings,
-    ui::{Align, CONFIRM_SECONDS, Ui, presence_text, shortcut},
+    ui::{Align, CONFIRM_SECONDS, SURFACE, Ui, presence_text, shortcut},
     version_label,
 };
 
 const NOTICE_SECONDS: f64 = 8.0;
+/// So lange nach einer Übertragung wartet ein Update, falls es gleich weitergeht.
+const TRANSFER_GRACE: f64 = 10.0;
 const COPY_SECONDS: f64 = 4.0;
 const COPY_DELAY: f64 = 0.1;
 /// Pause, bevor ein gescheitertes Update ohne Nachfrage erneut beginnt.
@@ -58,6 +61,13 @@ pub(crate) struct GroupScreen {
     watching: Option<MatchKey>,
     /// Spiel, dessen Anleitung offen ist.
     explained: Option<GameKind>,
+    files: Files,
+    /// Ob die Ansicht mit den Dateien offen ist.
+    sharing: bool,
+    /// Wann zuletzt Dateien abgelegt wurden.
+    dropped_at: Option<f64>,
+    /// Wann zuletzt Dateien übertragen wurden.
+    transferred_at: Option<f64>,
     transfer: Option<Transfer>,
     /// Wann das letzte Update begonnen hat.
     fetched_at: f64,
@@ -85,6 +95,10 @@ impl GroupScreen {
             pause: Pause::default(),
             watching: None,
             explained: None,
+            files: Files::new(),
+            sharing: false,
+            dropped_at: None,
+            transferred_at: None,
             transfer: None,
             fetched_at: 0.0,
             copied: None,
@@ -132,9 +146,26 @@ impl GroupScreen {
         self.watching = watched;
         // Entwicklungsstände gehen vor: Wer den neuen hat, spielt ohnehin nicht mehr mit.
         let newer = newest(&view.members, self.own);
-        let unasked = newer.is_some_and(|(_, version)| version.updates_unasked(self.own));
-        if let Some(key) = view.playing.or(watched).filter(|_| !unasked) {
+        // Der Neustart würde aber jeden Download und jede Weitergabe abbrechen.
+        // Zwischen zwei Verbindungen ist kurz keiner dabei, daher die Frist.
+        if self.files.is_loading() || view.is_uploading() {
+            self.transferred_at = Some(get_time());
+        }
+        let transferring =
+            self.transferred_at.is_some_and(|since| get_time() - since < TRANSFER_GRACE);
+        let unasked =
+            !transferring && newer.is_some_and(|(_, version)| version.updates_unasked(self.own));
+        let played = view.playing.or(watched).filter(|_| !unasked);
+        self.files.resume(&self.group, &view);
+        self.collect_dropped(played.is_some(), clipboard);
+        if let Some(key) = played {
             self.play(ui, settings, &view, key);
+            // Über dem Spiel stört nur, was man gerade selbst ausgelöst hat.
+            if self.dropped_at.is_some_and(|since| get_time() - since < NOTICE_SECONDS)
+                && let Some(notice) = self.notice(&view)
+            {
+                ui.outlined_text(notice, vec2(SURFACE.x / 2.0, 700.0), 16.0, WARNING);
+            }
             return None;
         }
         self.arena = None;
@@ -147,8 +178,36 @@ impl GroupScreen {
             }
             return None;
         }
+        // Ein Update ohne Nachfrage zeigt seinen Fortschritt in der Gruppe.
+        if self.sharing && !unasked {
+            let (visible, notice) = (settings.visible_in_lan, self.notice(&view));
+            self.sharing = !self.files.show(ui, &self.group, &view, visible, notice);
+            return None;
+        }
         ui.scene("Gruppe");
-        self.lobby(ui, &view, newer, clipboard)
+        self.lobby(ui, &view, newer, transferring, clipboard)
+    }
+
+    /// Bietet an, was ins Fenster gezogen oder mit Strg+V eingefügt wurde.
+    fn collect_dropped(&mut self, playing: bool, clipboard: &mut Option<Clipboard>) {
+        let mut paths: Vec<_> =
+            get_dropped_files().into_iter().filter_map(|file| file.path).collect();
+        if !playing
+            && shortcut(KeyCode::V)
+            && let Some(copied) = clipboard.as_mut().and_then(|c| c.get().file_list().ok())
+        {
+            paths.extend(copied);
+        }
+        if paths.is_empty() {
+            return;
+        }
+        tracing::info!(count = paths.len(), "Dateien abgelegt");
+        self.group.offer(paths);
+        self.dropped_at = Some(get_time());
+        if !playing {
+            self.explained = None;
+            self.sharing = true;
+        }
     }
 
     fn save(&mut self, view: &GroupView, profile: &Profile) {
@@ -236,6 +295,7 @@ impl GroupScreen {
         ui: &Ui,
         view: &GroupView,
         newer: Option<(&Member, Version)>,
+        transferring: bool,
         clipboard: &mut Option<Clipboard>,
     ) -> Option<Outcome> {
         ui.text("Deine Gruppe", 40.0, 66.0, 34.0, TEXT, Align::Left);
@@ -245,17 +305,23 @@ impl GroupScreen {
         self.members(ui, view);
 
         ui.card(Rect::new(470.0, 130.0, 770.0, 510.0));
-        let (top, outcome) = self.update(ui, view, newer);
+        let (top, outcome) = self.update(ui, view, newer, transferring);
         if outcome.is_some() {
             return outcome;
         }
         self.games(ui, view, top);
 
-        self.notice(ui, view);
+        if let Some(notice) = self.notice(view) {
+            ui.text(notice, 760.0, 688.0, 18.0, WARNING, Align::Center);
+        }
         let version = format!("Version {}", version_label());
         ui.text(&version, 1240.0, 700.0, 14.0, MUTED, Align::Right);
         let asked = self.leave_asked.is_some_and(|since| get_time() - since < CONFIRM_SECONDS);
-        let label = if asked { "Wirklich verlassen?" } else { "Gruppe verlassen" };
+        let label = match asked {
+            true if transferring => "Übertragung läuft!",
+            true => "Wirklich verlassen?",
+            false => "Gruppe verlassen",
+        };
         if ui.button(Rect::new(40.0, 660.0, 230.0, 42.0), label, true) {
             if asked {
                 return Some(Outcome::Left);
@@ -301,13 +367,17 @@ impl GroupScreen {
         const CELL: Vec2 = Vec2::new(360.0, 52.0);
         const GAP: f32 = 6.0;
         ui.text("Spiel starten", 490.0, top + 34.0, 17.0, MUTED, Align::Left);
-        for (index, kind) in GameKind::ALL.into_iter().enumerate() {
+        let cell = |index: usize, name: &str, summary: &str, color| {
             let x = 490.0 + (index % COLUMNS) as f32 * (CELL.x + GAP);
             let y = top + 48.0 + (index / COLUMNS) as f32 * (CELL.y + GAP);
-            let guide = guide(kind);
             ui.panel(Rect::new(x, y, CELL.x, CELL.y), FIELD);
-            ui.text(guide.name, x + 14.0, y + 22.0, 18.0, TEXT, Align::Left);
-            ui.text(guide.summary, x + 14.0, y + 43.0, 12.0, MUTED, Align::Left);
+            ui.text(name, x + 14.0, y + 22.0, 18.0, TEXT, Align::Left);
+            ui.text(summary, x + 14.0, y + 43.0, 12.0, color, Align::Left);
+            (x, y)
+        };
+        for (index, kind) in GameKind::ALL.into_iter().enumerate() {
+            let guide = guide(kind);
+            let (x, y) = cell(index, guide.name, guide.summary, MUTED);
             if ui.link(x + 172.0, y + 22.0, "Anleitung") {
                 self.explained = Some(kind);
             }
@@ -316,7 +386,15 @@ impl GroupScreen {
             }
         }
 
-        let rows = GameKind::ALL.len().div_ceil(COLUMNS) as f32;
+        // Kein Spiel, aber der Platz daneben ist frei.
+        let (summary, active) = self.files.summary(view);
+        let color = if active { GOOD } else { MUTED };
+        let (x, y) = cell(GameKind::ALL.len(), "Dateien", &summary, color);
+        if ui.button(Rect::new(x + 252.0, y + 4.0, 100.0, 26.0), "Öffnen", true) {
+            self.sharing = true;
+        }
+
+        let rows = (GameKind::ALL.len() + 1).div_ceil(COLUMNS) as f32;
         let top = top + 48.0 + rows * (CELL.y + GAP);
         ui.text("Laufende Spiele", 490.0, top + 28.0, 17.0, MUTED, Align::Left);
         if view.matches.is_empty() {
@@ -357,6 +435,7 @@ impl GroupScreen {
         ui: &Ui,
         view: &GroupView,
         newer: Option<(&Member, Version)>,
+        transferring: bool,
     ) -> (f32, Option<Outcome>) {
         const TOP: f32 = 130.0;
         let state = self.transfer.as_ref().map(Transfer::state);
@@ -376,7 +455,8 @@ impl GroupScreen {
             Some(TransferState::Failed(_)) => get_time() - self.fetched_at > RETRY_SECONDS,
             Some(_) => false,
         };
-        let mut fetch = newer.is_some_and(|(_, version)| idle && version.updates_unasked(self.own));
+        let mut fetch = newer
+            .is_some_and(|(_, version)| idle && !transferring && version.updates_unasked(self.own));
         match state {
             None => {
                 if let Some((member, version)) = newer {
@@ -391,6 +471,13 @@ impl GroupScreen {
                 ui.progress(Rect::new(760.0, area.y + 18.0, 440.0, 22.0), done, total);
             }
             Some(TransferState::Received) => {
+                if transferring {
+                    line("Update ist bereit", 32.0, TEXT);
+                    line("Startet neu, sobald keine Dateien mehr übertragen werden", 58.0, MUTED);
+                    if !ui.button(button, "Neu starten", true) {
+                        return (below, None);
+                    }
+                }
                 let update = self.transfer.take().and_then(|transfer| transfer.take_update());
                 let group = view.saved.clone();
                 return (below, update.map(|update| Outcome::Install(update, group)));
@@ -408,15 +495,14 @@ impl GroupScreen {
         (below, None)
     }
 
-    fn notice(&mut self, ui: &Ui, view: &GroupView) {
-        let Some(notice) = &view.notice else { return };
+    /// Die letzte Meldung, solange sie noch neu ist.
+    fn notice<'a>(&mut self, view: &'a GroupView) -> Option<&'a str> {
+        let notice = view.notice.as_ref()?;
         let (_, since) = *match &mut self.notice {
             Some(shown) if shown.0 == notice.number => shown,
             shown => shown.insert((notice.number, get_time())),
         };
-        if get_time() - since < NOTICE_SECONDS {
-            ui.text(&notice.text, 760.0, 688.0, 18.0, WARNING, Align::Center);
-        }
+        (get_time() - since < NOTICE_SECONDS).then_some(notice.text.as_str())
     }
 
     fn invite(&mut self, ui: &Ui, info: &InviteInfo, clipboard: &mut Option<Clipboard>) {

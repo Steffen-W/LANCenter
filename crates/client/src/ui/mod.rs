@@ -497,7 +497,8 @@ impl Ui {
         (base, area.right() - PADDING)
     }
 
-    pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {
+    /// Fortschrittsbalken ohne Beschriftung.
+    pub(crate) fn bar(&self, area: Rect, done: u64, total: u64) {
         let fraction = if total == 0 { 0.0 } else { (done as f64 / total as f64) as f32 };
         let radius = corner(area);
         self.fill(area, radius, [palette::shade(FIELD, 0.85), FIELD]);
@@ -506,6 +507,10 @@ impl Ui {
         if fraction > 0.0 {
             self.fill(Rect { w: width, ..area }, radius, [palette::shade(GOOD, 1.1), GOOD]);
         }
+    }
+
+    pub(crate) fn progress(&self, area: Rect, done: u64, total: u64) {
+        self.bar(area, done, total);
         let label = format!("{:.1} von {:.1} MB", done as f64 / 1e6, total as f64 / 1e6);
         let (x, y) = (area.x + area.w / 2.0, area.y + area.h + 24.0);
         self.text(&label, x, y, 15.0, MUTED, Align::Center);

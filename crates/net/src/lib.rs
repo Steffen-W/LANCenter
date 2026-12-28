@@ -12,6 +12,7 @@ mod actor;
 mod contact;
 mod dial;
 mod endpoint;
+mod files;
 mod group;
 mod invite;
 mod lan;
@@ -24,15 +25,17 @@ mod update;
 
 use std::{io, sync::Arc, time::Duration};
 
+pub use lancenter_files::{ContentId, HISTORY, Speed, Steadiness};
 use lancenter_update::Release;
 use tokio::runtime::Runtime;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub use contact::SavedGroup;
 pub use endpoint::{NetworkMode, PORT};
+pub use files::{Download, DownloadError, DownloadState, MAX_OFFERS, Offer, OfferName, Progress};
 pub use group::{
     EndReason, Entry, Group, GroupConfig, GroupStatus, GroupView, InviteInfo, MAX_MEMBERS,
-    MatchKey, Member, MemberId, Notice, Presence, Reachability,
+    MatchKey, Member, MemberId, Notice, OfferInfo, Presence, Reachability,
 };
 pub use invite::{Invite, InviteError};
 pub use lan::{LanBrowser, LanGroup};

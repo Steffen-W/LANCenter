@@ -5,10 +5,12 @@
 mod arena;
 mod chess;
 mod derby;
+mod files;
 mod ludo;
 mod scrapyard;
 
 use std::{
+    path::PathBuf,
     process::ExitCode,
     sync::{
         Arc,
@@ -41,6 +43,8 @@ Aufruf:
   --chess       selbst Schach starten
   --ludo        selbst das Würfelrennen starten und beginnen, sobald jemand mitspielt
   --moves=ZÜGE  Schach: zuerst diese eigenen Züge spielen, etwa e7e5,g8f6,e7e8q
+  --offer=PFAD  Datei oder Ordner anbieten, mehrfach möglich
+  --fetch=ORDNER  alles, was andere anbieten, in diesen Ordner laden
   --name=NAME   Name des Testspielers";
 
 fn main() -> ExitCode {
@@ -66,6 +70,7 @@ struct Options {
     start: Option<GameKind>,
     name: PlayerName,
     script: chess::Script,
+    courier: files::Courier,
 }
 
 fn run() -> Result<(), String> {
@@ -75,6 +80,7 @@ fn run() -> Result<(), String> {
         start: None,
         name: "Testspieler".into(),
         script: chess::Script::default(),
+        courier: files::Courier::default(),
     };
     let mut words = Vec::new();
     for argument in std::env::args().skip(1) {
@@ -90,6 +96,13 @@ fn run() -> Result<(), String> {
             "--ludo" => options.start = Some(GameKind::Board(BoardKind::Ludo)),
             option if option.starts_with("--name=") => {
                 options.name = option.trim_start_matches("--name=").into();
+            }
+            option if option.starts_with("--offer=") => {
+                options.courier.offer.push(option.trim_start_matches("--offer=").into());
+            }
+            option if option.starts_with("--fetch=") => {
+                let folder = PathBuf::from(option.trim_start_matches("--fetch="));
+                options.courier.fetch = Some(folder);
             }
             option if option.starts_with("--moves=") => {
                 options.script = chess::Script::parse(option.trim_start_matches("--moves="));
@@ -118,7 +131,7 @@ fn run() -> Result<(), String> {
         visible_in_lan: options.visible,
         entry,
     });
-    let result = Bot::new(group, options.start, options.script).run();
+    let result = Bot::new(group, options.start, options.script, options.courier).run();
     net.shutdown();
     result
 }
@@ -143,6 +156,7 @@ struct Bot {
     group: Group,
     start: Option<GameKind>,
     script: chess::Script,
+    courier: files::Courier,
     gathering: ludo::Gathering,
     arena: Option<Session<arena::Pilot, lancenter_arena::Predictor>>,
     scrapyard: Option<Session<scrapyard::Pilot, lancenter_scrapyard::Predictor>>,
@@ -177,11 +191,17 @@ impl<Pilot: Default, Predictor: Default> Session<Pilot, Predictor> {
 }
 
 impl Bot {
-    fn new(group: Group, start: Option<GameKind>, script: chess::Script) -> Self {
+    fn new(
+        group: Group,
+        start: Option<GameKind>,
+        script: chess::Script,
+        courier: files::Courier,
+    ) -> Self {
         Self {
             group,
             start,
             script,
+            courier,
             gathering: ludo::Gathering::default(),
             arena: None,
             scrapyard: None,
@@ -209,6 +229,7 @@ impl Bot {
             }
             if view.status == GroupStatus::Active {
                 self.play(&view, tick);
+                self.courier.work(&self.group, &view);
             }
             if tick.is_multiple_of(TICK_RATE) {
                 self.report(&view);
@@ -354,6 +375,7 @@ impl Bot {
                 }
             });
         println!("{:?} | {} | {}", view.status, members.join(" "), game.unwrap_or_default());
+        self.courier.report(view);
     }
 }
 

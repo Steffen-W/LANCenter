@@ -6,6 +6,7 @@
 
 use std::{
     fmt,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use std::{
 use iroh::{EndpointId, endpoint::Connection};
 use lancenter_arena as arena;
 use lancenter_derby as derby;
+use lancenter_files::{ContentId, ScanError, Source};
 use lancenter_games::Move;
 use lancenter_realtime::Level;
 use lancenter_scrapyard as scrapyard;
@@ -25,6 +27,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use crate::{
     GameKind, Identity, Invite, NetworkMode, PlayerName, SavedGroup, Transfer,
     contact::Contact,
+    files::{self, Download, DownloadDriver, Offer},
     link::{Departure, LinkInfo, Streams},
     matches::{MatchId, MatchInfo},
     protocol::{Hello, Message, Packet, RejectReason},
@@ -126,6 +129,15 @@ pub struct MatchKey {
     pub id: MatchId,
 }
 
+/// Dateien, die ein Mitglied anbietet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferInfo {
+    pub owner: MemberId,
+    pub offer: Offer,
+    /// Wie viele es gerade laden. Das weiß nur, wer es anbietet.
+    pub takers: usize,
+}
+
 /// Meldung für die Oberfläche. Die Nummer unterscheidet gleichlautende.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -144,6 +156,10 @@ pub struct GroupView {
     /// Spiel, an dem man teilnimmt. Kurz nach dem Beitritt steht man dort
     /// eventuell noch nicht unter den Mitspielern.
     pub playing: Option<MatchKey>,
+    /// Eigene Angebote zuerst.
+    pub offers: Vec<OfferInfo>,
+    /// Abgelegte Dateien werden noch eingelesen.
+    pub scanning: bool,
     pub invite: Option<InviteInfo>,
     /// Zum Speichern; `None`, solange noch kein Beitritt gelungen ist.
     pub saved: Option<SavedGroup>,
@@ -153,6 +169,15 @@ pub struct GroupView {
 impl GroupView {
     pub fn match_info(&self, key: MatchKey) -> Option<&MatchInfo> {
         self.matches.iter().find(|(other, _)| *other == key).map(|(_, info)| info)
+    }
+
+    pub fn offer(&self, owner: MemberId, id: ContentId) -> Option<&OfferInfo> {
+        self.offers.iter().find(|info| info.owner == owner && info.offer.id == id)
+    }
+
+    /// Ob gerade jemand eigene Dateien lädt.
+    pub fn is_uploading(&self) -> bool {
+        self.offers.iter().any(|info| info.takers > 0)
     }
 
     pub fn member(&self, id: MemberId) -> Option<&Member> {
@@ -173,6 +198,14 @@ pub(crate) enum Command {
     Abort,
     Forget(MemberId),
     FetchUpdate(MemberId, TransferDriver),
+    Offer(Vec<PathBuf>),
+    Withdraw(ContentId),
+    Download {
+        owner: MemberId,
+        id: ContentId,
+        folder: PathBuf,
+        driver: DownloadDriver,
+    },
     #[cfg(feature = "test-util")]
     Interrupt,
 }
@@ -298,6 +331,23 @@ impl Group {
         transfer
     }
 
+    /// Bietet Dateien und Ordner zusammen als ein Angebot an. Sie bleiben, wo sie sind.
+    pub fn offer(&self, paths: Vec<PathBuf>) {
+        self.command(Command::Offer(paths));
+    }
+
+    /// Zieht ein eigenes Angebot zurück. Wer es gerade lädt, bekommt den Rest nicht mehr.
+    pub fn withdraw(&self, id: ContentId) {
+        self.command(Command::Withdraw(id));
+    }
+
+    /// Lädt ein Angebot in einen Ordner oder setzt einen früheren Download davon fort.
+    pub fn download(&self, owner: MemberId, id: ContentId, folder: PathBuf) -> Download {
+        let (download, driver) = files::channel();
+        self.command(Command::Download { owner, id, folder, driver });
+        download
+    }
+
     /// Kappt alle Verbindungen, als wäre das Netzwerk kurz ausgefallen.
     #[cfg(feature = "test-util")]
     pub fn interrupt(&self) {
@@ -330,6 +380,8 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
         members: vec![Member { id: me, name, presence: Presence::Me }],
         matches: Vec::new(),
         playing: None,
+        offers: Vec::new(),
+        scanning: false,
         invite: None,
         saved: None,
         notice: None,
@@ -381,6 +433,8 @@ pub(crate) enum Event {
         contact: Contact,
         version: Version,
     },
+    /// Abgelegte Dateien sind eingelesen.
+    Scanned(Result<Source, ScanError>),
     Message {
         peer: MemberId,
         number: u64,

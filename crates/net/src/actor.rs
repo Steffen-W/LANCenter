@@ -6,11 +6,13 @@
 
 use std::{
     collections::BTreeMap,
+    io,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use iroh::{Endpoint, Watcher, endpoint::Connection};
+use lancenter_files::{ScanError, Source};
 use lancenter_realtime::TICK_RATE;
 use lancenter_update::{Release, Version};
 use tokio::sync::{mpsc, watch};
@@ -21,15 +23,16 @@ use crate::{
     contact::{Contact, is_public},
     dial::{self, Reception},
     endpoint::{bind, local_port, primary_address},
+    files::{self, DownloadError, Files, Job, MAX_OFFERS, Offer, Refusal, Route},
     group::{
         Command, Dialed, Driver, EndReason, Entry, Event, GroupConfig, GroupStatus, GroupView,
-        InviteInfo, MAX_LINKED, MAX_MEMBERS, MatchKey, Member, MemberId, Notice, Presence,
-        Reachability,
+        InviteInfo, MAX_LINKED, MAX_MEMBERS, MatchKey, Member, MemberId, Notice, OfferInfo,
+        Presence, Reachability,
     },
     invite::Secret,
     lan,
     link::{Departure, Link, LinkInfo, Streams, encode},
-    matches::{Hosted, MatchInfo, Outcome, RESERVATION},
+    matches::{Hosted, MatchInfo, Outcome, RESERVATION, Seat},
     protocol::{CloseCode, Hello, Message, Packet, RejectReason, Reply, Request},
     update::{self, UpdateError, UpdateService},
 };
@@ -57,7 +60,13 @@ struct Peer {
     lost: Option<Instant>,
     version: Option<Version>,
     path: Option<LinkInfo>,
+    /// Kürzester Ping auf diesem Weg, also ohne Stau.
+    calm: Option<Duration>,
     hosted: Option<MatchInfo>,
+    /// Bleiben bei einem Abbruch stehen, damit Downloads danach weitergehen.
+    offers: Vec<Offer>,
+    /// Für Downloads von diesem Mitglied.
+    route: watch::Sender<Route>,
     /// Seit dem Verbinden kam noch keine Nachricht über sein Spiel.
     fresh: bool,
     dial: Dial,
@@ -74,6 +83,7 @@ struct Dial {
 
 impl Peer {
     fn new(contact: Contact, known: bool) -> Self {
+        let route = watch::Sender::new(Route { addr: contact.addr.clone(), link: None });
         Self {
             contact,
             known,
@@ -81,7 +91,10 @@ impl Peer {
             lost: None,
             version: None,
             path: None,
+            calm: None,
             hosted: None,
+            offers: Vec::new(),
+            route,
             fresh: true,
             dial: Dial { running: false, next: Instant::now(), failures: 0, insist: false },
         }
@@ -116,6 +129,9 @@ struct Actor {
     peers: BTreeMap<MemberId, Peer>,
     hosted: Option<Hosted>,
     playing: Option<MatchKey>,
+    files: Arc<Files>,
+    /// So oft werden gerade abgelegte Dateien eingelesen.
+    scans: usize,
     invite: Option<InviteInfo>,
     notice: Option<Notice>,
     links: u64,
@@ -173,11 +189,13 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
         lan::announce(&endpoint, config.visible_in_lan, release.version, secret, &config.name);
     let (events, incoming) = mpsc::channel(256);
     let tasks = TaskTracker::new();
+    let files = Arc::new(Files::new(release.version, secret));
     let reception = Arc::new(Reception {
         release: release.clone(),
         name: config.name.clone(),
         secret,
         updates: UpdateService::default(),
+        files: files.clone(),
         events: events.clone(),
         cancel: driver.cancel.clone(),
     });
@@ -200,6 +218,8 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
         peers,
         hosted: None,
         playing: None,
+        files,
+        scans: 0,
         invite: None,
         notice: None,
         links: 0,
@@ -273,6 +293,7 @@ impl Actor {
                 _ = housekeeping.tick() => self.housekeeping(),
             };
             if changed {
+                self.inform_transfers();
                 let view = self.view();
                 driver.view.send_if_modified(|current| {
                     let changed = **current != view;
@@ -301,6 +322,7 @@ impl Actor {
             }
             Event::Dialed { peer, result } => self.dialed(peer, result),
             Event::OtherVersion { contact, version } => self.other_version(contact, version),
+            Event::Scanned(result) => self.scanned(result),
             Event::Packet { peer, number, packet } => {
                 if current(&self.peers, peer, number) {
                     self.packet(peer, packet, driver);
@@ -392,6 +414,7 @@ impl Actor {
         self.status = GroupStatus::Active;
         let current = self.hosted.as_ref().map(|hosted| hosted.info.clone());
         self.send(id, &Message::Match(current));
+        self.send(id, &Message::Offers(self.own_offers()));
         self.share_contacts();
     }
 
@@ -435,6 +458,7 @@ impl Actor {
             Departure::Offline | Departure::Left => {
                 let name = peer.contact.name.clone();
                 peer.hosted = None;
+                peer.offers.clear();
                 peer.dial.next = now + LAST_RETRY;
                 if departure == Departure::Left {
                     self.peers.remove(&id);
@@ -574,7 +598,12 @@ impl Actor {
         // Der Ping schwankt ständig; angezeigt werden nur ganze Millisekunden.
         let visible = |path: Option<LinkInfo>| path.map(|p| (p.relayed, p.ping.as_millis()));
         let now = Instant::now();
-        let mut changed = false;
+        let mut changed = self.files.takers_changed();
+        if let Some(problem) = self.files.take_problem() {
+            self.notify(problem);
+            changed = true;
+        }
+        let at_lowest = self.files.is_at_lowest_pace();
         for peer in self.peers.values_mut() {
             let path = peer.link.as_ref().and_then(Link::info);
             if let Some(path) = path
@@ -582,10 +611,17 @@ impl Actor {
             {
                 let ping = path.ping;
                 tracing::info!(peer = %peer.contact, relay = path.relayed, ?ping, "Weg");
+                peer.calm = None;
             }
             changed |= visible(path) != visible(peer.path);
             peer.path = path;
+            if let Some(LinkInfo { ping, .. }) = path {
+                // Bleibt der Ping trotz aller Rücksicht hoch, liegt es nicht an den Übertragungen.
+                let drift = if at_lowest { 1.02 } else { 1.0 };
+                peer.calm = Some(peer.calm.map_or(ping, |calm| calm.mul_f64(drift).min(ping)));
+            }
         }
+        self.protect_game();
         let expired: Vec<_> = self
             .peers
             .iter()
@@ -637,6 +673,12 @@ impl Actor {
             Message::Request { id, request } => {
                 if self.hosted.as_ref().is_some_and(|hosted| hosted.info.id == id) {
                     self.apply(from, &self.name_of(from), request);
+                }
+            }
+            Message::Offers(mut offers) => {
+                offers.truncate(MAX_OFFERS);
+                if let Some(peer) = self.peers.get_mut(&from) {
+                    peer.offers = offers;
                 }
             }
             Message::Refused(id) => {
@@ -780,8 +822,44 @@ impl Actor {
                     transfer,
                 )));
             }
+            Command::Offer(paths) => {
+                self.scans += 1;
+                let events = self.events.clone();
+                self.tasks.spawn(async move {
+                    // Bei großen Ordnern dauert das.
+                    let scan = tokio::task::spawn_blocking(move || Source::scan(&paths));
+                    let result = scan.await.unwrap_or_else(|error| {
+                        tracing::error!(%error, "Einlesen abgestürzt");
+                        Err(ScanError::Read(io::Error::other(
+                            "unerwarteter Fehler, siehe Protokoll",
+                        )))
+                    });
+                    events.send(Event::Scanned(result)).await.ok();
+                });
+            }
+            Command::Withdraw(id) => {
+                self.files.withdraw(id);
+                self.share_offers();
+            }
+            Command::Download { owner, id, folder, driver } => {
+                let Some(peer) = self.peers.get(&owner) else {
+                    return driver.fail(DownloadError::MemberLeft);
+                };
+                let offer = peer.offers.iter().find(|offer| offer.id == id);
+                let job = Job {
+                    endpoint: self.endpoint.clone(),
+                    files: self.files.clone(),
+                    id,
+                    total: offer.map_or(0, |offer| offer.bytes),
+                    folder,
+                    route: peer.route.subscribe(),
+                    cancel: self.cancel.clone(),
+                };
+                self.tasks.spawn(files::download(job, driver));
+            }
             #[cfg(feature = "test-util")]
             Command::Interrupt => {
+                self.files.renew();
                 for link in self.peers.values().filter_map(|peer| peer.link.as_ref()) {
                     link.close(CloseCode::Replaced);
                 }
@@ -805,6 +883,76 @@ impl Actor {
             self.peers.get(&key.starter)?.hosted.as_ref()
         };
         info.filter(|info| info.id == key.id)
+    }
+
+    // ----- Dateien -----
+
+    fn own_offers(&self) -> Vec<Offer> {
+        self.files.offers().into_iter().map(|(offer, _)| offer).collect()
+    }
+
+    fn share_offers(&self) {
+        self.broadcast(&Message::Offers(self.own_offers()));
+    }
+
+    fn scanned(&mut self, result: Result<Source, ScanError>) {
+        self.scans = self.scans.saturating_sub(1);
+        let source = match result {
+            Ok(source) => source,
+            Err(error) => return self.notify(error.to_string()),
+        };
+        let skipped = source.skipped();
+        match self.files.add(source) {
+            Ok(offer) => {
+                let name = offer.name.as_str();
+                self.notify(match skipped {
+                    0 => format!("Du bietest jetzt „{name}“ an"),
+                    1 => format!("Du bietest „{name}“ an, 1 Eintrag ließ sich nicht aufnehmen"),
+                    _ => format!(
+                        "Du bietest „{name}“ an, {skipped} Einträge ließen sich nicht aufnehmen"
+                    ),
+                });
+                self.share_offers();
+            }
+            Err(Refusal::Known) => self.notify("Das bietest du schon an".into()),
+            Err(Refusal::Full) => {
+                self.notify(format!("Mehr als {MAX_OFFERS} Angebote auf einmal gehen nicht"));
+            }
+        }
+    }
+
+    /// Lässt Übertragungen auf ein laufendes Echtzeitspiel Rücksicht nehmen. Brettspielen macht
+    /// eine volle Leitung nichts aus.
+    fn protect_game(&self) {
+        let game = self.playing.and_then(|key| Some((key, self.match_info(key)?)));
+        let Some((key, info)) = game.filter(|(_, info)| info.turn().is_none()) else {
+            return self.files.be_gentle(None);
+        };
+        // Wer das Spiel gestartet hat, hört von allen, die anderen nur von ihm.
+        let partners: Vec<_> = if key.starter == self.own.id() {
+            info.players.iter().filter_map(Seat::member).collect()
+        } else {
+            vec![key.starter]
+        };
+        let delays = partners.iter().filter_map(|member| {
+            let peer = self.peers.get(member)?;
+            Some(peer.path?.ping.saturating_sub(peer.calm?))
+        });
+        self.files.be_gentle(Some(delays.max().unwrap_or_default()));
+    }
+
+    /// Hält laufende Übertragungen auf dem neuesten Stand.
+    fn inform_transfers(&self) {
+        for peer in self.peers.values() {
+            let link = peer.link.as_ref().map(|link| link.number);
+            peer.route.send_if_modified(|route| {
+                let changed = route.link != link || route.addr != peer.contact.addr;
+                if changed {
+                    *route = Route { addr: peer.contact.addr.clone(), link };
+                }
+                changed
+            });
+        }
     }
 
     // ----- Echtzeitspiele -----
@@ -869,6 +1017,18 @@ impl Actor {
         let other_matches =
             self.peers.iter().filter_map(|(&id, peer)| Some((id, peer.hosted.as_ref()?)));
         let known = self.peers.values().filter(|peer| peer.known);
+        let own_offers = self.files.offers().into_iter().map(|(offer, takers)| OfferInfo {
+            owner: self.own.id(),
+            offer,
+            takers,
+        });
+        let other_offers = self.peers.iter().flat_map(|(&owner, peer)| {
+            peer.offers.iter().map(move |offer| OfferInfo {
+                owner,
+                offer: offer.clone(),
+                takers: 0,
+            })
+        });
         GroupView {
             status: self.status.clone(),
             me: self.own.id(),
@@ -879,6 +1039,8 @@ impl Actor {
                 .map(|(starter, info)| (MatchKey { starter, id: info.id }, info.clone()))
                 .collect(),
             playing: self.playing,
+            offers: own_offers.chain(other_offers).collect(),
+            scanning: self.scans > 0,
             invite: self.invite.clone(),
             saved: (self.status == GroupStatus::Active).then(|| SavedGroup {
                 secret: self.secret,

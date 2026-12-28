@@ -12,7 +12,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     PlayerName,
-    endpoint::connect,
+    endpoint::{accept_transfer, connect},
+    files::Files,
     group::{Dialed, Event},
     invite::Secret,
     link::Streams,
@@ -20,7 +21,7 @@ use crate::{
         CloseCode, HANDSHAKE_TIMEOUT, Hello, RejectReason, Reply, game_alpn, read_frame,
         write_frame,
     },
-    recipient::is_for_someone_else,
+    recipient::{is_for_someone_else, offers},
     update::{self, UPDATE_ALPN, UpdateService},
 };
 
@@ -80,6 +81,7 @@ pub(crate) struct Reception {
     pub name: PlayerName,
     pub secret: Secret,
     pub updates: UpdateService,
+    pub files: Arc<Files>,
     pub events: mpsc::Sender<Event>,
     pub cancel: CancellationToken,
 }
@@ -107,20 +109,34 @@ pub(crate) async fn receive(endpoint: Endpoint, reception: Arc<Reception>, tasks
             incoming.refuse();
             continue;
         };
-        let reception = reception.clone();
+        let (endpoint, reception) = (endpoint.clone(), reception.clone());
         tasks.spawn(async move {
             let cancel = reception.cancel.clone();
-            cancel.run_until_cancelled(greet(incoming, permit, &reception)).await;
+            cancel.run_until_cancelled(greet(&endpoint, incoming, permit, &reception)).await;
         });
     }
 }
 
 /// Der Platz bleibt belegt, bis geklärt ist, ob das Gegenüber dazugehört.
-async fn greet(incoming: Incoming, permit: OwnedSemaphorePermit, reception: &Reception) {
-    let handshake = async { incoming.accept().ok()?.await.ok() };
+async fn greet(
+    endpoint: &Endpoint,
+    incoming: Incoming,
+    permit: OwnedSemaphorePermit,
+    reception: &Reception,
+) {
+    let files = reception.files.alpn();
+    let accepting = if offers(&incoming, files) {
+        accept_transfer(endpoint, incoming, files)
+    } else {
+        incoming.accept()
+    };
+    let handshake = async { accepting.ok()?.await.ok() };
     let Ok(Some(connection)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await else {
         return;
     };
+    if connection.alpn() == files {
+        return reception.files.serve(&connection, permit).await;
+    }
     if connection.alpn() == UPDATE_ALPN {
         let updates = &reception.updates;
         if let Some((contact, version)) = updates.serve(&connection, permit, reception).await {
@@ -178,11 +194,13 @@ mod tests {
         let (own, stranger) = (open().await, open().await);
         let (events, _events) = mpsc::channel(1);
         let release = Release { version, trust: Trust::developer(), executable: "nichts".into() };
+        let secret = Secret::generate();
         let reception = Arc::new(Reception {
             release: Arc::new(release),
             name: "A".into(),
-            secret: Secret::generate(),
+            secret,
             updates: UpdateService::default(),
+            files: Arc::new(Files::new(version, secret)),
             events,
             cancel: CancellationToken::new(),
         });

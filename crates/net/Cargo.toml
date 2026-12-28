@@ -13,6 +13,7 @@ test-util = []
 [dependencies]
 lancenter-arena.workspace = true
 lancenter-derby.workspace = true
+lancenter-files.workspace = true
 lancenter-games.workspace = true
 lancenter-realtime.workspace = true
 lancenter-scrapyard.workspace = true
@@ -23,6 +24,7 @@ iroh.workspace = true
 iroh-mdns-address-lookup.workspace = true
 iroh-tickets.workspace = true
 n0-future.workspace = true
+noq-proto.workspace = true
 postcard.workspace = true
 rand.workspace = true
 serde.workspace = true

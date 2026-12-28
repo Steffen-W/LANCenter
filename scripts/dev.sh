@@ -20,7 +20,7 @@ fail() {
 source_state() {
     local index
     index=$(mktemp -u)
-    GIT_INDEX_FILE=$index git add --all -- crates Cargo.toml Cargo.lock
+    GIT_INDEX_FILE=$index git add --all -- crates vendor Cargo.toml Cargo.lock
     GIT_INDEX_FILE=$index git write-tree
     rm -f "$index"
 }

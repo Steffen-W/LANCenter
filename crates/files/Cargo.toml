@@ -1,0 +1,23 @@
+[package]
+name = "lancenter-files"
+description = "Dateien und Ordner zum Weitergeben: Verzeichnis, Datenstrom und Ablage ohne Netzwerk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+data-encoding.workspace = true
+fs4.workspace = true
+postcard.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

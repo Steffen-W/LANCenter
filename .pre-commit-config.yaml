@@ -48,13 +48,13 @@ repos:
         entry: .venv/bin/trailing-whitespace-fixer
         language: system
         types: [text]
-        exclude: LICENSE
+        exclude: LICENSE|^vendor/
       - id: end-of-file
         name: Dateiende mit Zeilenumbruch
         entry: .venv/bin/end-of-file-fixer
         language: system
         types: [text]
-        exclude: LICENSE
+        exclude: LICENSE|^vendor/
       - id: line-ending
         name: einheitliche Zeilenenden
         entry: .venv/bin/mixed-line-ending --fix=lf
@@ -79,6 +79,13 @@ repos:
         language: system
         pass_filenames: false
         files: *rust
+      - id: vendor-test
+        name: cargo test für die Kopie von miniquad
+        # Sie gehört nicht zum Workspace.
+        entry: bash -c 'source ./activate.sh && cargo test -p miniquad --lib --locked --quiet'
+        language: system
+        pass_filenames: false
+        files: ^vendor/
 
       - id: cargo-audit
         name: keine bekannten Sicherheitslücken

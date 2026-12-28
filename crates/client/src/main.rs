@@ -7,6 +7,7 @@ use std::{path::PathBuf, time::Duration};
 mod app;
 mod crash;
 mod dialog;
+mod files;
 mod games;
 mod graphics;
 mod group;

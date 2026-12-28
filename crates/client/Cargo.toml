@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 lancenter-arena.workspace = true
 lancenter-derby.workspace = true
+lancenter-files.workspace = true
 lancenter-scrapyard.workspace = true
 lancenter-games.workspace = true
 lancenter-net.workspace = true
