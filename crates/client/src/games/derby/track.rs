@@ -334,7 +334,7 @@ pub(super) fn arrows(track: &Track) -> impl Iterator<Item = (Shape, Mat4)> {
         }
         shape
     };
-    let level = track.gates.iter().skip(1).step_by(2).filter(|gate| gate.height <= 0.0);
+    let level = track.marks.iter().skip(1).step_by(2).filter(|gate| gate.height <= 0.0);
     level.flat_map(move |gate| {
         [0.0, 1.1].map(|further| (shape(), stand(gate) * Mat4::from_translation(Vec3::Z * further)))
     })

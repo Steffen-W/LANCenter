@@ -17,7 +17,8 @@ use lancenter_realtime::{Level, Rng};
 use crate::{
     BARRIER_RADIUS, Body, CAR_LENGTH, CHAMFER, CarClass, CarState, FULL_PATIENCE, FixtureKind,
     Input, Layout, Phase, PlayerId, Position, PropKind, Ramp, Side, State, Track, WRECK_POINTS,
-    body::{BRAKE, Course, step, turn_between},
+    body::{Course, step, turn_between},
+    class,
     contact::{cars_touch, level, side_towards},
 };
 
@@ -190,7 +191,7 @@ impl Bot {
         let track = state.layout.track();
         let fell = track.is_some_and(|track| track.has_fallen(me.gates, &body));
         let input = self.plan.map_or(Input::default(), |plan| drive(plan, body));
-        // Von unten kommt er nicht mehr hinauf, sondern nur zurück ans letzte Tor.
+        // Von unten kommt er nicht mehr hinauf, sondern nur mit Zurücksetzen.
         input.with_class(self.class).with_reset(fell)
     }
 
@@ -199,7 +200,7 @@ impl Bot {
         let ground =
             Ground { state, me: me.id, height: body.height, class: me.class, tuning: self.tuning };
         // Auch die leichte Stufe soll nicht hinterherschleichen.
-        let top = me.class.tuning().speed * (0.35 + 0.65 * self.tuning.pace);
+        let top = me.class.tuning_on(state.layout).speed * (0.35 + 0.65 * self.tuning.pace);
         let look = 2.5 + 0.4 * body.speed();
         let (mut goal, (x, y)) = track.ahead(me.gates, body.position, look);
         // Ohne Geländer bleibt er in der Mitte.
@@ -227,8 +228,8 @@ impl Bot {
         let (_, (x, y)) = track.ahead(me.gates, body.position, look + 0.45 * body.speed());
         let curve = turn_between(body.heading, y.atan2(x)).abs().max(turn);
         // Sehr schnelle Autos reizt er lange nicht aus, sonst gewännen sie fast jedes Rennen.
-        let nerve = 1.0 - 0.075 * (me.class.tuning().speed - 12.0).max(0.0);
-        let limit = nerve * safe_speed(track, me.gates, &body);
+        let nerve = 1.0 - 0.04 * (me.class.tuning_on(state.layout).speed - 15.0).max(0.0);
+        let limit = nerve * safe_speed(state.layout, track, me.gates, &body);
         let nitro = curve < 0.3
             && limit > 1.2 * body.speed()
             && me.nitro > if me.boosting { 0 } else { 30 };
@@ -458,17 +459,14 @@ fn bend(turn: f32) -> f32 {
 
 /// Höchstes Tempo, mit dem das Auto die Kurven vor sich noch bekommt, wenn es rechtzeitig
 /// bremst.
-pub(crate) fn safe_speed(track: &Track, gates: u8, body: &Body) -> f32 {
+pub(crate) fn safe_speed(layout: Layout, track: &Track, gates: u8, body: &Body) -> f32 {
     /// So lang ist ein Stück, dessen Krümmung zählt, und so viele davon sieht er voraus.
     const PIECE: f32 = 2.0;
     const PIECES: u8 = 9;
-    /// Anteile von Haftung und Bremse, auf die er sich verlässt. Wo Leitplanken stehen, trägt
-    /// es ihn schlimmstenfalls bis dorthin, und auf Pflaster kostet es kaum Tempo; sonst geht es
-    /// ins Gelände.
-    const HOLD: (f32, f32) = (1.5, 0.95);
+    /// Anteile von Haftung und Bremse, auf die er sich verlässt.
+    const HOLD: f32 = 0.95;
     const BRAKING: f32 = 0.75;
-    let hold = if track.is_walled() || track.is_paved() { HOLD.0 } else { HOLD.1 };
-    let slide = body.class.tuning().slide;
+    let class::Tuning { slide, brake, .. } = body.class.tuning_on(layout);
     let facing = |distance: f32| {
         let (_, (x, y)) = track.ahead(gates, body.position, distance);
         y.atan2(x)
@@ -479,8 +477,8 @@ pub(crate) fn safe_speed(track: &Track, gates: u8, body: &Body) -> f32 {
             // Über drei Stücke gemittelt, sonst zählte jeder Knick des Wegs einzeln.
             let turn = turn_between(facing(distance), facing(distance + 3.0 * PIECE)).abs();
             let bend = turn / (3.0 * PIECE);
-            let slowest = hold * slide / bend.max(1e-3);
-            (slowest + 2.0 * BRAKING * BRAKE * distance).sqrt()
+            let slowest = HOLD * slide / bend.max(1e-3);
+            (slowest + 2.0 * BRAKING * brake * distance).sqrt()
         })
         .fold(f32::INFINITY, f32::min)
 }
@@ -1003,6 +1001,15 @@ mod tests {
         results
     }
 
+    /// Dasselbe mit so vielen Startwerten, gleichzeitig auf mehreren Kernen.
+    fn many_races(levels: &[Level], seeds: u64) -> Vec<Finish> {
+        std::thread::scope(|scope| {
+            let runs: Vec<_> =
+                (1..=seeds).map(|seed| scope.spawn(move || races(levels, seed))).collect();
+            runs.into_iter().flat_map(|run| run.join().unwrap()).collect()
+        })
+    }
+
     fn assert_finishing(level: Level, seed: u64) {
         for Finish { layout, ticks, home, .. } in races(&[level; 4], seed) {
             assert!(ticks < u32::from(RACE_TICKS) - 600, "{level:?} {layout:?}: {ticks}");
@@ -1032,7 +1039,7 @@ mod tests {
     #[ignore = "Messung, dauert"]
     fn race_times() {
         for levels in [vec![Easy; 8], vec![Medium; 8], vec![Hard; 8], vec![Hard; 1 + 1]] {
-            let runs: Vec<_> = (1..=6).flat_map(|seed| races(&levels, seed)).collect();
+            let runs = many_races(&levels, 6);
             for layout in Layout::TRACKS {
                 let runs: Vec<_> = runs.iter().filter(|run| run.layout == layout).collect();
                 let mean = |of: &dyn Fn(&Finish) -> f32| {
@@ -1054,7 +1061,7 @@ mod tests {
         let mixed = [Easy, Hard, Medium, Easy, Hard, Medium];
         let starts = (12 * Layout::TRACKS.len() * mixed.len() / Level::ALL.len()) as f32;
         let mut places = [0_usize; 3];
-        for Finish { ranking, .. } in (1..=12).flat_map(|seed| races(&mixed, seed)) {
+        for Finish { ranking, .. } in many_races(&mixed, 12) {
             for (place, id) in ranking.iter().enumerate() {
                 places[mixed[usize::from(id.0)] as usize] += place + 1;
             }
@@ -1071,10 +1078,12 @@ mod tests {
     #[ignore = "Messung, dauert"]
     fn class_balance() {
         let mut places = [(0, 0); CarClass::ALL.len()];
-        for Finish { classes, .. } in (1..=12).flat_map(|seed| races(&[Hard; 8], seed)) {
+        let mut arrived = [0; CarClass::ALL.len()];
+        for Finish { classes, home, .. } in many_races(&[Hard; 8], 12) {
             for (place, class) in classes.into_iter().enumerate() {
                 let (sum, count) = &mut places[class as usize];
                 (*sum, *count) = (*sum + place + 1, *count + 1);
+                arrived[class as usize] += u32::from(place < home);
             }
         }
         // Siege und Teilnahmen im Derby.
@@ -1109,8 +1118,9 @@ mod tests {
         for class in CarClass::ALL {
             let ((sum, starts), (won, rounds)) = (places[class as usize], wins[class as usize]);
             println!(
-                "{class:?}: im Rennen Platz {:.2} von 8, im Derby {:.1} % Siege",
+                "{class:?}: im Rennen Platz {:.2} von 8, {:.0} % im Ziel, im Derby {:.1} % Siege",
                 sum as f32 / starts as f32,
+                100.0 * arrived[class as usize] as f32 / starts as f32,
                 100.0 * won as f32 / rounds as f32,
             );
         }

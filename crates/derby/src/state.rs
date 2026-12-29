@@ -6,9 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Body, CarClass, FULL_HEALTH, FULL_PATIENCE, GRID_HEIGHT, GRID_WIDTH, LOW_PATIENCE, Layout,
-    MAX_EVENTS, MAX_FIXTURES, MAX_PLAYERS, MAX_PROPS, PlayerId, Position, TICK_SECONDS,
-    body::Course,
+    Body, CHASERS_TICKS, CarClass, FULL_HEALTH, FULL_PATIENCE, GRID_HEIGHT, GRID_WIDTH,
+    LEAST_CHASE_TICKS, LOW_PATIENCE, Layout, MAX_EVENTS, MAX_FIXTURES, MAX_PLAYERS, MAX_PROPS,
+    PlayerId, Position, TICK_SECONDS, body::Course,
 };
 
 /// Seite eines Autos.
@@ -91,6 +91,12 @@ impl CarState {
     /// Ob das Auto in der Arena steht und noch fährt.
     pub fn drives(&self) -> bool {
         self.present && self.health > 0
+    }
+
+    /// Ob es in dieser Runde gewertet wird. Im Rennen verschwinden Wracks von der Strecke und
+    /// stehen trotzdem in der Wertung; nur wer noch auf die nächste Runde wartet, ist heil.
+    pub fn takes_part(&self) -> bool {
+        self.present || self.health == 0
     }
 
     /// Zustand von 0 bis 1.
@@ -290,23 +296,30 @@ impl State {
             && self.events.len() <= MAX_EVENTS
     }
 
+    /// Ob der Starter das Rennen schon beenden darf: 10 s, nachdem der Erste im Ziel war.
+    pub fn can_end(&self) -> bool {
+        let is_late = matches!(self.phase, Phase::Playing { ticks_left }
+            if ticks_left <= CHASERS_TICKS - LEAST_CHASE_TICKS);
+        is_late && self.layout.track().is_some() && self.cars.iter().any(|car| car.place > 0)
+    }
+
     pub fn car(&self, id: PlayerId) -> Option<&CarState> {
         self.cars.iter().find(|car| car.id == id)
     }
 
-    /// Reihenfolge im Rennen, der Führende zuerst: erst wer im Ziel ist, dann nach Toren und
-    /// zuletzt danach, wie nah das nächste ist.
+    /// Reihenfolge im Rennen, der Führende zuerst: wer im Ziel ist, dann wer noch fährt, dann die
+    /// Ausgeschiedenen. Unter ihnen zählen erst die Tore und dann, wie weit es auf der Fahrbahn
+    /// noch bis zum nächsten ist.
     pub fn ranking(&self) -> Vec<PlayerId> {
         let Some(track) = self.layout.track() else { return Vec::new() };
         let mut ranks: Vec<_> = self
             .cars
             .iter()
-            .filter(|car| car.present)
+            .filter(|car| car.takes_part())
             .map(|car| {
-                let gate = track.next_gate(car.gates);
-                let left = gate.map_or(0.0, |gate| gate.position.distance(car.body.position));
+                let left = track.left(car.gates, car.body.position);
                 let place = if car.place == 0 { u8::MAX } else { car.place };
-                (place, u8::MAX - car.gates, left, car.id)
+                ((place, !car.drives()), u8::MAX - car.gates, left, car.id)
             })
             .collect();
         ranks.sort_by(|a, b| {

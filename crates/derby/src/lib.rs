@@ -82,10 +82,12 @@ pub const FULL_NITRO: u8 = 100;
 pub const COUNTDOWN_TICKS: u16 = 3 * TICK_RATE as u16;
 /// Zeitlimit einer Runde (2 min).
 pub const ROUND_TICKS: u16 = 120 * TICK_RATE as u16;
-/// Zeitlimit eines Rennens (4 min), und was nach dem ersten im Ziel davon höchstens bleibt
+/// Zeitlimit eines Rennens, bis der Erste im Ziel ist (4 min), und was den anderen danach bleibt
 /// (30 s).
 pub const RACE_TICKS: u16 = 240 * TICK_RATE as u16;
 pub const CHASERS_TICKS: u16 = 30 * TICK_RATE as u16;
+/// So viel davon haben die anderen in jedem Fall, siehe [`State::can_end`] (10 s).
+pub const LEAST_CHASE_TICKS: u16 = 10 * TICK_RATE as u16;
 /// Pause nach einer Runde, in der das Ergebnis zu sehen ist (5 s).
 pub const PAUSE_TICKS: u16 = 5 * TICK_RATE as u16;
 

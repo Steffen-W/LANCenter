@@ -84,6 +84,8 @@ struct Player {
     asked: bool,
     /// Stelle beim letzten Blick auf die Tore.
     before: Position,
+    /// Bis zu diesem Stück der Strecke kam er auf der Fahrbahn, siehe [`Track::reached`].
+    reached: Option<usize>,
 }
 
 impl Player {
@@ -121,6 +123,7 @@ impl Player {
             sunken: 0,
             asked: false,
             before: body.position,
+            reached: None,
         }
     }
 
@@ -332,10 +335,14 @@ impl World {
         self.phase.is_running()
     }
 
-    /// Beginnt den Countdown, auch wenn noch nicht alle bereit sind.
+    /// Wartet nicht länger auf die anderen: Vor dem Start beginnt der Countdown, auch wenn noch
+    /// nicht alle bereit sind. Nach dem Zieleinlauf des Ersten endet das Rennen mit dem Stand,
+    /// der gerade gilt, siehe [`State::can_end`].
     pub fn begin(&mut self) {
         if self.phase == Phase::Waiting {
             self.phase = Phase::Countdown { ticks_left: COUNTDOWN_TICKS };
+        } else if lancenter_realtime::World::state(self).can_end() {
+            self.finish();
         }
     }
 

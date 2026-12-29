@@ -105,7 +105,7 @@ impl World {
     }
 
     /// Beendet die Runde.
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         let winner = if self.track().is_some() { self.fastest() } else { self.strongest() };
         if let Some(winner) = winner.and_then(|id| self.players.get_mut(&id)) {
             winner.car.wins = winner.car.wins.saturating_add(1);
@@ -113,11 +113,11 @@ impl World {
         self.phase = Phase::Over { winner, ticks_left: PAUSE_TICKS };
     }
 
-    /// Wer im Rennen vorn liegt, falls überhaupt jemand losgefahren ist.
+    /// Wer im Rennen vorn liegt, falls überhaupt jemand losgefahren und nicht ausgeschieden ist.
     fn fastest(&self) -> Option<PlayerId> {
         let state = self.state();
         let first = state.car(*state.ranking().first()?)?;
-        (first.gates > 0).then_some(first.id)
+        (first.place > 0 || first.gates > 0 && first.drives()).then_some(first.id)
     }
 
     /// Wer allein die meisten Punkte hat.

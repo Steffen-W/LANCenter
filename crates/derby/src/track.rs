@@ -1,12 +1,14 @@
 //! Rennstrecken: Verlauf, Tore und Leitplanken.
 //!
-//! Eine Strecke ist ein geschlossener Weg durch einige Punkte. An jedem steht ein Tor, und
-//! alle müssen der Reihe nach durchfahren werden; so nützt keine Abkürzung etwas. Alles
+//! Eine Strecke ist ein geschlossener Weg durch einige Punkte. An wenigen davon steht ein Tor,
+//! und alle Tore müssen der Reihe nach durchfahren werden; so nützt keine Abkürzung etwas. Alles
 //! andere, auch die Leitplanken, ergibt sich aus dem Weg.
 
 use std::sync::LazyLock;
 
-use crate::{Body, CAR_HEIGHT, Footing, Pillar, Position, cells::Cells, terrain::Rise};
+use crate::{
+    Body, CAR_HEIGHT, Footing, Pillar, Position, cells::Cells, terrain::Rise, turn_between,
+};
 
 /// Eine von mehreren Strecken; siehe [`crate::Layout::track`].
 #[derive(Debug)]
@@ -16,6 +18,9 @@ pub struct Track {
     pub width: f32,
     /// In Fahrtrichtung; das erste ist Start und Ziel.
     pub gates: Vec<Gate>,
+    /// Quer über der Fahrbahn an jedem Punkt des Wegs, ob dort ein Tor steht oder nicht. Hierher
+    /// kommt zurück, wer von der Strecke abkam.
+    pub marks: Vec<Gate>,
     /// Mitte der Fahrbahn in kurzen Stücken, geschlossen; der erste Punkt steht am Ziel.
     pub path: Vec<Position>,
     /// Höhe der Fahrbahn an jeder Stelle von `path`.
@@ -169,9 +174,59 @@ impl Track {
         self.gates.get(usize::from(passed) % self.gates.len())
     }
 
-    /// Das zuletzt durchfahrene Tor; vor dem Start das erste.
-    pub(crate) fn last_gate(&self, passed: u8) -> Option<&Gate> {
-        self.gates.get(usize::from(passed.saturating_sub(1)) % self.gates.len())
+    /// Stelle, an der weiterfährt, wer zurückgesetzt wird: der letzte Punkt des Wegs vor
+    /// `reached`, frühestens das zuletzt durchfahrene Tor. `reached` ist ein Stück des Wegs.
+    pub(crate) fn resume(&self, passed: u8, reached: Option<usize>) -> Option<&Gate> {
+        let (leg, _) = self.leg(passed);
+        let on = reached.filter(|&index| self.within_leg(passed, index).is_some()).unwrap_or(leg);
+        self.marks.get(on / PIECES)
+    }
+
+    /// Wie viele Stücke hinter dem zuletzt durchfahrenen Tor dieses liegt, wenn es vor dem
+    /// nächsten kommt.
+    fn within_leg(&self, passed: u8, index: usize) -> Option<usize> {
+        let ((leg, pieces), count) = (self.leg(passed), self.path.len());
+        let steps = (index + count - leg) % count;
+        (steps < pieces).then_some(steps)
+    }
+
+    /// Das Stück, bis zu dem jemand auf der Fahrbahn gekommen ist. Neben ihr oder unter einer
+    /// Brücke bleibt es beim bisherigen, und zurück geht es nie.
+    pub(crate) fn reached(&self, passed: u8, before: Option<usize>, body: &Body) -> Option<usize> {
+        let index = self.piece(passed, body.position);
+        let ends = self.path.get(index).zip(self.path.get((index + 1) % self.path.len()));
+        let is_on = ends.is_some_and(|(&from, &to)| {
+            nearest_between(from, to, body.position).distance(body.position) < self.width / 2.0
+        }) && (body.height - self.height(index)).abs() < 1.0;
+        let steps = |index: Option<usize>| index.and_then(|index| self.within_leg(passed, index));
+        if is_on && steps(Some(index)) > steps(before) { Some(index) } else { before }
+    }
+
+    /// Weg auf der Fahrbahn bis zum nächsten Tor.
+    pub(crate) fn left(&self, passed: u8, at: Position) -> f32 {
+        let (leg, pieces) = self.leg(passed);
+        let count = self.path.len();
+        let index = self.piece(passed, at);
+        let steps = self.within_leg(passed, index).unwrap_or(0);
+        let place = |step: usize| self.path.get((leg + step) % count).copied().unwrap_or(at);
+        let on = nearest_between(place(steps), place(steps + 1), at);
+        let rest = (steps + 1..pieces).map(|step| place(step).distance(place(step + 1)));
+        on.distance(place(steps + 1)) + rest.sum::<f32>()
+    }
+
+    /// Wie sich der Weg an diesem Anteil der Runde krümmt: Richtungsänderung auf den Stücken
+    /// davor und dahinter im Bogenmaß, nach rechts positiv.
+    pub(crate) fn bend(&self, share: f32) -> f32 {
+        const AROUND: usize = PIECES / 2;
+        let count = self.path.len();
+        let index = (share * count as f32) as usize % count + count;
+        let at = |index: usize| self.path.get(index % count).copied();
+        let way = |from: usize| {
+            let (x, y) = direction(at(from)?, at(from + 1)?);
+            Some(y.atan2(x))
+        };
+        let ways = way(index - AROUND).zip(way(index + AROUND));
+        ways.map_or(0.0, |(before, after)| turn_between(before, after))
     }
 
     /// So viele Tore hat durchfahren, wer im Ziel ist. Das erste zählt schon beim Start.
@@ -393,8 +448,7 @@ impl Track {
             None => climbs(plan.heights, path.len()),
         };
         let height = |index: usize| heights.get(index).copied().unwrap_or(0.0);
-        let marked = || (0..nodes.len()).filter(|index| !plan.ungated.contains(index));
-        let gates = marked()
+        let marks: Vec<Gate> = (0..nodes.len())
             .map(|index| Gate {
                 position: node(index),
                 direction: along(index * PIECES),
@@ -402,6 +456,7 @@ impl Track {
                 height: height(index * PIECES),
             })
             .collect();
+        let gates = plan.gates.iter().filter_map(|&index| marks.get(index).copied()).collect();
         let round = |radius: f32| {
             move |&(x, y): &(f32, f32)| Pillar { position: Position { x, y }, radius }
         };
@@ -427,6 +482,7 @@ impl Track {
             laps: plan.laps,
             width: plan.width,
             gates,
+            marks,
             path,
             heights,
             barriers: vec![],
@@ -437,7 +493,7 @@ impl Track {
             houses,
             tower,
             fields: plan.fields,
-            stops: marked().map(|index| index * PIECES).collect(),
+            stops: plan.gates.iter().map(|&index| index * PIECES).collect(),
             builds: vec![],
             pillars,
             rises: vec![],
@@ -699,8 +755,9 @@ struct Plan {
     /// Von Punkt zu Punkt: wo die Fahrbahn auf Stützen steht und wo ihr das Geländer fehlt.
     open: &'static [(usize, usize)],
     bare: &'static [(usize, usize)],
-    /// Punkte ohne Tor, weil dort auch eine Abkürzung erlaubt ist.
-    ungated: &'static [usize],
+    /// Punkte mit einem Tor, aufsteigend und mit dem ersten. Es genügen so viele, dass sich
+    /// kein Umweg über das Gelände lohnt und sich der Weg dazwischen nicht selbst kreuzt.
+    gates: &'static [usize],
     trees: &'static [(f32, f32)],
     houses: &'static [(f32, f32)],
     fields: &'static [(f32, f32, f32, f32)],
@@ -722,7 +779,7 @@ impl Plan {
         heights: &[],
         open: &[],
         bare: &[],
-        ungated: &[],
+        gates: &[0],
         trees: &[],
         houses: &[],
         fields: &[],
@@ -735,8 +792,9 @@ impl Plan {
 pub(crate) static DIRT: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 4,
-        width: 7.5,
+        width: 6.0,
         walled: false,
+        gates: &[0, 4, 7, 10],
         nodes: &[
             (28.0, 5.5),
             (38.0, 5.5),
@@ -760,21 +818,26 @@ pub(crate) static DIRT: LazyLock<Track> = LazyLock::new(|| {
 pub(crate) static EIGHT: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 4,
-        width: 6.5,
+        width: 6.0,
         walled: true,
+        gates: &[0, 3, 13],
         nodes: &[
             (44.0, 6.0),
-            (50.5, 10.5),
-            (51.5, 17.5),
-            (50.5, 24.5),
+            (49.8, 6.1),
+            (51.9, 10.1),
+            (48.8, 17.5),
+            (51.9, 24.9),
+            (49.8, 28.9),
             (44.0, 29.0),
             (36.0, 25.5),
             (28.0, 17.5),
             (20.0, 9.5),
             (12.0, 6.0),
-            (5.5, 10.5),
-            (4.5, 17.5),
-            (5.5, 24.5),
+            (6.2, 6.1),
+            (4.1, 10.1),
+            (7.2, 17.5),
+            (4.1, 24.9),
+            (6.2, 28.9),
             (12.0, 29.0),
             (20.0, 25.5),
             (28.0, 17.5),
@@ -788,36 +851,38 @@ pub(crate) static EIGHT: LazyLock<Track> = LazyLock::new(|| {
 pub(crate) static ONCOMING: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 4,
-        width: 6.0,
+        width: 5.2,
         walled: true,
+        gates: &[0, 4, 8, 12],
         nodes: &[
             (31.0, 19.2),
             (38.0, 20.0),
-            (43.5, 26.5),
-            (50.5, 25.0),
-            (52.0, 17.5),
-            (50.5, 10.0),
-            (43.5, 8.5),
+            (46.6, 31.0),
+            (52.5, 28.6),
+            (50.6, 17.5),
+            (52.5, 6.4),
+            (46.6, 4.0),
             (37.0, 15.5),
             (25.0, 15.8),
             (18.0, 15.0),
-            (12.5, 8.5),
-            (5.5, 10.0),
-            (4.0, 17.5),
-            (5.5, 25.0),
-            (12.5, 26.5),
+            (9.4, 4.0),
+            (3.5, 6.4),
+            (5.4, 17.5),
+            (3.5, 28.6),
+            (9.4, 31.0),
             (19.0, 19.5),
         ],
         ..Plan::FLAT
     })
 });
 
-/// Viele Kurven und Pfeiler, zwischen denen kaum zwei Autos nebeneinander passen.
+/// Schmal und mit vielen Kurven. An den Engstellen stehen Pfeiler dicht am Rand.
 pub(crate) static NEEDLE: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 3,
-        width: 6.0,
+        width: 5.0,
         walled: false,
+        gates: &[0, 5, 8, 11],
         nodes: &[
             (28.0, 30.5),
             (37.0, 30.5),
@@ -836,7 +901,7 @@ pub(crate) static NEEDLE: LazyLock<Track> = LazyLock::new(|| {
             (10.5, 29.0),
             (19.0, 30.5),
         ],
-        narrow: &[(12, 3.0), (28, 3.4), (68, 3.4), (100, 3.0)],
+        narrow: &[(12, 4.6), (28, 4.6), (68, 4.6), (100, 4.6)],
         ..Plan::FLAT
     })
 });
@@ -845,8 +910,9 @@ pub(crate) static NEEDLE: LazyLock<Track> = LazyLock::new(|| {
 pub(crate) static FLYOVER: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 4,
-        width: 6.8,
+        width: 5.8,
         walled: false,
+        gates: &[0, 6, 9, 11, 14],
         nodes: &[
             (51.8, 11.5),
             (46.5, 5.7),
@@ -876,7 +942,8 @@ pub(crate) static FLYOVER: LazyLock<Track> = LazyLock::new(|| {
 pub(crate) static LAKE: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 2,
-        width: 6.4,
+        width: 5.6,
+        gates: &[0, 5, 9, 12, 17, 21, 26, 30, 37],
         nodes: &[
             (38.0, 54.5),
             (49.0, 54.5),
@@ -927,7 +994,6 @@ pub(crate) static LAKE: LazyLock<Track> = LazyLock::new(|| {
         ],
         open: &[(7, 23)],
         bare: &[(12, 17), (25, 29)],
-        ungated: &[13, 14, 15, 16],
         trees: &[
             (31.7, 10.2),
             (24.3, 34.2),
@@ -999,8 +1065,9 @@ pub(crate) static LAKE: LazyLock<Track> = LazyLock::new(|| {
 pub(crate) static CITY: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 3,
-        width: 7.0,
+        width: 5.8,
         paved: true,
+        gates: &[0, 4, 6, 8, 14, 16, 18],
         nodes: &[
             (30.0, 40.0),
             (42.0, 40.0),
@@ -1024,7 +1091,6 @@ pub(crate) static CITY: LazyLock<Track> = LazyLock::new(|| {
             (7.2, 38.4),
             (18.0, 40.0),
         ],
-        ungated: &[3, 9, 10, 11, 12, 13, 19],
         ..Plan::FLAT
     })
 });
@@ -1034,8 +1100,9 @@ pub(crate) static CITY: LazyLock<Track> = LazyLock::new(|| {
 pub(crate) static REFINERY: LazyLock<Track> = LazyLock::new(|| {
     Track::new(&Plan {
         laps: 3,
-        width: 7.0,
+        width: 5.8,
         paved: true,
+        gates: &[0, 3, 6, 8, 13, 16],
         nodes: &[
             (26.0, 35.0),
             (35.0, 35.0),
@@ -1057,7 +1124,6 @@ pub(crate) static REFINERY: LazyLock<Track> = LazyLock::new(|| {
             (8.4, 34.2),
             (17.0, 35.0),
         ],
-        ungated: &[9, 10, 11, 12],
         ..Plan::FLAT
     })
 });
@@ -1187,10 +1253,68 @@ mod tests {
     #[test]
     fn the_way_ahead_follows_the_own_lane_at_the_crossing() {
         // Vor der Kreuzung der Acht geht es geradeaus weiter und nicht in den anderen Ast.
-        let (at, _) = EIGHT.ahead(6, Position { x: 30.0, y: 19.5 }, 6.0);
+        let (at, _) = EIGHT.ahead(2, Position { x: 30.0, y: 19.5 }, 6.0);
         assert!(at.x < 27.0 && at.y < 17.0, "{at:?}");
-        let (at, _) = EIGHT.ahead(14, Position { x: 26.0, y: 19.5 }, 6.0);
+        let (at, _) = EIGHT.ahead(3, Position { x: 26.0, y: 19.5 }, 6.0);
         assert!(at.x > 29.0 && at.y < 17.0, "{at:?}");
+    }
+
+    #[test]
+    fn few_gates_suffice_to_make_cutting_a_waste_of_time() {
+        /// Innen an einer Kurve über den Rand zu fahren spart höchstens so viel (Kacheln).
+        const SPARED: f32 = 2.0;
+        for (layout, track) in tracks() {
+            assert!(2 * track.gates.len() <= track.marks.len(), "{layout:?}");
+            // Hinter Leitplanken und zwischen Häusern gibt es nichts abzukürzen, was nicht
+            // vorgesehen ist.
+            if track.is_walled() || track.is_paved() {
+                continue;
+            }
+            let rough = CarClass::ALL
+                .map(|class| class.tuning_on(layout).rough)
+                .into_iter()
+                .fold(0.0, f32::max);
+            let count = track.path.len();
+            for passed in 1..=track.gates.len() as u8 {
+                let (leg, pieces) = track.leg(passed);
+                let mut ways = vec![0.0];
+                for step in 0..pieces {
+                    let [from, to] = [step, step + 1].map(|step| track.path[(leg + step) % count]);
+                    ways.push(ways[step] + from.distance(to));
+                }
+                for start in 0..=pieces {
+                    for end in start + 1..=pieces {
+                        let [from, to] = [start, end].map(|step| track.path[(leg + step) % count]);
+                        let is_low = [start, end].iter().all(|step| track.height(leg + step) < 0.1);
+                        // Die Fahrbahn selbst zählt nicht zum Gelände.
+                        let across = (from.distance(to) - track.width).max(0.0) / rough;
+                        let along = ways[end] - ways[start];
+                        assert!(
+                            !is_low || across + track.width + SPARED > along,
+                            "{layout:?} Tor {passed}: {from:?} {to:?} {across} {along}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn between_two_gates_the_road_never_meets_itself() {
+        // Sonst wüsste niemand, auf welchem der beiden Stücke ein Auto gerade ist.
+        for (layout, track) in tracks() {
+            let count = track.path.len();
+            for passed in 1..=track.gates.len() as u8 {
+                let (leg, pieces) = track.leg(passed);
+                for start in 0..pieces {
+                    for end in start + 2 * PIECES..pieces {
+                        let [from, to] = [start, end].map(|step| track.path[(leg + step) % count]);
+                        let apart = from.distance(to);
+                        assert!(apart > track.width, "{layout:?} Tor {passed}: {from:?} {to:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -120,7 +120,7 @@ pub(super) struct Clicks {
     pub venue: Option<Layout>,
 }
 
-/// Was vor dem Start gedrückt wurde.
+/// Was vor dem Start oder nach dem Zieleinlauf gedrückt wurde.
 pub(super) enum Call {
     /// Bereit oder doch nicht.
     Ready,
@@ -313,7 +313,7 @@ fn scores(ui: &Ui, table: &Table, top: f32) -> (f32, Option<Wish>) {
             };
             if table.track().is_none() {
                 number(car.points, points, 17.0, tone);
-            } else if car.present {
+            } else if car.takes_part() {
                 number(row as u16 + 1, points, 17.0, tone);
             }
             number(car.wins, wins, 14.0, if winner == Some(place.id) { GOOD } else { MUTED });
@@ -329,14 +329,12 @@ fn status(ui: &Ui, table: &Table, place: &Seat, car: Option<&CarState>, at: Vec2
     const SIZE: f32 = 10.0;
     let mut left = at.x;
     match car {
-        Some(car) if !car.present => {
+        Some(car) if !car.takes_part() => {
             ui.text("wartet auf die Runde", left, at.y, SIZE, MUTED, Align::Left);
             return;
         }
         Some(car) if !car.drives() => {
-            // Im Rennen geht es gleich weiter.
-            let text = if table.track().is_some() { "Totalschaden" } else { "ausgeschieden" };
-            ui.text(text, left, at.y, SIZE, MUTED, Align::Left);
+            ui.text("ausgeschieden", left, at.y, SIZE, MUTED, Align::Left);
             return;
         }
         Some(car) if table.is_waiting() => {
@@ -423,7 +421,7 @@ fn equipment(
 
     let hint = |text, y| ui.text(text, left, top + y, 12.0, MUTED, Align::Left);
     let race = table.track().is_some();
-    hint(if race { "C: Kamera, R halten: zum Tor" } else { "WASD: fahren, C: Kamera" }, 164.0);
+    hint(if race { "C: Kamera, R halten: zur Bahn" } else { "WASD: fahren, C: Kamera" }, 164.0);
     hint("Leertaste: Handbremse, Umschalt: Nitro", 180.0);
     (back.or(on), exhibits)
 }
@@ -511,6 +509,11 @@ pub(super) fn banner(ui: &Ui, table: &Table) -> Option<Call> {
                 let progress = shown / START_SECONDS;
                 large("Los!", palette::with_alpha(GOOD, 1.0 - progress * progress));
             }
+            if table.is_host() && state.can_end() {
+                let button = Rect::new(FIELD_MIDDLE - 110.0, 64.0, 220.0, 44.0);
+                let pressed = ui.button(button, "Rennen beenden (B)", true);
+                return (pressed || ui.key_pressed(KeyCode::B)).then_some(Call::Begin);
+            }
         }
         Phase::Over { winner, ticks_left } => result(ui, table, state, winner, ticks_left),
         Phase::Free => {}
@@ -540,7 +543,7 @@ fn muster(ui: &Ui, table: &Table, state: &State) -> Option<Call> {
 /// Sieger und Stand einer Runde, bis die nächste beginnt.
 fn result(ui: &Ui, table: &Table, state: &State, winner: Option<PlayerId>, ticks_left: u16) {
     const LINE: f32 = 27.0;
-    let mut cars: Vec<_> = state.cars.iter().filter(|car| car.present).collect();
+    let mut cars: Vec<_> = state.cars.iter().filter(|car| car.takes_part()).collect();
     let race = table.track().is_some();
     if race {
         let ranking = state.ranking();
@@ -561,7 +564,7 @@ fn result(ui: &Ui, table: &Table, state: &State, winner: Option<PlayerId>, ticks
             let tone = palette::mix(color(winner), TEXT, 0.25);
             (format!("{} gewinnt {what}", table.name(winner)), tone)
         }
-        None if race => ("Niemand ist losgefahren".into(), TEXT),
+        None if race => ("Niemand ist angekommen".into(), TEXT),
         None => ("Unentschieden".into(), TEXT),
     };
     if winner.is_some() {
@@ -603,13 +606,11 @@ pub(super) fn notice(ui: &Ui, table: &Table, stalled: bool) {
     let (text, color, width) = match table.state.map(|state| state.phase) {
         _ if stalled => ("Verbindung gestört …".into(), WARNING, 250.0),
         None => ("Warte auf das Spiel …".into(), MUTED, 250.0),
-        Some(Phase::Playing { .. }) if mine.is_some_and(|mine| !mine.present) => {
+        Some(Phase::Playing { .. }) if mine.is_some_and(|mine| !mine.takes_part()) => {
             ("In der nächsten Runde bekommst du ein Auto.".into(), TEXT, 410.0)
         }
-        Some(Phase::Playing { .. } | Phase::Free)
-            if table.track().is_some() && mine.is_some_and(|mine| !mine.drives()) =>
-        {
-            ("Totalschaden! Gleich geht es am letzten Tor weiter.".into(), TEXT, 470.0)
+        Some(Phase::Free) if table.track().is_some() && mine.is_some_and(|mine| !mine.drives()) => {
+            ("Totalschaden! Gleich geht es auf der Bahn weiter.".into(), TEXT, 470.0)
         }
         Some(Phase::Playing { .. } | Phase::Free) if table.trouble.is_some() => {
             match table.trouble {

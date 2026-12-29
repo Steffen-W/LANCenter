@@ -914,7 +914,7 @@ impl Effects {
             self.motor = Motor::default();
             return;
         };
-        let mut wanted = motor(&own, viewer.throttle);
+        let mut wanted = motor(&own, viewer.layout, viewer.throttle);
         wanted.jet = viewer.jet;
         if own.is_flying(viewer.layout) {
             // Ohne Last dreht der Motor hoch.
@@ -934,10 +934,10 @@ impl Effects {
 
 /// Was der Motor eines Autos zu tun hat. Drei gedachte Gänge lassen die Drehzahl beim
 /// Beschleunigen mehrmals steigen und fallen.
-fn motor(body: &Body, throttle: f32) -> Motor {
+fn motor(body: &Body, layout: Layout, throttle: f32) -> Motor {
     const GEARS: f32 = 3.0;
     let throttle = throttle.abs().min(1.0);
-    let pace = body.forward_speed().abs() / body.class.top_speed() * GEARS;
+    let pace = body.forward_speed().abs() / body.class.top_speed(layout) * GEARS;
     let gear = pace.floor().min(GEARS - 1.0);
     let within = (pace - gear).min(1.5);
     // In höheren Gängen fällt die Drehzahl beim Schalten weniger tief.
@@ -1115,13 +1115,13 @@ mod tests {
     fn the_motor_stays_within_its_range() {
         for speed in 0..60 {
             for throttle in [-1.0, 0.0, 1.0] {
-                let motor = motor(&driving(0.4, (speed as f32 * 0.5, 6.0)), throttle);
+                let motor = motor(&driving(0.4, (speed as f32 * 0.5, 6.0)), Layout::Pit, throttle);
                 let values = [motor.revs, motor.load, motor.skid];
                 assert!(values.iter().all(|value| (0.0..=1.0).contains(value)), "{motor:?}");
             }
         }
-        let idle = motor(&driving(0.0, (0.0, 0.0)), 0.0);
-        let fast = motor(&driving(0.0, (10.9, 0.0)), 1.0);
+        let idle = motor(&driving(0.0, (0.0, 0.0)), Layout::Pit, 0.0);
+        let fast = motor(&driving(0.0, (10.9, 0.0)), Layout::Pit, 1.0);
         assert!(idle.revs < 0.2 && fast.revs > 0.8 && fast.skid <= 0.0);
     }
 

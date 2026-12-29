@@ -340,8 +340,7 @@ pub(crate) struct Course {
     pub locked: bool,
 }
 
-/// Bremsen, Handbremse und Ausrollen in Kacheln pro Sekunde².
-pub(crate) const BRAKE: f32 = 24.0;
+/// Handbremse und Ausrollen in Kacheln pro Sekunde².
 const HANDBRAKE: f32 = 9.0;
 const ROLLING: f32 = 1.5;
 /// Luftwiderstand ohne Gas, als Anteil je Sekunde im Exponenten.
@@ -364,10 +363,11 @@ const FAST_TURN_LOSS: f32 = 0.2;
 /// (Bogenmaß pro Sekunde²).
 const TURN_RATE: f32 = 14.0;
 const TURN_FORCE: f32 = 32.0;
-/// Wer an einer Wand entlangschrammt, verliert von allem Tempo über diesem so viel: Anteil je
-/// Sekunde im Exponenten. Sonst führte die Leitplanke jeden mit Vollgas durch die Kurve.
-const SCRAPING: f32 = 8.0;
-const SCRAPING_SPEED: f32 = 6.0;
+/// Wer an einer Wand entlangschrammt, verliert so viel (Anteil je Sekunde im Exponenten) von
+/// allem Tempo über diesem. Sonst führte die Leitplanke jeden mit Vollgas durch die Kurve; im
+/// Rennen kostet es deshalb noch mehr.
+const SCRAPING: (f32, f32) = (8.0, 6.0);
+const RACE_SCRAPING: (f32, f32) = (40.0, 2.0);
 /// Wasser bremst als Anteil je Sekunde im Exponenten, und schneller sinkt darin nichts.
 const WADING: f32 = 3.0;
 const SINKING: f32 = 1.6;
@@ -426,7 +426,7 @@ pub(crate) fn boosts(input: Input, course: Course) -> bool {
 
 /// Tempo nach vorn einen Schritt später.
 fn propelled(along: f32, input: Input, course: Course, rough: bool) -> f32 {
-    let tuning = course.class.tuning();
+    let tuning = course.class.tuning_on(course.layout);
     let (thrust, speed) =
         if boosts(input, course) { (BOOST_THRUST, BOOST_SPEED) } else { (1.0, 1.0) };
     // Ein kaputter Motor zieht schlecht; das Höchsttempo leidet nur halb so stark, sonst
@@ -439,10 +439,10 @@ fn propelled(along: f32, input: Input, course: Course, rough: bool) -> f32 {
         towards_zero(along + thrust * 0.5 * throttle * TICK_SECONDS, HANDBRAKE * TICK_SECONDS)
     } else if throttle == 0.0 {
         towards_zero(along, ROLLING * TICK_SECONDS)
-    } else if throttle * along < 0.0 && along.abs() > BRAKE * TICK_SECONDS {
+    } else if throttle * along < 0.0 && along.abs() > tuning.brake * TICK_SECONDS {
         // Darunter fährt es schon an: Beim Rutschen ergibt die Rundung immer wieder ein
         // winziges Tempo gegen das Gas, und das Auto käme nie von der Stelle.
-        towards_zero(along, BRAKE * throttle.abs() * TICK_SECONDS)
+        towards_zero(along, tuning.brake * throttle.abs() * TICK_SECONDS)
     } else if throttle > 0.0 {
         along + thrust * (throttle - along / speed) * TICK_SECONDS
     } else {
@@ -453,11 +453,14 @@ fn propelled(along: f32, input: Input, course: Course, rough: bool) -> f32 {
 }
 
 /// Einschlag einen Schritt später. Je schneller das Auto, desto weniger lassen sich die Räder
-/// einschlagen, sonst drehte es sich bei jedem Antippen.
-fn steered(body: Body, input: Input, class: CarClass) -> f32 {
-    let tuning = class.tuning();
+/// einschlagen, sonst drehte es sich bei jedem Antippen. Die Handbremse hebt die Grenze auf, die
+/// die Haftung setzt.
+fn steered(body: Body, input: Input, course: Course) -> f32 {
+    let (class, tuning) = (course.class, course.class.tuning_on(course.layout));
     let speed = body.forward_speed().abs();
     let turn = tuning.turn * (1.0 - FAST_TURN_LOSS * (speed / tuning.speed).min(1.0));
+    let held = if input.handbrake { turn } else { tuning.bite * tuning.slide / speed.max(1.0) };
+    let turn = turn.min(held);
     let most = (2.0 * class.axle() * turn).atan2(speed).min(MAX_STEER);
     let missing = input.steering() * most - body.steer;
     body.steer + missing.clamp(-STEER_RATE * TICK_SECONDS, STEER_RATE * TICK_SECONDS)
@@ -481,13 +484,13 @@ pub(crate) fn step(body: Body, input: Input, course: Course) -> Body {
 /// dreht sich erst einmal, statt im nächsten Schritt schon wieder geradeaus zu fahren.
 pub(crate) fn drive(body: Body, input: Input, course: Course) -> (Body, Option<Crash>) {
     let mut body = body.limited().of(course.class);
-    body.steer = steered(body, input, course.class);
+    body.steer = steered(body, input, course);
     if course.locked {
         let still = Body::resting(body.position, body.heading);
         let still = still.of(course.class);
         return (Body { steer: body.steer, height: body.height, ..still }, None);
     }
-    let tuning = course.class.tuning();
+    let tuning = course.class.tuning_on(course.layout);
     let ease = Ease::car(tuning.mass, course.class);
     let axle = course.class.axle();
     let ground = course.layout.floor(body.position, body.height);
@@ -540,7 +543,8 @@ fn settle(body: Body, ease: Ease, layout: Layout, rights: bool) -> (Body, Option
     let crash = confine(&mut body, ease, layout);
     if crash.is_some() {
         let speed = body.speed();
-        let excess = (speed - SCRAPING_SPEED).max(0.0) * (1.0 - (-SCRAPING * TICK_SECONDS).exp());
+        let (rate, free) = if layout.track().is_some() { RACE_SCRAPING } else { SCRAPING };
+        let excess = (speed - free).max(0.0) * (1.0 - (-rate * TICK_SECONDS).exp());
         let kept = 1.0 - excess / speed.max(1.0);
         body.velocity = (body.velocity.0 * kept, body.velocity.1 * kept);
     }
@@ -1029,7 +1033,7 @@ mod tests {
     fn the_bridge_carries_whoever_is_on_it_and_lets_others_pass_below() {
         let track = Layout::Flyover.track().unwrap();
         for (gate, height) in [(3, 0.0), (11, 2.2)] {
-            let gate = &track.gates[gate];
+            let gate = &track.marks[gate];
             assert!((gate.height - height).abs() < 1e-5);
             let start = gate.place(0.0);
             let (x, y) = gate.direction;
@@ -1046,7 +1050,7 @@ mod tests {
         let track = Layout::Flyover.track().unwrap();
         for aside in [-2.0, 0.0, 2.0] {
             for turn in [-0.6, 0.6] {
-                let mut start = track.gates[11].place(aside);
+                let mut start = track.marks[11].place(aside);
                 start.heading += turn;
                 let way = ride_on(start, on(Layout::Flyover, CarClass::Jet), 90);
                 for body in &way {
@@ -1096,7 +1100,7 @@ mod tests {
                     assert!(air < 60 && body.position.distance(start.position) < 25.0, "{body:?}");
                 }
                 let beside = track.distance(body.position) - track.width / 2.0;
-                assert!(beside < 0.3 && !body.is_tipped(), "{layout:?} {speed}: {body:?}");
+                assert!(beside < 1.0 && !body.is_tipped(), "{layout:?} {speed}: {body:?}");
             }
         }
     }

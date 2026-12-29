@@ -258,8 +258,8 @@ impl Group {
 
     /// Beginnt im selbst gestarteten Spiel, was auf Mitspieler wartet: die Partie des
     /// Würfelrennens mit denen, die Platz genommen haben, oder in Bombenarena, Blechschaden und
-    /// Blechrennen die Runde, auch wenn noch nicht alle bereit sind. Von anderen bleibt das ohne
-    /// Wirkung.
+    /// Blechrennen die Runde, auch wenn noch nicht alle bereit sind. 10 s nach dem ersten
+    /// Zieleinlauf im Blechrennen beendet es das Rennen. Von anderen bleibt das ohne Wirkung.
     pub fn begin_match(&self) {
         self.command(Command::Begin);
     }

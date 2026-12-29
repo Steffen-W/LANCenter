@@ -151,18 +151,18 @@ const RACE: Guide = Guide {
     controls: &[
         ("WASD oder Pfeiltasten", "Gas, Bremse und rückwärts, lenken"),
         ("Leertaste, Umschalt", "Handbremse, bei der das Heck ausbricht, und Nitro"),
-        ("R halten", "Auto zurück ans letzte Tor setzen; der Schaden bleibt"),
+        ("R halten", "Auto zurück auf die Fahrbahn setzen; der Schaden bleibt"),
         ("Q und E", "Auto wählen, vor dem Start auch mit ← und →"),
         ("B", "bereit: Die Runde beginnt, sobald es alle sind"),
         ("C", "Kamera wechseln"),
     ],
     tips: &[
+        "Vor Kurven bremsen: Vollgas schiebt dich hinaus. In engen Kehren hilft die Handbremse.",
+        "Neben der Bahn und an der Leitplanke verlierst du Tempo. Nitro gibt es fürs Rammen und Driften.",
         "Acht Strecken wechseln sich ab. Zwischen den Rennen wählt rechts, wer das Spiel gestartet hat.",
-        "Am Seeviadukt kürzt ein Sprung über die Bühne ab. Wer zu langsam ist, landet im See.",
-        "Nach einem Totalschaden geht es nach zwei Sekunden am letzten Tor weiter.",
-        "In Innenstadt und Raffinerie führt eine Abkürzung mitten durch Glas, Zäune und Tanks.",
-        "Nitro gibt es fürs Rammen, Driften, Zerstören und für weite Sprünge.",
-        "Ist der Erste im Ziel, haben die anderen noch 30 Sekunden.",
+        "Am Seeviadukt kürzt ein Sprung über die Bühne ab, in Innenstadt und Raffinerie ein Weg durch Glas.",
+        "Ein Totalschaden beendet das Rennen für dich. Nur allein beim Üben geht es danach weiter.",
+        "Ist der Erste im Ziel, bleiben 30 Sekunden. Nach 10 kann der Starter das Rennen beenden (B).",
     ],
 };
 

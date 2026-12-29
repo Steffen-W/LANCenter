@@ -1018,10 +1018,10 @@ impl Ground {
         }
     }
 
-    /// Zebrastreifen quer über die Fahrbahn, hinter jedem dritten Tor.
+    /// Zebrastreifen quer über die Fahrbahn, hinter jedem dritten Punkt des Wegs.
     fn add_crossings(&mut self, track: &Track) {
         let bar = Shape::block(vec3(0.42, 0.002, 1.7), 0.0);
-        for gate in track.gates.iter().skip(2).step_by(3) {
+        for gate in track.marks.iter().skip(2).step_by(3) {
             let along = layout::along(gate.direction);
             let turn = Quat::from_rotation_y(along.x.atan2(along.z));
             let place = layout::ground(gate.position) + along * 2.4 + Vec3::Y * 0.026;
@@ -1371,7 +1371,7 @@ mod tests {
                 // Davon ist nur in der Übersicht alles zu sehen.
                 Layout::Lake => 70_000,
                 Layout::City | Layout::Refinery => 50_000,
-                _ if layout.track().is_some() => 32_000,
+                _ if layout.track().is_some() => 33_000,
                 // Ringsum steht eine Stadt.
                 Layout::Station | Layout::Market => 30_000,
                 _ => 24_000,

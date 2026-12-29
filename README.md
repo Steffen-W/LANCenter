@@ -286,18 +286,28 @@ Werte der Maschinen stehen in `world/machines.rs`, Wellen und Rettung in `world.
 
 - **Blechrennen** ist dasselbe Spiel mit anderem Schauplatz (`World::race`). Zustände, Bots und
   Darstellung teilen sich beide; was nur das Rennen braucht, steht in `world/race.rs`.
-- **Zurücksetzen:** Wer R eine halbe Sekunde hält, steht wieder am letzten Tor, vor dem ersten am
-  Startplatz. Der Schaden bleibt.
+- **Fahren im Rennen:** Auf Strecken gilt eine eigene Abstimmung (`Tuning::racing` in `class.rs`):
+  mehr Tempo, weniger Haftung, längerer Bremsweg. Mit Vollgas schiebt das Auto aus der Kurve, und
+  an der Leitplanke verliert es Tempo. Der Test `full_throttle_never_wins_a_race` hält das fest;
+  `curve_times` zeigt die Zahlen je Strecke und Auto.
+- **Zieleinlauf:** Nach dem Ersten bleiben den anderen 30 s; nach 10 s darf der Starter das Rennen
+  beenden (`State::can_end`). Autos im Ziel bleiben verwundbar, behalten aber ihren Platz.
+- **Totalschaden:** Wer sein Auto verliert, scheidet aus, und das Wrack verschwindet nach 2 s. Das
+  Rennen endet, sobald alle im Ziel oder ausgeschieden sind. Nur wer allein übt, fährt weiter.
+- **Hindernisse** stehen nur neben der Fahrbahn, Reifen außen an den Kurven.
+- **Zurücksetzen:** Wer R eine halbe Sekunde hält, steht wieder dort, wo er zuletzt auf der Fahrbahn
+  war (`Track::resume`), vor dem ersten Tor am Startplatz. Der Schaden bleibt.
 - **Strecken** stehen in `track.rs`. Eine Strecke ist eine Liste von Punkten, durch die der Weg
-  führt. An jedem steht ein Tor, und nur das jeweils nächste zählt. Fahrbahn, Leitplanken,
-  Startplätze und Karte entstehen daraus. `bridge` hebt den Weg an einem Tor an; Damm, Geländer und
-  Durchfahrt entstehen von selbst. Für mehrere Ebenen nennt `heights` die Höhe an jedem Punkt,
+  führt. An wenigen davon (`gates`) steht ein Tor, und nur das jeweils nächste zählt. Es müssen so
+  viele sein, dass sich kein Weg übers Gelände lohnt; das prüfen Tests. Fahrbahn, Leitplanken,
+  Startplätze und Karte entstehen daraus. `bridge` hebt den Weg an einem Punkt an; Damm, Geländer
+  und Durchfahrt entstehen von selbst. Für mehrere Ebenen nennt `heights` die Höhe an jedem Punkt,
   `open` die Abschnitte auf Stützen und `bare` die ohne Geländer. Eine neue Strecke braucht ihre
   Punkte dort und Einträge in `Layout` (`field.rs`).
-- **Abkürzungen** (`detours`) sind Fahrbahnen neben dem Weg, die niemand nehmen muss. Die Tore
-  dazwischen entfallen (`ungated`). Bots bleiben auf dem Weg.
+- **Abkürzungen** (`detours`) sind Fahrbahnen neben dem Weg, die niemand nehmen muss. Dazwischen
+  steht kein Tor. Bots bleiben auf dem Weg.
 - **Seen** sind Becken im Boden (`Layout::basins`). Wer darin versinkt, steht nach gut einer Sekunde
-  wieder am letzten Tor, ohne weiteren Schaden. Die Landschaft dazu zeichnet
+  wieder auf der Fahrbahn, ohne weiteren Schaden. Die Landschaft dazu zeichnet
   `client/src/games/derby/lake.rs`.
 
 Regeln für Schaden, Hindernisse und den Ablauf der Runden liegen in `world/`.

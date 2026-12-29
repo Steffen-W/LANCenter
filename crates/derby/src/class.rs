@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AXLE, CAR_LENGTH, CAR_WIDTH};
+use crate::{AXLE, CAR_LENGTH, CAR_WIDTH, Layout};
 
 /// Größe und Charakter eines Autos.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,8 +107,13 @@ impl CarClass {
     }
 
     /// Höchstes Tempo ohne Nitro in Kacheln pro Sekunde.
-    pub const fn top_speed(self) -> f32 {
-        self.tuning().speed
+    pub fn top_speed(self, layout: Layout) -> f32 {
+        self.tuning_on(layout).speed
+    }
+
+    /// Auf Strecken fährt sich jedes Auto anders als in der Arena, siehe [`Tuning::racing`].
+    pub(crate) fn tuning_on(self, layout: Layout) -> Tuning {
+        if layout.track().is_some() { self.tuning().racing(self) } else { self.tuning() }
     }
 
     pub(crate) const fn tuning(self) -> Tuning {
@@ -121,20 +126,9 @@ impl CarClass {
                 grip: 13.0,
                 slide: 36.0,
                 armor: 0.95,
-                tilt: 1.0,
-                rough: 0.5,
+                ..Tuning::ARENA
             },
-            Self::Medium => Tuning {
-                mass: 1.0,
-                speed: 11.0,
-                thrust: 18.0,
-                turn: 3.2,
-                grip: 8.0,
-                slide: 19.0,
-                armor: 1.0,
-                tilt: 1.0,
-                rough: 0.5,
-            },
+            Self::Medium => Tuning::ARENA,
             Self::Heavy => Tuning {
                 mass: 1.45,
                 speed: 9.8,
@@ -143,19 +137,17 @@ impl CarClass {
                 grip: 12.0,
                 slide: 27.0,
                 armor: 1.2,
-                tilt: 1.0,
-                rough: 0.5,
+                ..Tuning::ARENA
             },
             Self::Jet => Tuning {
                 mass: 0.7,
                 speed: 18.0,
                 thrust: 21.0,
-                turn: 3.2,
                 grip: 11.0,
                 slide: 20.0,
                 armor: 0.85,
-                tilt: 1.0,
                 rough: 0.35,
+                ..Tuning::ARENA
             },
             Self::Truck => Tuning {
                 mass: 2.0,
@@ -167,6 +159,7 @@ impl CarClass {
                 armor: 1.2,
                 tilt: 0.9,
                 rough: 0.45,
+                ..Tuning::ARENA
             },
             Self::Bus => Tuning {
                 mass: 1.7,
@@ -178,17 +171,17 @@ impl CarClass {
                 armor: 1.1,
                 tilt: 1.6,
                 rough: 0.45,
+                ..Tuning::ARENA
             },
             Self::Offroad => Tuning {
                 mass: 1.15,
                 speed: 10.4,
                 thrust: 17.5,
-                turn: 3.2,
                 grip: 14.0,
                 slide: 38.0,
-                armor: 1.0,
                 tilt: 1.1,
                 rough: 0.85,
+                ..Tuning::ARENA
             },
             Self::Roller => Tuning {
                 mass: 2.25,
@@ -200,6 +193,7 @@ impl CarClass {
                 armor: 1.05,
                 tilt: 0.35,
                 rough: 0.7,
+                ..Tuning::ARENA
             },
         }
     }
@@ -227,4 +221,49 @@ pub(crate) struct Tuning {
     pub tilt: f32,
     /// Was vom Höchsttempo neben einer offenen Strecke bleibt.
     pub rough: f32,
+    /// Wie stark es bremst, in Kacheln pro Sekunde².
+    pub brake: f32,
+    /// Enger, als dieses Vielfache von `slide` erlaubt, lenkt es bei hohem Tempo nicht ein.
+    pub bite: f32,
+}
+
+impl Tuning {
+    /// Das mittlere Auto in der Arena. Die anderen Klassen nennen nur, worin sie abweichen.
+    const ARENA: Self = Self {
+        mass: 1.0,
+        speed: 11.0,
+        thrust: 18.0,
+        turn: 3.2,
+        grip: 8.0,
+        slide: 19.0,
+        armor: 1.0,
+        tilt: 1.0,
+        rough: 0.5,
+        brake: 24.0,
+        bite: f32::INFINITY,
+    };
+
+    /// Abstimmung für Rennen: schneller, mit weniger Haftung und längerem Bremsweg. Mit Vollgas
+    /// schiebt das Auto über die Vorderräder aus der Kurve; wer sie bekommen will, muss vorher
+    /// vom Gas, bremsen oder das Heck mit der Handbremse herumwerfen.
+    ///
+    /// Schwere Autos sind langsamer, ziehen träge an und bremsen schlecht. Der Abstand bleibt so
+    /// klein, dass auch der Letzte noch in der Zeit nach dem Sieger ankommt.
+    fn racing(self, class: CarClass) -> Self {
+        let (speed, thrust, slide, brake) = match class {
+            CarClass::Light => (14.4, 14.0, 13.8, 16.5),
+            CarClass::Medium => (15.2, 15.5, 12.8, 16.0),
+            CarClass::Heavy => (14.0, 11.5, 13.0, 14.5),
+            CarClass::Jet => (17.5, 15.0, 12.6, 16.0),
+            CarClass::Truck => (12.2, 8.0, 11.6, 12.0),
+            CarClass::Bus => (13.0, 7.5, 11.6, 12.5),
+            CarClass::Offroad => (13.6, 13.0, 14.0, 16.0),
+            CarClass::Roller => (11.0, 8.5, 13.0, 14.0),
+        };
+        // Gelände bremst hier alle stärker, dafür unterscheiden sich die Klassen darin weniger.
+        let rough = 0.17 + 0.5 * self.rough;
+        // Sonst rutschte das Muskelauto bei diesem Tempo in jeder Kehre an die Planke.
+        let grip = self.grip.max(10.0);
+        Self { speed, thrust, grip, slide, rough, brake, bite: 1.2, ..self }
+    }
 }
