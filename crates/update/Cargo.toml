@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# Damit erfährt `crates/client/build.rs` die Version.
+links = "lancenter-update"
 
 [dependencies]
 data-encoding.workspace = true

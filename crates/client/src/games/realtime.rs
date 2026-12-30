@@ -135,13 +135,19 @@ pub(super) fn health_color(share: f32) -> Color {
     }
 }
 
-/// Verbindung eines Mitspielers in Worten. Fürs Spielgefühl zählt nur der Weg zu dem, der
-/// das Spiel ausrichtet; alles andere bleibt weg.
+/// Was neben dem Namen eines Mitspielers wichtig ist: ob man es selbst ist oder ob die
+/// Verbindung fehlt. Weg und Ping stehen nur in der Gruppe.
 pub(super) fn connection(view: &GroupView, key: MatchKey, seat: &Seat) -> Option<(String, Color)> {
     let member = seat.member()?;
     let presence = view.member(member)?.presence;
     let relevant = key.starter == view.me || member == key.starter;
-    (relevant || presence == Presence::Me).then(|| presence_text(presence))
+    let shown = match presence {
+        Presence::Me => true,
+        Presence::Online(_) => false,
+        // Zählt nur auf dem Weg zu dem, der das Spiel ausrichtet.
+        Presence::Interrupted | Presence::Offline | Presence::OtherVersion(_) => relevant,
+    };
+    shown.then(|| presence_text(presence))
 }
 
 /// Setzt einen Eintrag. Nummern aus dem Netz können außerhalb liegen und bleiben dann ohne

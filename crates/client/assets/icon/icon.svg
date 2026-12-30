@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Das übliche Zeichen für ein LAN: Rechner an einer Leitung, in den Farben der Spieler. -->
+  <rect x="0" y="0" width="256" height="256" rx="52" ry="52" fill="#2b57b8"/>
+  <rect x="12" y="12" width="232" height="232" rx="42" ry="42" fill="#1e2436"/>
+  <path d="M128 96 L128 136 M72 168 L72 136 L184 136 L184 168" fill="none" stroke="#edf0f7" stroke-width="16"/>
+  <rect x="84" y="32" width="88" height="64" rx="10" ry="10" fill="#f05959"/>
+  <rect x="28" y="160" width="88" height="64" rx="10" ry="10" fill="#fcc442"/>
+  <rect x="140" y="160" width="88" height="64" rx="10" ry="10" fill="#61cc75"/>
+  <path d="M100 48 L156 48 L156 80 L100 80 Z M44 176 L100 176 L100 208 L44 208 Z M156 176 L212 176 L212 208 L156 208 Z" fill="#1e2436"/>
+</svg>

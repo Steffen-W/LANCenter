@@ -17,6 +17,7 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 
 1. **Gruppe erstellen**, „Einladung kopieren“ und zum Beispiel über Discord schicken.
 2. Die anderen kopieren die Nachricht und klicken auf **„Mit kopiertem Code beitreten“**.
+   Das Programm nimmt den Code direkt aus der Zwischenablage, ein Eingabefeld gibt es nicht.
    Text rund um den Code stört nicht. Im LAN erscheinen Gruppen von selbst in der Liste.
 3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**. **„Anleitung“**
    neben jedem Spiel erklärt Ziel und Steuerung.
@@ -166,6 +167,19 @@ OpenGL oft. Den genauen Grund nennen eine Meldung und das Protokoll.
 meldet sich SmartScreen bei einer frisch heruntergeladenen Datei. „Weitere Informationen“
 und dann „Trotzdem ausführen“ startet es. Updates aus der Gruppe sind davon nicht betroffen.
 
+**Windows blockiert den Start ganz:** Das ist Smart App Control in Windows 11. Es kennt kein
+„Trotzdem ausführen“ und keine Ausnahmen. Über Programme ohne Signatur entscheidet Microsofts
+Cloud für jede Datei neu, deshalb kann eine Version laufen und die nächste nicht. Vermutlich
+trifft das auch Updates aus der Gruppe. Dagegen hilft:
+
+- die blockierte `lancenter.exe` als Entwickler
+  [bei Microsoft prüfen lassen](https://www.microsoft.com/en-us/wdsi/filesubmission), ohne Garantie
+  und nur für genau diese Datei
+- Smart App Control ausschalten, unter Windows-Sicherheit → App- und Browsersteuerung. Das senkt
+  den Schutz des ganzen Rechners, und unter älteren Ständen von Windows 11 lässt es sich nur durch
+  eine Neuinstallation wieder einschalten.
+- auf Dauer nur eine gekaufte Signatur
+
 **Das Fenster bleibt schwarz:** LANCenter merkt das kurz nach dem Start und fragt, ob es
 mit einfacher Grafik neu starten soll. Hilft auch das nicht, steht im Protokoll unter
 „Grafik“, welche Karte und welcher Treiber im Spiel sind.
@@ -216,6 +230,13 @@ cargo test --workspace
 
 `vendor/miniquad` ist eine Kopie der Fensterbibliothek mit kleinen Korrekturen beim Ablegen von
 Dateien. Was sich gegenüber dem Original unterscheidet, steht in ihrer `README.md`.
+
+Dem Windows-Archiv liegt `client/assets/LIESMICH-windows.txt` als `LIESMICH.txt` bei. Darin steht,
+was das Programm auf dem PC und im Netzwerk tut; ändert sich das, gehört es auch dorthin.
+
+Das Symbol steht in `client/assets/icon/icon.svg`. Nach einer Änderung erzeugt `scripts/icon.sh`
+daraus die Dateien für Windows und das Fenster; das braucht ImageMagick. Die Angaben in den
+Dateieigenschaften unter Windows setzt `client/build.rs`.
 
 Verbindungen zwischen zwei Rechnern lassen sich ohne Oberfläche testen:
 

@@ -17,6 +17,8 @@ fn main() {
         .map_or_else(|_| commit_time().unwrap_or(0).to_string(), |time| format!("{time}-dev"));
     let (major, minor) = (env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"));
     println!("cargo::rustc-env=LANCENTER_VERSION={major}.{minor}.{build}");
+    // Für die Dateieigenschaften unter Windows, siehe `crates/client/build.rs`.
+    println!("cargo::metadata=VERSION={major}.{minor}.{build}");
 }
 
 fn commit_time() -> Option<u64> {

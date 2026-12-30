@@ -738,7 +738,7 @@ pub(crate) fn presence_text(presence: Presence) -> (String, Color) {
         Presence::Online(Some(link)) => {
             let ping = link.ping.as_millis();
             if link.relayed {
-                (format!("Relay · {ping} ms"), WARNING)
+                (format!("Hilfsserver · {ping} ms"), WARNING)
             } else {
                 (format!("direkt · {ping} ms"), GOOD)
             }

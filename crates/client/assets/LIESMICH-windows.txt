@@ -1,0 +1,81 @@
+LANCenter
+=========
+
+Kleine Mehrspielerspiele für Freunde, im LAN und übers Internet: Schach, Vier gewinnt,
+Würfelrennen, Bombenarena, Schrottwache, Blechschaden und Blechrennen. Dazu lassen sich
+Dateien in der Gruppe teilen. Ohne Konto, ohne Werbung, ohne Installation.
+
+
+START
+-----
+1. Das Archiv ganz entpacken und lancenter.exe starten.
+2. Einer klickt auf "Neue Gruppe erstellen", dann auf "Einladung kopieren", und schickt sie
+   den anderen.
+3. Die anderen markieren die Nachricht, kopieren sie mit Strg+C und klicken auf
+   "Mit kopiertem Code beitreten". Ein Eingabefeld gibt es nicht: Das Programm nimmt den
+   Code direkt aus der Zwischenablage. Text rund um den Code stört nicht.
+   Im LAN erscheinen Gruppen von selbst in der Liste.
+
+lancenter.update am besten daneben liegen lassen. Damit kann das Programm seine Version
+an Mitspieler weitergeben.
+
+
+WENN WINDOWS SICH MELDET
+------------------------
+Das Programm hat keine gekaufte Signatur. Windows kennt den Hersteller deshalb nicht und
+ist vorsichtig. Das allein heißt nicht, dass etwas gefunden wurde.
+
+"Der Computer wurde durch Windows geschützt" (SmartScreen)
+   "Weitere Informationen", dann "Trotzdem ausführen".
+
+Smart App Control blockiert die Datei
+   Hier gibt es kein "Trotzdem ausführen" und keine Ausnahme für einzelne Programme.
+   Bitte dem Absender Bescheid geben. Eine andere Version kann durchgehen. Abschalten
+   ginge auch, senkt aber den Schutz des ganzen PCs.
+
+Die Firewall fragt nach dem Netzwerkzugriff
+   Normal beim ersten Start, denn Mitspieler verbinden sich direkt mit diesem PC. Für
+   private Netzwerke zulassen. Versehentlich abgebrochen? Nachholen unter
+   Windows-Sicherheit, "Firewall & Netzwerkschutz".
+
+Windows Defender meldet einen Virus
+   NICHT AUSFÜHREN! Die Datei könnte verändert worden sein. Nichts zulassen oder
+   wiederherstellen, sondern den Ersteller kontaktieren und auf seine Antwort warten.
+
+Das Programm nur von jemandem annehmen, den man kennt.
+
+
+WAS ES AUF DEM PC TUT
+---------------------
+- Braucht keine Adminrechte, startet nicht mit Windows und läuft nach dem Schließen
+  nicht weiter.
+- Speichert Einstellungen, Gruppe und Protokolle in %APPDATA%\lancenter.
+- Legt geladene Dateien in den Ordner LANCenter unter den eigenen Downloads.
+- Liest nur Dateien, die man selbst ins Fenster zieht oder einfügt, und die
+  Zwischenablage nur beim Einfügen oder Beitreten.
+- Ersetzt bei einem Update die eigene lancenter.exe. Das geschieht erst nach einem Klick
+  und nur mit einem Paket, das der Entwickler signiert hat.
+
+Entfernen: den Programmordner und %APPDATA%\lancenter löschen.
+
+
+WAS ES IM NETZWERK TUT
+----------------------
+- Sucht im LAN nach anderen LANCentern (mDNS). Eine sichtbare Gruppe steht jedem im
+  selben LAN offen. Wer das nicht will, schaltet im Startmenü "Im LAN anzeigen" aus.
+- Verbindet die Mitglieder möglichst direkt und immer verschlüsselt, meist über
+  UDP-Port 47800. Dafür kann es den Router um eine Portfreigabe bitten (UPnP).
+- Nutzt in einer Gruppe öffentliche Hilfsserver des Iroh-Projekts. Sie helfen beim
+  Verbinden und leiten Daten nur weiter, wenn es direkt nicht geht. In der
+  Mitgliederliste steht dann "Hilfsserver" statt "direkt". Sie sehen IP-Adressen, aber
+  keine Inhalte.
+  "Nur Direktverbindung" im Startmenü schaltet sie ab.
+- Mitglieder einer Gruppe können die IP-Adressen der anderen erfahren.
+- Schickt keine Nutzungsdaten oder Protokolle an den Entwickler.
+
+
+NICHT WEITERGEBEN
+-----------------
+- Einladungen nur an Leute, die mitspielen sollen: Wer den Code hat, kann beitreten.
+- identity.key und group.txt aus %APPDATA%\lancenter gehören nur auf den eigenen PC.
+- Protokolle helfen bei der Fehlersuche, enthalten aber Namen und IP-Adressen.

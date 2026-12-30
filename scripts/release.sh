@@ -71,7 +71,8 @@ mkdir -p dist
 target/release/lancenter-release pack dist/lancenter.update \
     "linux-x86_64=$linux" "windows-x86_64=$windows" "$@"
 
-# Packt ein Programm mit Update-Paket und Lizenz. Aufruf: archive PLATTFORM PROGRAMM
+# Packt ein Programm mit Update-Paket und Lizenz, für Windows auch mit Anleitung.
+# Aufruf: archive PLATTFORM PROGRAMM
 archive() {
     local platform=$1 program=$2 name="lancenter-$version-$1" stage
     stage=$(mktemp -d)
@@ -79,6 +80,9 @@ archive() {
     cp "$program" dist/lancenter.update "$stage/LANCenter/"
     cp crates/client/assets/DejaVuSans-LICENSE.txt "$stage/LANCenter/"
     if [[ $platform == windows-* ]]; then
+        # Mit BOM und Windows-Zeilenenden, damit jeder Editor dort Umlaute und Zeilen erkennt.
+        { printf '\xef\xbb\xbf'; sed 's/$/\r/' crates/client/assets/LIESMICH-windows.txt; } \
+            >"$stage/LANCenter/LIESMICH.txt"
         python -m zipfile -c "dist/$name.zip" "$stage/LANCenter"
     else
         tar -czf "dist/$name.tar.gz" -C "$stage" LANCenter

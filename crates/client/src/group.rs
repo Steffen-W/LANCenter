@@ -341,9 +341,11 @@ impl GroupScreen {
             let online = matches!(member.presence, Presence::Me | Presence::Online(_));
             ui.dot(vec2(68.0, y - 6.0), if online { GOOD } else { status_color });
             let color = if online { TEXT } else { MUTED };
-            ui.text(member.name.as_str(), 86.0, y, 18.0, color, Align::Left);
             let offline = member.presence == Presence::Offline;
             let right = if offline { 390.0 } else { 422.0 };
+            let free = right - ui.width(&status, 14.0) - 10.0 - 86.0;
+            let name = ui.shortened(member.name.as_str(), free, 18.0);
+            ui.text(&name, 86.0, y, 18.0, color, Align::Left);
             ui.text(&status, right, y, 14.0, status_color, Align::Right);
             // Wer nicht mehr kommt, lässt sich aus der Liste nehmen.
             if offline && ui.small_button(Rect::new(400.0, y - 18.0, 24.0, 24.0), "×") {

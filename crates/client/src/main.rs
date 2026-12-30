@@ -70,6 +70,7 @@ fn main() {
         // Vierfach geglättete Kanten; bietet die Grafikkarte das nicht, wählt miniquad
         // das Nächstliegende.
         sample_count: if settings.simple_graphics { 1 } else { 4 },
+        icon: Some(window_icon()),
         ..Default::default()
     };
     window.platform.swap_interval = Some(1);
@@ -81,6 +82,20 @@ fn main() {
     };
     let start = Start { handover, profile, logs, settings, settings_file };
     macroquad::Window::from_config(config, run(start));
+}
+
+/// Symbol in Titelleiste und Taskleiste. Das der Datei setzt `build.rs`.
+fn window_icon() -> miniquad::conf::Icon {
+    fn pixels<const LENGTH: usize>(png: &[u8]) -> [u8; LENGTH] {
+        let image = Image::from_file_with_format(png, Some(ImageFormat::Png));
+        let bytes = image.expect("Das Symbol ist ein gültiges PNG").bytes;
+        bytes.try_into().expect("Das Symbol hat die Größe aus seinem Dateinamen")
+    }
+    miniquad::conf::Icon {
+        small: pixels(include_bytes!("../assets/icon/16.png")),
+        medium: pixels(include_bytes!("../assets/icon/32.png")),
+        big: pixels(include_bytes!("../assets/icon/64.png")),
+    }
 }
 
 /// Version samt Commit, damit sich jeder Stand eindeutig zuordnen lässt.
@@ -129,5 +144,13 @@ async fn run(start: Start) {
         restart.launch();
     } else if again {
         restart::again();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn window_icon_has_the_expected_sizes() {
+        super::window_icon();
     }
 }
