@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    GameKind, Invite, NetworkMode, PlayerName, SavedGroup,
+    GameKind, GroupName, Invite, NetworkMode, Password, PlayerName, SavedGroup,
     contact::{Contact, is_public},
     dial::{self, Reception},
     endpoint::{bind, local_port, primary_address},
@@ -33,7 +33,8 @@ use crate::{
     lan,
     link::{Departure, Link, LinkInfo, Streams, encode},
     matches::{Hosted, MatchInfo, Outcome, RESERVATION, Seat},
-    protocol::{CloseCode, Hello, Message, Packet, RejectReason, Reply, Request},
+    protocol::{CloseCode, Hello, Latest, Message, Packet, RejectReason, Reply, Request},
+    unlock::{Gate, unlock},
     update::{self, UpdateError, UpdateService},
 };
 
@@ -121,6 +122,13 @@ struct Actor {
     endpoint: Endpoint,
     release: Arc<Release>,
     secret: Secret,
+    title: Latest<GroupName>,
+    password: watch::Sender<Latest<Password>>,
+    /// Ob die Gruppe im LAN erscheinen soll.
+    visible: bool,
+    /// Ob schon bekannt ist, ob sie ein Passwort hat. Vorher darf sie dort nicht erscheinen,
+    /// denn ohne Passwort steht ihr Geheimnis dabei.
+    settled: bool,
     /// Zufällig je Lauf, siehe [`Hello::session`].
     session: u64,
     own: Contact,
@@ -145,37 +153,29 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
     let lease = driver.cancel.run_until_cancelled(config.identity.lease.acquire()).await;
     let Some(Ok(_lease)) = lease else { return };
 
-    let last_port = match &config.entry {
+    let GroupConfig { identity, name, mode, visible_in_lan: visible, entry } = &config;
+    let last_port = match entry {
         Entry::Resume(saved) if saved.port != 0 => Some(saved.port),
         _ => None,
     };
-    let key = &config.identity.key;
-    let endpoint = match bind(config.mode, release.version, key, last_port).await {
-        Ok(endpoint) => endpoint,
-        Err(error) => {
-            driver.view.send_modify(|view| {
-                let reason = EndReason::Network(error.to_string());
-                Arc::make_mut(view).status = GroupStatus::Ended(reason);
-            });
-            return;
-        }
+    let fail = |reason| {
+        driver.view.send_modify(|view| Arc::make_mut(view).status = GroupStatus::Ended(reason));
     };
-    let entry = match &config.entry {
-        Entry::Create => "erstellen",
-        Entry::Join(_) => "beitreten",
-        Entry::Resume(_) => "zurückkehren",
+    let endpoint = match bind(*mode, release.version, &identity.key, last_port).await {
+        Ok(endpoint) => endpoint,
+        Err(error) => return fail(EndReason::Network(error.to_string())),
     };
     let port = local_port(&endpoint);
-    tracing::info!(entry, mode = ?config.mode, visible = config.visible_in_lan, port, "Gruppe");
-    let (secret, status, peers) = match config.entry {
-        Entry::Create => (Secret::generate(), GroupStatus::Active, Vec::new()),
-        Entry::Join(invite) => {
-            let contact = Contact { addr: invite.host, name: PlayerName::from("") };
-            (invite.secret, GroupStatus::Connecting, vec![Peer::new(contact, false)])
-        }
-        Entry::Resume(saved) => {
-            let peers = saved.contacts.into_iter().map(|contact| Peer::new(contact, true));
-            (saved.secret, GroupStatus::Active, peers.collect())
+    tracing::info!(entry = describe(entry), ?mode, visible, port, "Gruppe");
+    let origin = driver.cancel.run_until_cancelled(origin(&endpoint, entry)).await;
+    let Origin { secret, status, title, password, settled, peers } = match origin {
+        Some(Ok(origin)) => origin,
+        ended => {
+            endpoint.close().await;
+            if let Some(Err(reason)) = ended {
+                fail(reason);
+            }
+            return;
         }
     };
     let me = endpoint.id();
@@ -185,15 +185,15 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
         .filter(|&(id, _)| id != me)
         .collect();
 
-    let announcement =
-        lan::announce(&endpoint, config.visible_in_lan, release.version, secret, &config.name);
+    let announcement = lan::announce(&endpoint, *visible);
     let (events, incoming) = mpsc::channel(256);
     let tasks = TaskTracker::new();
     let files = Arc::new(Files::new(release.version, secret));
     let reception = Arc::new(Reception {
         release: release.clone(),
-        name: config.name.clone(),
+        name: name.clone(),
         secret,
+        gate: Gate::new(password.subscribe(), secret),
         updates: UpdateService::default(),
         files: files.clone(),
         events: events.clone(),
@@ -203,16 +203,20 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
     let (invites_tx, invites) = watch::channel(None);
     tasks.spawn(driver.cancel.clone().run_until_cancelled_owned(publish_invite(
         endpoint.clone(),
-        (release.version, config.mode, secret),
+        (release.version, *mode, secret),
         invites_tx,
     )));
 
     let mut actor = Actor {
-        own: Contact { addr: endpoint.addr(), name: config.name },
+        own: Contact { addr: endpoint.addr(), name: name.clone() },
         port,
         endpoint,
         release,
         secret,
+        title,
+        password,
+        visible: *visible,
+        settled,
         session: rand::random(),
         status,
         peers,
@@ -227,6 +231,7 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
         tasks,
         cancel: driver.cancel.clone(),
     };
+    actor.publish();
     let leaving = driver.leaving.clone();
     actor.run(driver, incoming, invites).await;
 
@@ -243,6 +248,63 @@ pub(crate) async fn run(release: Arc<Release>, config: GroupConfig, driver: Driv
     actor.endpoint.close().await;
     actor.tasks.close();
     tokio::time::timeout(Duration::from_secs(2), actor.tasks.wait()).await.ok();
+}
+
+/// Kurzform für Protokolle.
+fn describe(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Create => "erstellen",
+        Entry::Join(_) => "beitreten",
+        Entry::Unlock(..) => "mit Passwort beitreten",
+        Entry::Resume(_) => "zurückkehren",
+    }
+}
+
+/// Womit die Gruppe beginnt, je nachdem, wie man in sie kommt.
+struct Origin {
+    secret: Secret,
+    status: GroupStatus,
+    title: Latest<GroupName>,
+    password: watch::Sender<Latest<Password>>,
+    /// Siehe [`Actor::settled`].
+    settled: bool,
+    peers: Vec<Peer>,
+}
+
+async fn origin(endpoint: &Endpoint, entry: &Entry) -> Result<Origin, EndReason> {
+    let join = |invite: &Invite, secret, password: Latest<Password>, settled| Origin {
+        secret,
+        status: GroupStatus::Connecting,
+        title: Latest::default(),
+        password: watch::Sender::new(password),
+        settled,
+        peers: vec![Peer::new(Contact { addr: invite.host.clone(), name: "".into() }, false)],
+    };
+    Ok(match entry {
+        Entry::Create => Origin {
+            secret: Secret::generate(),
+            status: GroupStatus::Active,
+            title: Latest::default(),
+            password: watch::Sender::default(),
+            settled: true,
+            peers: Vec::new(),
+        },
+        Entry::Join(invite) => join(invite, invite.secret, Latest::default(), false),
+        Entry::Unlock(invite, password) => {
+            let secret = unlock(endpoint, &invite.host, password.clone()).await?;
+            // Den genauen Stand nennt gleich das Mitglied; er ist in jedem Fall neuer.
+            let password = Latest { revision: 0, value: password.clone() };
+            join(invite, secret, password, true)
+        }
+        Entry::Resume(saved) => Origin {
+            secret: saved.secret,
+            status: GroupStatus::Active,
+            title: saved.title.clone(),
+            password: watch::Sender::new(saved.password.clone()),
+            settled: true,
+            peers: saved.contacts.iter().map(|c| Peer::new(c.clone(), true)).collect(),
+        },
+    })
 }
 
 impl Actor {
@@ -415,6 +477,8 @@ impl Actor {
         let current = self.hosted.as_ref().map(|hosted| hosted.info.clone());
         self.send(id, &Message::Match(current));
         self.send(id, &Message::Offers(self.own_offers()));
+        self.send(id, &Message::Title(self.title.clone()));
+        self.send(id, &Message::Password(self.password.borrow().clone()));
         self.share_contacts();
     }
 
@@ -565,6 +629,23 @@ impl Actor {
         }
     }
 
+    fn set_password(&mut self, password: Password) {
+        if self.password.send_if_modified(|current| current.set(password)) {
+            self.broadcast(&Message::Password(self.password.borrow().clone()));
+            self.settled = true;
+            self.publish();
+        }
+    }
+
+    /// Zeigt die Gruppe im LAN, mit Passwort ohne ihr Geheimnis.
+    fn publish(&self) {
+        if self.visible && self.settled {
+            let locked = !self.password.borrow().value.is_empty();
+            let version = self.release.version;
+            lan::publish(&self.endpoint, version, self.secret, &self.own.name, locked);
+        }
+    }
+
     /// Macht alle Verbundenen miteinander bekannt.
     fn share_contacts(&self) {
         let linked = self.peers.values().filter(|peer| peer.link.is_some()).take(MAX_LINKED);
@@ -670,6 +751,13 @@ impl Actor {
         match message {
             Message::Contacts(contacts) => self.learn(from, contacts),
             Message::Match(info) => self.match_news(from, info),
+            Message::Title(title) => {
+                if title > self.title {
+                    self.title = title;
+                    // Vielleicht ist der Absender nicht mit allen verbunden.
+                    self.broadcast(&Message::Title(self.title.clone()));
+                }
+            }
             Message::Request { id, request } => {
                 if self.hosted.as_ref().is_some_and(|hosted| hosted.info.id == id) {
                     self.apply(from, &self.name_of(from), request);
@@ -679,6 +767,17 @@ impl Actor {
                 offers.truncate(MAX_OFFERS);
                 if let Some(peer) = self.peers.get_mut(&from) {
                     peer.offers = offers;
+                }
+            }
+            Message::Password(password) => {
+                let newer = password > *self.password.borrow();
+                if newer {
+                    self.password.send_replace(password.clone());
+                    self.broadcast(&Message::Password(password));
+                }
+                if newer || !self.settled {
+                    self.settled = true;
+                    self.publish();
                 }
             }
             Message::Refused(id) => {
@@ -791,6 +890,12 @@ impl Actor {
                 }
             }
             Command::LeaveMatch => self.leave_match(),
+            Command::Rename(name) => {
+                if self.title.set(name) {
+                    self.broadcast(&Message::Title(self.title.clone()));
+                }
+            }
+            Command::SetPassword(password) => self.set_password(password),
             Command::Play(action) => {
                 let info = self.playing.and_then(|key| self.match_info(key));
                 if let Some(turn) = info.and_then(MatchInfo::turn) {
@@ -1032,6 +1137,8 @@ impl Actor {
         GroupView {
             status: self.status.clone(),
             me: self.own.id(),
+            name: self.title.value.clone(),
+            password: self.password.borrow().value.clone(),
             members: std::iter::once(me).chain(others).collect(),
             matches: own_match
                 .into_iter()
@@ -1046,6 +1153,8 @@ impl Actor {
                 secret: self.secret,
                 port: self.port,
                 contacts: known.map(|peer| peer.contact.clone()).take(MAX_LINKED).collect(),
+                title: self.title.clone(),
+                password: self.password.borrow().clone(),
             }),
             notice: self.notice.clone(),
         }

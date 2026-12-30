@@ -21,6 +21,7 @@ mod matches;
 mod profile;
 mod protocol;
 mod recipient;
+mod unlock;
 mod update;
 
 use std::{io, sync::Arc, time::Duration};
@@ -42,7 +43,9 @@ pub use lan::{LanBrowser, LanGroup};
 pub use link::LinkInfo;
 pub use matches::{GameKind, MatchId, MatchInfo, Occupant, Seat, Stage};
 pub use profile::{Identity, Profile};
-pub use protocol::{MAX_NAME_CHARS, PlayerName};
+pub use protocol::{
+    GroupName, MAX_GROUP_NAME_CHARS, MAX_NAME_CHARS, MAX_PASSWORD_CHARS, Password, PlayerName,
+};
 pub use update::{Transfer, TransferState, UpdateError};
 
 /// Hintergrund-Laufzeit für alle Verbindungen.

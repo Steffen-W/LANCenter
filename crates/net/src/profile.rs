@@ -42,12 +42,14 @@ impl Identity {
     }
 }
 
-/// Ordner mit Schlüssel und letzter Gruppe.
+/// Ordner mit Schlüssel und Gruppen.
 ///
 /// Läuft das Programm ein zweites Mal, ist der Ordner bereits vergeben. Diese
-/// Instanz arbeitet dann mit einem flüchtigen Schlüssel und speichert nichts.
+/// Instanz arbeitet dann mit einem flüchtigen Schlüssel und merkt sich ihre Gruppen
+/// nur, bis sie endet.
 pub struct Profile {
     identity: Identity,
+    groups: Vec<SavedGroup>,
     storage: Option<Storage>,
     problem: Option<String>,
 }
@@ -65,6 +67,7 @@ impl Profile {
             Ok(profile) => profile,
             Err(error) => Self {
                 identity: Identity::temporary(),
+                groups: Vec::new(),
                 storage: None,
                 problem: Some(format!(
                     "Profil nicht verfügbar, dieses Mal wird nichts gespeichert: {error}"
@@ -107,8 +110,10 @@ impl Profile {
             write_private(&path, &HEXLOWER.encode(&key.to_bytes()))?;
             key
         };
+        let (groups, unreadable) = load_groups(&folder.join(GROUP_FILE));
+        let problem = problem.or(unreadable);
         let storage = Storage { folder: folder.to_owned(), _lock: lock };
-        Ok(Self { identity: Identity::new(key), storage: Some(storage), problem })
+        Ok(Self { identity: Identity::new(key), groups, storage: Some(storage), problem })
     }
 
     /// Was beim Öffnen schiefging. Wird nicht selbst protokolliert, weil das Protokoll
@@ -126,32 +131,51 @@ impl Profile {
         &self.identity
     }
 
-    /// Zuletzt benutzte Gruppe, falls man sie nicht verlassen hat.
-    pub fn load_group(&self) -> Option<SavedGroup> {
-        let path = self.storage.as_ref()?.folder.join(GROUP_FILE);
-        let group = SavedGroup::parse(&fs::read_to_string(path).ok()?);
-        if group.is_none() {
-            tracing::warn!("Gespeicherte Gruppe nicht lesbar");
-        }
-        group
+    /// Alle Gruppen, denen man angehört, die zuletzt benutzte zuerst.
+    pub fn groups(&self) -> &[SavedGroup] {
+        &self.groups
     }
 
-    pub fn save_group(&self, group: &SavedGroup) {
-        let Some(storage) = &self.storage else { return };
-        if let Err(error) = write_private(&storage.folder.join(GROUP_FILE), &group.to_string()) {
-            tracing::warn!(%error, "Gruppe nicht gespeichert");
+    /// Merkt sich den neuen Stand einer Gruppe und stellt sie an die erste Stelle. Ohne andere
+    /// Mitglieder gibt es niemanden, zu dem man zurückkehren könnte; dann entfällt sie.
+    pub fn save_group(&mut self, group: &SavedGroup) {
+        self.groups.retain(|other| !other.same_group(group));
+        if !group.contacts.is_empty() {
+            self.groups.insert(0, group.clone());
         }
+        self.write_groups();
     }
 
-    pub fn forget_group(&self) {
+    pub fn forget_group(&mut self, group: &SavedGroup) {
+        self.groups.retain(|other| !other.same_group(group));
+        self.write_groups();
+    }
+
+    fn write_groups(&self) {
         let Some(storage) = &self.storage else { return };
-        match fs::remove_file(storage.folder.join(GROUP_FILE)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                tracing::warn!(%error, "Gespeicherte Gruppe nicht gelöscht");
-            }
-            _ => {}
+        let lines: Vec<_> = self.groups.iter().map(ToString::to_string).collect();
+        if let Err(error) = write_private(&storage.folder.join(GROUP_FILE), &lines.join("\n")) {
+            tracing::warn!(%error, "Gruppen nicht gespeichert");
         }
     }
+}
+
+/// Eine Gruppe je Zeile. Ältere Versionen haben nur eine einzige gespeichert.
+fn load_groups(path: &Path) -> (Vec<SavedGroup>, Option<String>) {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (Vec::new(), None),
+        Err(error) => {
+            return (Vec::new(), Some(format!("Gespeicherte Gruppen nicht lesbar: {error}")));
+        }
+    };
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let mut groups: Vec<_> = lines.clone().filter_map(SavedGroup::parse).collect();
+    let damaged = lines.count() - groups.len();
+    let problem = (damaged > 0).then(|| format!("{damaged} gespeicherte Gruppen nicht lesbar"));
+    // Ältere Versionen haben auch Gruppen ohne andere Mitglieder gespeichert.
+    groups.retain(|group| !group.contacts.is_empty());
+    (groups, problem)
 }
 
 fn parse_key(content: &[u8]) -> Option<SecretKey> {
@@ -182,6 +206,7 @@ fn write_private(path: &Path, content: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{contact::Contact, invite::Secret, protocol::Latest};
 
     #[test]
     fn identity_survives_a_restart_and_damaged_files_are_replaced() {
@@ -210,6 +235,72 @@ mod tests {
         assert!(!profile.is_first());
         assert!(profile.problem().is_some());
         assert!(path.is_dir());
+    }
+
+    fn group(port: u16) -> SavedGroup {
+        SavedGroup {
+            secret: Secret::generate(),
+            port,
+            contacts: vec![Contact {
+                addr: SecretKey::generate().public().into(),
+                name: "Anna".into(),
+            }],
+            title: Latest::default(),
+            password: Latest::default(),
+        }
+    }
+
+    #[test]
+    fn groups_are_kept_side_by_side_until_forgotten() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || Profile::open(folder.path(), Duration::ZERO);
+        let [first, second] = [group(1), group(2)];
+        let mut profile = open();
+        profile.save_group(&first);
+        profile.save_group(&second);
+        assert_eq!(profile.groups(), [second.clone(), first.clone()]);
+
+        // Ein neuer Stand ersetzt den alten derselben Gruppe.
+        let newer = SavedGroup { port: 3, ..first.clone() };
+        profile.save_group(&newer);
+        drop(profile);
+        let mut profile = open();
+        assert_eq!(profile.groups(), [newer, second.clone()]);
+
+        profile.forget_group(&first);
+        drop(profile);
+        assert_eq!(open().groups(), [second]);
+    }
+
+    #[test]
+    fn groups_without_other_members_are_not_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || Profile::open(folder.path(), Duration::ZERO);
+        let group = group(1);
+        let empty = SavedGroup { contacts: Vec::new(), ..group.clone() };
+        let mut profile = open();
+        profile.save_group(&group);
+        profile.save_group(&empty);
+        assert_eq!(profile.groups(), []);
+        drop(profile);
+        fs::write(folder.path().join(GROUP_FILE), empty.to_string()).unwrap();
+        let profile = open();
+        assert_eq!((profile.groups(), profile.problem()), (&[][..], None));
+    }
+
+    #[test]
+    fn the_file_of_an_older_version_and_damaged_lines_are_readable() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || Profile::open(folder.path(), Duration::ZERO);
+        let old = group(1);
+        fs::write(folder.path().join(GROUP_FILE), old.to_string()).unwrap();
+        let profile = open();
+        assert_eq!((profile.groups(), profile.problem()), (&[old.clone()][..], None));
+        drop(profile);
+        fs::write(folder.path().join(GROUP_FILE), format!("kaputt\n{old}\n")).unwrap();
+        let profile = open();
+        assert_eq!(profile.groups(), [old]);
+        assert!(profile.problem().is_some());
     }
 
     #[test]

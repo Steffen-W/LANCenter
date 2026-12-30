@@ -9,7 +9,7 @@ use std::{
 
 mod focus;
 
-use lancenter_net::{MAX_NAME_CHARS, PlayerName, Presence};
+use lancenter_net::{PlayerName, Presence};
 use macroquad::prelude::*;
 
 pub(crate) use self::focus::State;
@@ -72,6 +72,8 @@ pub(crate) struct Ui {
     /// Wann eine gehaltene Rücktaste das nächste Zeichen löscht.
     next_erase: f64,
     erase: bool,
+    /// Beschriftung des Felds, das den Fokus bekommen soll.
+    wanted: Cell<Option<&'static str>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,7 @@ impl Ui {
             offset: Vec2::ZERO,
             active_until: Cell::new(0.0),
             focus: RefCell::default(),
+            wanted: Cell::new(None),
             stage: RefCell::new(Stage::new(settings.simple_graphics)),
             speaker: Speaker::new(settings.volume),
             mesh: RefCell::new(Mesh { vertices: Vec::new(), indices: Vec::new(), texture: None }),
@@ -620,9 +623,66 @@ impl Ui {
         self.text(label, x + SIZE + 12.0, y + 17.0, 17.0, TEXT, Align::Left);
     }
 
-    pub(crate) fn name_field(&self, area: Rect, value: &mut String) {
-        let mut state = self.add("Name", area, Kind::Field);
-        if self.clicked(area) {
+    /// Text, den man anklicken kann, um ihn zu ändern. Mit derselben Beschriftung wie das
+    /// [`Self::text_field`], das ihn dann ersetzt, behält dieses den Fokus.
+    pub(crate) fn editable(&self, area: Rect, label: &str, shown: &str, size: f32) -> bool {
+        let (highlighted, pressed) = self.interact(label, area);
+        if highlighted {
+            self.panel(area, FIELD);
+        }
+        let baseline = area.y + area.h / 2.0 + size * 0.36;
+        self.text(shown, area.x + 14.0, baseline, size, TEXT, Align::Left);
+        pressed
+    }
+
+    /// Das [`Self::text_field`] mit dieser Beschriftung bekommt den Fokus, sobald es erscheint.
+    pub(crate) fn focus_field(&self, label: &'static str) {
+        self.wanted.set(Some(label));
+    }
+
+    /// Eingabefeld mit Schaltfläche daneben. Liefert `true`, wenn die Eingabe gilt, und
+    /// `false`, wenn sie mit Esc verworfen wurde.
+    pub(crate) fn prompt(
+        &self,
+        (field, label): (Rect, &str),
+        (button, action): (Rect, &str),
+        value: &mut String,
+        max_chars: usize,
+    ) -> Option<bool> {
+        self.text_field(field, label, value, max_chars);
+        let done = self.button(button, action, true)
+            || self.key_pressed(KeyCode::Enter)
+            || self.key_pressed(KeyCode::KpEnter);
+        (done || self.key_pressed(KeyCode::Escape)).then_some(done)
+    }
+
+    /// Leeres Feld, das nur auf Einfügen wartet. Ein Klick genügt dafür; Strg+V fragt der
+    /// Aufrufer selbst ab, denn es gilt auch ohne Fokus. `problem` steht anstelle der
+    /// Beschriftung im Feld.
+    pub(crate) fn paste_field(&self, area: Rect, label: &str, problem: Option<&str>) -> bool {
+        let (highlighted, pressed) = self.interact(label, area);
+        self.fill(area, corner(area), [palette::shade(FIELD, 0.82), FIELD]);
+        let (border, color) = match problem {
+            Some(_) => (WARNING, WARNING),
+            None if highlighted => (ACCENT, TEXT),
+            None => (MUTED, MUTED),
+        };
+        self.outline(area, border);
+        let baseline = area.y + area.h / 2.0 + 6.0;
+        self.text(problem.unwrap_or(label), area.x + 14.0, baseline, 18.0, color, Align::Left);
+        let keys = if cfg!(target_os = "macos") { "Cmd+V" } else { "Strg+V" };
+        self.text(keys, area.right() - 14.0, baseline, 15.0, MUTED, Align::Right);
+        pressed
+    }
+
+    /// Eingabefeld für einen Namen aus höchstens `max_chars` Zeichen.
+    pub(crate) fn text_field(&self, area: Rect, label: &str, value: &mut String, max_chars: usize) {
+        let mut state = self.add(label, area, Kind::Field);
+        let wanted = self.wanted.get() == Some(label);
+        if wanted {
+            self.wanted.set(None);
+        }
+        if wanted || self.clicked(area) {
             self.focus.borrow_mut().select_last();
             state.focused = true;
         }
@@ -631,7 +691,7 @@ impl Ui {
         let mut cursor = "";
         if state.focused {
             for c in self.typed.chars().filter(|&c| PlayerName::is_allowed(c)) {
-                if value.chars().count() < MAX_NAME_CHARS {
+                if value.chars().count() < max_chars {
                     value.push(c);
                 }
             }

@@ -3,8 +3,9 @@
 use arboard::Clipboard;
 use lancenter_games::Board;
 use lancenter_net::{
-    EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MatchInfo, MatchKey, Member,
-    Presence, Profile, Reachability, SavedGroup, Stage, Transfer, TransferState,
+    EndReason, GameKind, Group, GroupStatus, GroupView, InviteInfo, MAX_GROUP_NAME_CHARS,
+    MAX_PASSWORD_CHARS, MatchInfo, MatchKey, Member, Presence, Profile, Reachability, SavedGroup,
+    Stage, Transfer, TransferState,
 };
 use lancenter_update::{StagedUpdate, Version};
 use macroquad::prelude::*;
@@ -36,7 +37,10 @@ const COPY_DELAY: f64 = 0.1;
 const RETRY_SECONDS: f64 = 5.0;
 
 pub(crate) enum Outcome {
-    Left,
+    /// Zurück zur Startseite. Man ist dann offline, gehört aber weiter dazu.
+    Home,
+    /// Der Beitritt wurde abgebrochen.
+    Cancelled,
     Ended(EndReason),
     /// Ein Mitglied hat eine neuere Version geliefert.
     Install(StagedUpdate, Option<SavedGroup>),
@@ -47,10 +51,6 @@ pub(crate) struct GroupScreen {
     own: Version,
     /// Zuletzt gespeicherter Stand der Gruppe.
     saved: Option<SavedGroup>,
-    /// Eine leere neue Gruppe soll die frühere nicht verdrängen.
-    keep_previous: bool,
-    /// Ob diese Gruppe auf der Festplatte steht.
-    stored: bool,
     arena: Option<Arena>,
     scrapyard: Option<Scrapyard>,
     derby: Option<Derby>,
@@ -75,17 +75,20 @@ pub(crate) struct GroupScreen {
     /// Wann nach Strg+C kopiert wird.
     copy_at: Option<f64>,
     notice: Option<(u32, f64)>,
-    leave_asked: Option<f64>,
+    /// Neuer Name der Gruppe, solange er eingegeben wird.
+    renaming: Option<String>,
+    /// Dasselbe für das Passwort.
+    locking: Option<String>,
+    /// Wann nachgefragt wurde, weil der Weg zur Startseite etwas abbricht.
+    home_asked: Option<f64>,
 }
 
 impl GroupScreen {
-    pub(crate) fn new(group: Group, own: Version, keep_previous: bool) -> Self {
+    pub(crate) fn new(group: Group, own: Version) -> Self {
         Self {
             group,
             own,
             saved: None,
-            keep_previous,
-            stored: !keep_previous,
             arena: None,
             scrapyard: None,
             derby: None,
@@ -104,17 +107,14 @@ impl GroupScreen {
             copied: None,
             copy_at: None,
             notice: None,
-            leave_asked: None,
+            renaming: None,
+            locking: None,
+            home_asked: None,
         }
     }
 
     pub(crate) fn is_playing(&self) -> bool {
         self.watching.is_some() || self.group.view().playing.is_some()
-    }
-
-    /// Ob die gespeicherte Gruppe diese hier ist und nicht eine frühere.
-    pub(crate) fn is_saved(&self) -> bool {
-        self.stored
     }
 
     /// Verlässt die Gruppe endgültig.
@@ -127,7 +127,7 @@ impl GroupScreen {
         ui: &Ui,
         settings: &mut Settings,
         clipboard: &mut Option<Clipboard>,
-        profile: &Profile,
+        profile: &mut Profile,
     ) -> Option<Outcome> {
         let view = self.group.view();
         match &view.status {
@@ -137,7 +137,7 @@ impl GroupScreen {
                 ui.text("Verbindung wird aufgebaut …", 640.0, 360.0, 24.0, TEXT, Align::Center);
                 let cancel = ui.button(Rect::new(540.0, 420.0, 200.0, 44.0), "Abbrechen", true)
                     || ui.key_pressed(KeyCode::Escape);
-                return cancel.then_some(Outcome::Left);
+                return cancel.then_some(Outcome::Cancelled);
             }
             GroupStatus::Active => self.save(&view, profile),
         }
@@ -180,8 +180,8 @@ impl GroupScreen {
         }
         // Ein Update ohne Nachfrage zeigt seinen Fortschritt in der Gruppe.
         if self.sharing && !unasked {
-            let (visible, notice) = (settings.visible_in_lan, self.notice(&view));
-            self.sharing = !self.files.show(ui, &self.group, &view, visible, notice);
+            let notice = self.notice(&view);
+            self.sharing = !self.files.show(ui, &self.group, &view, notice);
             return None;
         }
         ui.scene("Gruppe");
@@ -210,16 +210,13 @@ impl GroupScreen {
         }
     }
 
-    fn save(&mut self, view: &GroupView, profile: &Profile) {
+    fn save(&mut self, view: &GroupView, profile: &mut Profile) {
         if view.saved == self.saved {
             return;
         }
         self.saved.clone_from(&view.saved);
-        if let Some(saved) = &self.saved
-            && (saved.names().next().is_some() || !self.keep_previous)
-        {
+        if let Some(saved) = &self.saved {
             profile.save_group(saved);
-            self.stored = true;
         }
     }
 
@@ -298,11 +295,12 @@ impl GroupScreen {
         transferring: bool,
         clipboard: &mut Option<Clipboard>,
     ) -> Option<Outcome> {
-        ui.text("Deine Gruppe", 40.0, 66.0, 34.0, TEXT, Align::Left);
+        self.title(ui, view);
         if let Some(info) = &view.invite {
             self.invite(ui, info, clipboard);
         }
         self.members(ui, view);
+        self.password(ui, view);
 
         ui.card(Rect::new(470.0, 130.0, 770.0, 510.0));
         let (top, outcome) = self.update(ui, view, newer, transferring);
@@ -312,27 +310,88 @@ impl GroupScreen {
         self.games(ui, view, top);
 
         if let Some(notice) = self.notice(view) {
-            ui.text(notice, 760.0, 688.0, 18.0, WARNING, Align::Center);
+            ui.text(notice, 760.0, 660.0, 16.0, WARNING, Align::Center);
         }
         let version = format!("Version {}", version_label());
         ui.text(&version, 1240.0, 700.0, 14.0, MUTED, Align::Right);
-        let asked = self.leave_asked.is_some_and(|since| get_time() - since < CONFIRM_SECONDS);
+        // Man bleibt Mitglied. Nachzufragen lohnt nur, wenn dabei etwas abbricht.
+        let offering = view.offers.iter().any(|info| info.owner == view.me);
+        // Ohne andere Mitglieder wird die Gruppe nicht gemerkt, und ihre Einladung verfällt.
+        let invited = view.members.len() == 1 && self.copied.is_some();
+        let asked = self.home_asked.is_some_and(|since| get_time() - since < CONFIRM_SECONDS);
         let label = match asked {
-            true if transferring => "Übertragung läuft!",
-            true => "Wirklich verlassen?",
-            false => "Gruppe verlassen",
+            true if transferring => "Laden abbrechen?",
+            true if offering => "Angebote beenden?",
+            true if invited => "Code verwerfen?",
+            _ => "Zur Startseite",
         };
         if ui.button(Rect::new(40.0, 660.0, 230.0, 42.0), label, true) {
-            if asked {
-                return Some(Outcome::Left);
+            if asked || !(transferring || offering || invited) {
+                return Some(Outcome::Home);
             }
-            self.leave_asked = Some(get_time());
+            self.home_asked = Some(get_time());
         }
         None
     }
 
+    /// Name der Gruppe. Ein Klick darauf ändert ihn für alle.
+    fn title(&mut self, ui: &Ui, view: &GroupView) {
+        const LABEL: &str = "Name der Gruppe";
+        const SIZE: f32 = 30.0;
+        let Some(name) = &mut self.renaming else {
+            let name = if view.name.is_empty() { "Deine Gruppe" } else { view.name.as_str() };
+            let name = ui.shortened(name, 480.0, SIZE);
+            let area = Rect::new(26.0, 28.0, ui.width(&name, SIZE) + 28.0, 48.0);
+            if ui.editable(area, LABEL, &name, SIZE) {
+                self.renaming = Some(view.name.as_str().to_owned());
+                self.locking = None;
+            }
+            ui.text("Zum Umbenennen anklicken", 40.0, 96.0, 14.0, MUTED, Align::Left);
+            return;
+        };
+        ui.text("Gilt für alle in der Gruppe. Esc bricht ab", 40.0, 96.0, 14.0, MUTED, Align::Left);
+        let field = (Rect::new(40.0, 28.0, 340.0, 48.0), LABEL);
+        let button = (Rect::new(392.0, 28.0, 130.0, 48.0), "Speichern");
+        let Some(save) = ui.prompt(field, button, name, MAX_GROUP_NAME_CHARS) else { return };
+        if save {
+            self.group.rename(std::mem::take(name).into());
+        }
+        self.renaming = None;
+    }
+
+    /// Passwort für den Beitritt aus dem LAN.
+    fn password(&mut self, ui: &Ui, view: &GroupView) {
+        const LABEL: &str = "Passwort der Gruppe";
+        ui.panel(Rect::new(50.0, 580.0, 380.0, 52.0), FIELD);
+        let button = Rect::new(318.0, 586.0, 104.0, 40.0);
+        let Some(password) = &mut self.locking else {
+            let open = view.password.is_empty();
+            ui.text("Passwort im LAN", 64.0, 601.0, 13.0, MUTED, Align::Left);
+            if open {
+                ui.text("keins, jeder kann beitreten", 64.0, 621.0, 14.0, WARNING, Align::Left);
+            } else {
+                let shown = ui.shortened(view.password.as_str(), 244.0, 16.0);
+                ui.text(&shown, 64.0, 622.0, 16.0, TEXT, Align::Left);
+            }
+            if ui.button(button, if open { "Setzen" } else { "Ändern" }, true) {
+                self.locking = Some(view.password.as_str().to_owned());
+                self.renaming = None;
+                ui.focus_field(LABEL);
+            }
+            return;
+        };
+        let field = (Rect::new(56.0, 586.0, 252.0, 40.0), LABEL);
+        let Some(save) = ui.prompt(field, (button, "OK"), password, MAX_PASSWORD_CHARS) else {
+            return;
+        };
+        if save {
+            self.group.set_password(std::mem::take(password).into());
+        }
+        self.locking = None;
+    }
+
     fn members(&self, ui: &Ui, view: &GroupView) {
-        const ROW: f32 = 40.0;
+        const ROW: f32 = 36.0;
         ui.card(Rect::new(40.0, 130.0, 400.0, 510.0));
         ui.text("Mitglieder", 60.0, 164.0, 17.0, MUTED, Align::Left);
         for (row, member) in view.members.iter().take(11).enumerate() {

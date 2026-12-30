@@ -9,11 +9,10 @@ Dateien in der Gruppe teilen. Ohne Konto, ohne Werbung, ohne Installation.
 START
 -----
 1. Das Archiv ganz entpacken und lancenter.exe starten.
-2. Einer klickt auf "Neue Gruppe erstellen", dann auf "Einladung kopieren", und schickt sie
+2. Einer klickt auf "Neue Gruppe / Spiel starten", dann auf "Einladung kopieren", und schickt sie
    den anderen.
-3. Die anderen markieren die Nachricht, kopieren sie mit Strg+C und klicken auf
-   "Mit kopiertem Code beitreten". Ein Eingabefeld gibt es nicht: Das Programm nimmt den
-   Code direkt aus der Zwischenablage. Text rund um den Code stört nicht.
+3. Die anderen markieren die Nachricht, kopieren sie mit Strg+C und klicken in das Feld
+   "Einladung hier einfügen". Text rund um den Code stört nicht.
    Im LAN erscheinen Gruppen von selbst in der Liste.
 
 lancenter.update am besten daneben liegen lassen. Damit kann das Programm seine Version
@@ -49,7 +48,7 @@ WAS ES AUF DEM PC TUT
 ---------------------
 - Braucht keine Adminrechte, startet nicht mit Windows und läuft nach dem Schließen
   nicht weiter.
-- Speichert Einstellungen, Gruppe und Protokolle in %APPDATA%\lancenter.
+- Speichert Einstellungen, Gruppen und Protokolle in %APPDATA%\lancenter.
 - Legt geladene Dateien in den Ordner LANCenter unter den eigenen Downloads.
 - Liest nur Dateien, die man selbst ins Fenster zieht oder einfügt, und die
   Zwischenablage nur beim Einfügen oder Beitreten.
@@ -61,8 +60,8 @@ Entfernen: den Programmordner und %APPDATA%\lancenter löschen.
 
 WAS ES IM NETZWERK TUT
 ----------------------
-- Sucht im LAN nach anderen LANCentern (mDNS). Eine sichtbare Gruppe steht jedem im
-  selben LAN offen. Wer das nicht will, schaltet im Startmenü "Im LAN anzeigen" aus.
+- Sucht im LAN nach anderen LANCentern (mDNS). Eine Gruppe ohne Passwort
+  steht jedem im selben LAN offen. Setzen lässt es sich in der Gruppe links unten.
 - Verbindet die Mitglieder möglichst direkt und immer verschlüsselt, meist über
   UDP-Port 47800. Dafür kann es den Router um eine Portfreigabe bitten (UPnP).
 - Nutzt in einer Gruppe öffentliche Hilfsserver des Iroh-Projekts. Sie helfen beim

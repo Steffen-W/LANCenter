@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     PlayerName,
     group::{MAX_LINKED, MemberId},
-    invite::Secret,
+    invite::{Invite, Secret},
+    protocol::{GroupName, Latest, Password},
 };
 
 /// Begrenzt sowohl die Länge von Einladungen als auch die Zahl der Ziele, die
@@ -59,10 +60,16 @@ pub struct SavedGroup {
     /// Eigener Port, unter dem die anderen dieses Gerät kennen.
     pub(crate) port: u16,
     pub(crate) contacts: Vec<Contact>,
+    pub(crate) title: Latest<GroupName>,
+    pub(crate) password: Latest<Password>,
 }
 
 /// Neuere Versionen müssen ältere Dateien lesen können.
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 3;
+/// Noch ohne Passwort, sonst gleich.
+const OPEN_FORMAT: u8 = 2;
+/// Auch noch ohne Namen der Gruppe.
+const UNNAMED_FORMAT: u8 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct WireGroup {
@@ -74,6 +81,21 @@ struct WireGroup {
 impl SavedGroup {
     pub fn parse(text: &str) -> Option<Self> {
         Self::decode_string(text.trim()).ok()
+    }
+
+    /// Ob beide dieselbe Gruppe meinen, auch mit verschiedenem Stand der Mitglieder.
+    pub fn same_group(&self, other: &Self) -> bool {
+        self.secret == other.secret
+    }
+
+    /// Ob die Einladung in diese Gruppe führt, auch eine aus dem LAN, die nur die Kennung nennt.
+    pub fn is_reached_by(&self, invite: &Invite) -> bool {
+        self.secret == invite.secret || self.secret.tag() == invite.secret
+    }
+
+    /// Name der Gruppe selbst.
+    pub fn name(&self) -> &GroupName {
+        &self.title.value
     }
 
     /// Namen der anderen Mitglieder.
@@ -94,17 +116,25 @@ impl Ticket for SavedGroup {
     fn encode_bytes(&self) -> Vec<u8> {
         let wire =
             WireGroup { secret: self.secret, port: self.port, contacts: self.contacts.clone() };
-        postcard::to_extend(&wire, vec![FORMAT])
+        postcard::to_extend(&(wire, &self.title, &self.password), vec![FORMAT])
             .expect("Gruppe besteht nur aus serialisierbaren Feldern")
     }
 
     fn decode_bytes(bytes: &[u8]) -> Result<Self, ParseError> {
-        let Some((&FORMAT, payload)) = bytes.split_first() else {
-            return Err(ParseError::verification_failed("unknown format"));
+        type Open = (WireGroup, Latest<GroupName>);
+        let ((mut wire, title), password): (Open, Latest<Password>) = match bytes.split_first() {
+            Some((&FORMAT, payload)) => {
+                let (wire, title, password) = postcard::from_bytes(payload)?;
+                ((wire, title), password)
+            }
+            Some((&OPEN_FORMAT, payload)) => (postcard::from_bytes(payload)?, Latest::default()),
+            Some((&UNNAMED_FORMAT, payload)) => {
+                ((postcard::from_bytes(payload)?, Latest::default()), Latest::default())
+            }
+            _ => return Err(ParseError::verification_failed("unknown format")),
         };
-        let mut wire: WireGroup = postcard::from_bytes(payload)?;
         wire.contacts.truncate(MAX_LINKED);
-        Ok(Self { secret: wire.secret, port: wire.port, contacts: wire.contacts })
+        Ok(Self { secret: wire.secret, port: wire.port, contacts: wire.contacts, title, password })
     }
 }
 
@@ -161,5 +191,40 @@ pub(crate) fn is_public(ip: IpAddr) -> bool {
         }
         // 2000::/3 ist der gesamte global vergebene Bereich.
         IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+
+    use super::*;
+
+    #[test]
+    fn groups_of_older_versions_stay_readable_and_names_are_kept() {
+        let addr = EndpointAddr::new(SecretKey::generate().public())
+            .with_ip_addr("192.168.1.20:47800".parse().unwrap());
+        let contacts = vec![Contact { addr, name: "Anna".into() }];
+        let mut group = SavedGroup {
+            secret: Secret::generate(),
+            port: 5,
+            contacts,
+            title: Latest::default(),
+            password: Latest::default(),
+        };
+
+        let wire =
+            WireGroup { secret: group.secret, port: group.port, contacts: group.contacts.clone() };
+        let old = postcard::to_extend(&wire, vec![UNNAMED_FORMAT]).unwrap();
+        assert_eq!(SavedGroup::decode_bytes(&old).unwrap(), group);
+
+        group.title.set("Freitagsrunde".to_owned().into());
+        let old = postcard::to_extend(&(&wire, &group.title), vec![OPEN_FORMAT]).unwrap();
+        assert_eq!(SavedGroup::decode_bytes(&old).unwrap(), group);
+
+        group.password.set("geheim".to_owned().into());
+        let read = SavedGroup::parse(&group.to_string()).unwrap();
+        assert_eq!(read, group);
+        assert_eq!(read.name().as_str(), "Freitagsrunde");
     }
 }

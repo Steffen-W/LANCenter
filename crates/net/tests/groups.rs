@@ -65,6 +65,79 @@ fn members_return_without_a_new_code() {
 }
 
 #[test]
+fn a_new_name_reaches_everyone_even_later() {
+    let [a, b, c] = ["A", "B", "C"].map(Device::new);
+    let named = |group: &lancenter_net::Group, name: &str| {
+        wait_for(name, || (group.view().name.as_str() == name).then_some(()));
+    };
+    let group_a = a.create();
+    let group_b = b.join(&code(&group_a));
+    wait_online(&group_b, &["A"]);
+    group_b.rename("Freitagsrunde".to_owned().into());
+    named(&group_a, "Freitagsrunde");
+    // Wer neu dazukommt, erfährt ihn auch.
+    let group_c = c.join(&code(&group_a));
+    named(&group_c, "Freitagsrunde");
+
+    // B verpasst eine Umbenennung und darf sie bei der Rückkehr nicht rückgängig machen.
+    let saved_b = saved(&group_b, 2);
+    assert_eq!(saved_b.name().as_str(), "Freitagsrunde");
+    drop(group_b);
+    wait_online(&group_a, &["C"]);
+    group_a.rename("Samstagsrunde".to_owned().into());
+    let group_b = b.resume(saved_b);
+    for group in [&group_a, &group_b, &group_c] {
+        named(group, "Samstagsrunde");
+    }
+}
+
+#[test]
+fn a_password_opens_the_group_until_it_changes() {
+    let [a, b, c, d] = ["A", "B", "C", "D"].map(Device::new);
+    let group_a = a.create();
+    group_a.set_password("geheim".to_owned().into());
+    let invite = Invite::find_in(&code(&group_a)).unwrap();
+    let unlock = |device: &Device, password: &str| {
+        // Aus dem LAN kennt man nur die Kennung.
+        device.enter(Entry::Unlock(invite.without_secret(), password.to_owned().into()))
+    };
+    assert_eq!(wait_end(&unlock(&b, "falsch")), EndReason::WrongPassword);
+    assert_eq!(wait_end(&b.enter(Entry::Join(invite.without_secret()))), EndReason::InvalidInvite);
+    let group_b = unlock(&b, "geheim");
+    wait_online(&group_b, &["A"]);
+
+    // Eine Einladung gilt auch ohne Passwort, und dieses gilt für alle Mitglieder.
+    let group_c = c.join(&code(&group_b));
+    let knows = |group: &lancenter_net::Group, password: &str| {
+        wait_for(password, || (group.view().password.as_str() == password).then_some(()));
+    };
+    knows(&group_c, "geheim");
+    group_c.set_password("neu".to_owned().into());
+    knows(&group_a, "neu");
+    assert_eq!(wait_end(&unlock(&d, "geheim")), EndReason::WrongPassword);
+    wait_online(&unlock(&d, "neu"), &["A", "B", "C"]);
+    assert!(SavedGroup::parse(&saved(&group_b, 3).to_string()).is_some());
+}
+
+#[test]
+fn a_member_can_leave_after_going_offline() {
+    let [a, b] = ["A", "B"].map(Device::new);
+    let group_a = a.create();
+    let group_b = b.join(&code(&group_a));
+    wait_online(&group_a, &["B"]);
+    let saved_b = saved(&group_b, 1);
+    drop(group_b);
+    wait_online(&group_a, &[]);
+    assert_eq!(group_a.view().members.len(), 2);
+
+    // So meldet die Startseite dieses Gerät nachträglich ab.
+    let group_b = b.resume(saved_b);
+    wait_online(&group_b, &["A"]);
+    group_b.leave();
+    wait_for("B ist weg", || (group_a.view().members.len() == 1).then_some(()));
+}
+
+#[test]
 fn everyone_can_return_in_any_order() {
     let [a, b] = ["A", "B"].map(Device::new);
     let group_a = a.create();
@@ -190,5 +263,16 @@ fn lan_browser_finds_visible_groups_and_can_join() {
     });
     assert_eq!(found.names, ["LAN-A".into()]);
     let joined = b.enter(Entry::Join(found.invite));
+    wait_online(&joined, &["LAN-A"]);
+    drop(joined);
+
+    // Mit Passwort verschwindet das Geheimnis aus der Bekanntgabe.
+    group.set_password("geheim".to_owned().into());
+    let locked = wait_for("verschlossene Gruppe", || {
+        let groups = browser.groups();
+        groups.iter().find(|g| g.locked && g.names.contains(&"LAN-A".into())).cloned()
+    });
+    assert!(!locked.invite.same_group(&secret_source));
+    let joined = b.enter(Entry::Unlock(locked.invite, "geheim".to_owned().into()));
     wait_online(&joined, &["LAN-A"]);
 }

@@ -15,10 +15,10 @@ verbindet sich einmal zu einer Gruppe und startet darin beliebig viele Spiele.
 
 ## Spielen
 
-1. **Gruppe erstellen**, „Einladung kopieren“ und zum Beispiel über Discord schicken.
-2. Die anderen kopieren die Nachricht und klicken auf **„Mit kopiertem Code beitreten“**.
-   Das Programm nimmt den Code direkt aus der Zwischenablage, ein Eingabefeld gibt es nicht.
-   Text rund um den Code stört nicht. Im LAN erscheinen Gruppen von selbst in der Liste.
+1. **„Neue Gruppe / Spiel starten“**, „Einladung kopieren“ und zum Beispiel über Discord schicken.
+2. Die anderen kopieren die Nachricht und klicken auf der Startseite in das Feld
+   **„Einladung hier einfügen“** oder drücken Strg+V. Text rund um den Code stört nicht.
+   Im LAN erscheinen Gruppen von selbst in der Liste.
 3. Jeder kann ein Spiel starten, die anderen klicken auf **„Mitspielen“**. **„Anleitung“**
    neben jedem Spiel erklärt Ziel und Steuerung.
 
@@ -26,7 +26,10 @@ Das Würfelrennen wartet auf seine Mitspieler: Wer es gestartet hat, beginnt die
 mit **„Los geht's“**, sobald mindestens zwei da sind. Wer später kommt, sieht zu. Geht
 jemand mitten in der Partie, spielen die anderen sie zu Ende.
 
-Beim nächsten Mal genügt **„Wieder verbinden“**, sobald ein anderes Mitglied online ist.
+Jede Gruppe steht danach rechts auf der Startseite unter **„Deine Gruppen“**. Beim nächsten
+Mal genügt dort **„Öffnen“**, sobald ein anderes Mitglied online ist. Man kann zu mehreren
+Gruppen gehören, ist aber immer nur in einer online. Damit man sie unterscheiden kann, ändert
+in der Gruppe ein Klick auf ihren Namen oben links diesen für alle.
 
 In der Bombenarena, in Blechschaden und im Blechrennen füllt, wer das Spiel gestartet
 hat, freie Plätze mit Bots: Solange keine Runde läuft, holt unter dem Spielstand ein Klick auf
@@ -43,12 +46,23 @@ bestehen, auch wenn es der Ersteller war. Nur ein laufendes Spiel endet, wenn de
 der es gestartet hat. Reißt eine Verbindung ab, bleibt der Platz am Brett 45 Sekunden
 reserviert.
 
-- **Programm schließen:** Man ist offline, gehört aber weiter dazu.
-- **Gruppe verlassen:** Man gehört nicht mehr dazu und braucht für die Rückkehr einen Code.
+- **„Zur Startseite“ oder Programm schließen:** Man ist offline, gehört aber weiter dazu.
+  Laufende Übertragungen halten an, und eigene Dateiangebote enden.
+  Eine Gruppe, in der sonst niemand ist, wird nicht gemerkt; ihr Code gilt dann nicht mehr.
+- **× neben der Gruppe auf der Startseite:** Man verlässt sie nach einer Rückfrage und braucht
+  für die Rückkehr einen Code. Wer dann gerade nicht erreichbar ist, sieht einen weiter als
+  offline und kann den Eintrag in seiner Mitgliederliste mit × entfernen.
 
 Der Code gilt, solange es die Gruppe gibt, und enthält IP-Adressen. Er gehört deshalb
 nur in private Kanäle. Mitglieder lassen sich nicht aussperren: Wer jemanden nicht mehr
 dabeihaben will, erstellt eine neue Gruppe.
+
+### Passwort im LAN
+
+Jede Gruppe ist im LAN sichtbar, und ohne Passwort kann dort jeder beitreten. Wer das nicht will,
+setzt es in der Gruppe unter der Mitgliederliste. Es gilt für die ganze Gruppe, alle Mitglieder
+sehen es und können es ändern. Ein leeres Feld entfernt es. Wer eine Einladung hat, braucht kein
+Passwort.
 
 ### Dateien teilen
 
@@ -84,7 +98,7 @@ keine Eingaben an.
 | Tab, Umschalt+Tab, Pfeiltasten | Auswahl bewegen, in Menüs auch mit WASD |
 | ← und → | einen Wert wie die Lautstärke ändern |
 | Eingabe, Leertaste | auslösen |
-| Strg+V im Startmenü | mit kopiertem Code beitreten |
+| Strg+V im Startmenü | kopierte Einladung einfügen und beitreten |
 | Strg+C in der Gruppe | Einladung kopieren |
 | Strg+V in der Gruppe | kopierte Dateien und Ordner anbieten |
 | Esc im Spiel | Menü öffnen, darin eine Ebene zurück |
@@ -104,7 +118,7 @@ Relays sind die öffentlichen Server des Iroh-Projekts: kostenlos, aber ohne Gar
 und nur für Entwicklung und Tests gedacht. Für einen dauerhaften Betrieb sollte ein
 [eigenes Relay](https://docs.iroh.computer/iroh-services/relays/self-hosted) her,
 einzutragen in `crates/net/src/endpoint.rs`. Mit „Nur Direktverbindung“ wird gar kein
-fremder Server angesprochen. „Wieder verbinden“ klappt dann übers Internet nur, wenn
+fremder Server angesprochen. Eine Gruppe wieder zu öffnen klappt dann übers Internet nur, wenn
 sich die IP-Adresse eines Mitglieds nicht geändert hat; sonst hilft ein neuer Code.
 
 ## Updates
@@ -378,17 +392,22 @@ Vorbild von `scrapyard`, mit Bots nach dem von `derby`. Dazu kommen Einträge in
 
 Damit alte Versionen sich noch aktualisieren können, dürfen sich diese Formate nicht
 ändern: der Einladungscode (`net/src/invite.rs`), die LAN-Bekanntgabe
-(`net/src/lan.rs`), der Update-Kanal (`net/src/update.rs`), die gespeicherte Gruppe und
-die Kontaktdaten (`net/src/contact.rs`) sowie das Paketformat (`update/src/bundle.rs`).
+(`net/src/lan.rs`), der Beitritt mit Passwort (`net/src/unlock.rs`), der Update-Kanal
+(`net/src/update.rs`), die gespeicherte Gruppe und die Kontaktdaten (`net/src/contact.rs`)
+sowie das Paketformat (`update/src/bundle.rs`).
 Tests mit dem Namen `…never_change…` halten sie fest. Alles andere darf sich mit jeder Version ändern.
 
 ## Sicherheit
 
 - Jede Verbindung ist mit TLS 1.3 verschlüsselt. Geräte erkennen einander an ihrem
   öffentlichen Schlüssel, daher kann sich niemand dazwischenschalten.
-- Beitreten darf nur, wer das zufällige Geheimnis der Gruppe kennt. Im LAN sichtbare
-  Gruppen stehen dort jedem offen.
-- Geräteschlüssel und Gruppe liegen im Benutzerordner (unter Linux `~/.config/lancenter`)
+- Beitreten darf nur, wer das zufällige Geheimnis der Gruppe kennt. Ohne Passwort steht es in der
+  LAN-Bekanntgabe, und jeder dort kann beitreten. Mit Passwort steht dort nur eine Kennung; das
+  Geheimnis gibt ein Mitglied über die verschlüsselte Verbindung heraus, und jeder falsche Versuch
+  kostet eine Sekunde.
+- Ein Passwort sperrt niemanden aus, der schon in der Gruppe ist oder ihre offene Bekanntgabe
+  vorher mitgeschnitten hat. In fremden Netzen also gleich nach dem Erstellen setzen.
+- Geräteschlüssel und Gruppen liegen im Benutzerordner (unter Linux `~/.config/lancenter`)
   und sind unter Linux und macOS nur für den eigenen Benutzer lesbar.
 - Angebotene Dateien kann jedes Mitglied laden, sonst niemand. Pfade aus dem Netz werden geprüft:
   Ein Download kann nur in seinen eigenen Ordner schreiben. Vor Schadsoftware schützt das nicht.

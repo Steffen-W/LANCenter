@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    GameKind, Identity, Invite, NetworkMode, PlayerName, SavedGroup, Transfer,
+    GameKind, GroupName, Identity, Invite, NetworkMode, Password, PlayerName, SavedGroup, Transfer,
     contact::Contact,
     files::{self, Download, DownloadDriver, Offer},
     link::{Departure, LinkInfo, Streams},
@@ -47,7 +47,7 @@ pub struct GroupConfig {
     pub identity: Identity,
     pub name: PlayerName,
     pub mode: NetworkMode,
-    /// Gruppe im lokalen Netzwerk anzeigen. Dort kann dann jeder beitreten.
+    /// Gruppe im lokalen Netzwerk anzeigen. Ohne Passwort kann dort jeder beitreten.
     pub visible_in_lan: bool,
     pub entry: Entry,
 }
@@ -56,6 +56,8 @@ pub struct GroupConfig {
 pub enum Entry {
     Create,
     Join(Invite),
+    /// In eine Gruppe aus dem LAN, die ein Passwort verlangt.
+    Unlock(Invite, Password),
     /// Zurück in eine frühere Gruppe. Klappt auch, wenn gerade niemand da ist:
     /// Sobald ein Mitglied online kommt, verbinden sich beide.
     Resume(SavedGroup),
@@ -72,6 +74,8 @@ pub enum GroupStatus {
 pub enum EndReason {
     #[error("Dieser Einladungscode gilt nicht mehr")]
     InvalidInvite,
+    #[error("Das Passwort stimmt nicht")]
+    WrongPassword,
     #[error("Die Gruppe ist bereits voll")]
     Full,
     #[error("Niemand erreichbar: Ist das einladende Mitglied noch online?")]
@@ -150,6 +154,10 @@ pub struct Notice {
 pub struct GroupView {
     pub status: GroupStatus,
     pub me: MemberId,
+    /// Name der Gruppe, für alle Mitglieder derselbe.
+    pub name: GroupName,
+    /// Passwort für den Beitritt aus dem LAN. Eine Einladung gilt auch ohne.
+    pub password: Password,
     /// Dieser Rechner zuerst.
     pub members: Vec<Member>,
     pub matches: Vec<(MatchKey, MatchInfo)>,
@@ -197,6 +205,8 @@ pub(crate) enum Command {
     Choose(derby::Layout),
     Abort,
     Forget(MemberId),
+    Rename(GroupName),
+    SetPassword(Password),
     FetchUpdate(MemberId, TransferDriver),
     Offer(Vec<PathBuf>),
     Withdraw(ContentId),
@@ -324,6 +334,17 @@ impl Group {
         self.command(Command::Forget(member));
     }
 
+    /// Benennt die Gruppe für alle um. Wer offline ist, erfährt es beim nächsten Verbinden.
+    pub fn rename(&self, name: GroupName) {
+        self.command(Command::Rename(name));
+    }
+
+    /// Verlangt beim Beitritt aus dem LAN künftig dieses Passwort, oder keines, wenn es leer
+    /// ist. Es gilt für die ganze Gruppe.
+    pub fn set_password(&self, password: Password) {
+        self.command(Command::SetPassword(password));
+    }
+
     /// Lädt die neuere Version eines Mitglieds herunter.
     pub fn fetch_update(&self, member: MemberId) -> Transfer {
         let (transfer, driver) = update::channel();
@@ -377,6 +398,8 @@ pub(crate) fn channel(me: MemberId, name: PlayerName) -> (Group, Driver) {
     let (view_tx, view) = watch::channel(Arc::new(GroupView {
         status: GroupStatus::Connecting,
         me,
+        name: GroupName::default(),
+        password: Password::default(),
         members: vec![Member { id: me, name, presence: Presence::Me }],
         matches: Vec::new(),
         playing: None,

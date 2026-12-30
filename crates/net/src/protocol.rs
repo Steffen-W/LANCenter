@@ -15,6 +15,7 @@ use lancenter_realtime::Level;
 use lancenter_scrapyard as scrapyard;
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use subtle::ConstantTimeEq;
 
 use crate::{
     contact::Contact,
@@ -34,6 +35,8 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const MAX_NAME_CHARS: usize = 20;
+pub const MAX_GROUP_NAME_CHARS: usize = 24;
+pub const MAX_PASSWORD_CHARS: usize = 24;
 
 /// Gründe, aus denen eine Verbindung absichtlich geschlossen wird.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,10 +91,90 @@ impl PlayerName {
 
 impl From<String> for PlayerName {
     fn from(raw: String) -> Self {
-        let name: String =
-            raw.trim().chars().filter(|&c| Self::is_allowed(c)).take(MAX_NAME_CHARS).collect();
-        let name = name.trim();
-        Self(if name.is_empty() { "Spieler".into() } else { name.into() })
+        let name = cleaned(&raw, MAX_NAME_CHARS);
+        Self(if name.is_empty() { "Spieler".into() } else { name })
+    }
+}
+
+fn cleaned(raw: &str, max_chars: usize) -> String {
+    let allowed = raw.trim().chars().filter(|&c| PlayerName::is_allowed(c));
+    let name: String = allowed.take(max_chars).collect();
+    name.trim().into()
+}
+
+/// Name der Gruppe, bereinigt wie ein [`PlayerName`]. Leer, solange niemand einen vergeben hat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String")]
+pub struct GroupName(String);
+
+impl GroupName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<String> for GroupName {
+    fn from(raw: String) -> Self {
+        Self(cleaned(&raw, MAX_GROUP_NAME_CHARS))
+    }
+}
+
+/// Passwort für den Beitritt aus dem LAN, bereinigt wie ein Name. Leer heißt: ohne.
+#[derive(Clone, Default, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String")]
+pub struct Password(String);
+
+impl Password {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<String> for Password {
+    fn from(raw: String) -> Self {
+        Self(cleaned(&raw, MAX_PASSWORD_CHARS))
+    }
+}
+
+impl PartialEq for Password {
+    /// Vergleicht in konstanter Zeit, wie beim Geheimnis der Gruppe.
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+    }
+}
+
+/// Das Passwort darf nicht in Protokolldateien landen.
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(..)")
+    }
+}
+
+/// Angabe zur Gruppe, die jedes Mitglied ändern kann. Der größere Stand gilt, bei
+/// gleichzeitigen Änderungen also überall derselbe.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Latest<T> {
+    /// Zahl der Änderungen. Muss vor dem Wert stehen, weil sie zuerst verglichen wird.
+    pub revision: u32,
+    pub value: T,
+}
+
+impl<T: PartialEq> Latest<T> {
+    /// `false`, wenn der Wert schon gilt.
+    pub(crate) fn set(&mut self, value: T) -> bool {
+        let changed = self.value != value;
+        if changed {
+            *self = Self { revision: self.revision.saturating_add(1), value };
+        }
+        changed
     }
 }
 
@@ -152,6 +235,10 @@ pub(crate) enum Message {
     Refused(MatchId),
     /// Alle Dateien, die der Absender gerade anbietet.
     Offers(Vec<Offer>),
+    /// Name der Gruppe, wie ihn der Absender kennt.
+    Title(Latest<GroupName>),
+    /// Passwort der Gruppe, wie es der Absender kennt.
+    Password(Latest<Password>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +382,22 @@ mod tests {
         assert_eq!(PlayerName::from("  Jörg \n").as_str(), "Jörg");
         assert_eq!(PlayerName::from("\u{202e}\u{200b} ").as_str(), "Spieler");
         assert_eq!(PlayerName::from("x".repeat(500).as_str()).as_str().len(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn the_latest_group_name_wins_everywhere() {
+        let mut first = Latest::<GroupName>::default();
+        assert!(first.set("  Freitags\u{202e}runde ".to_owned().into()));
+        assert_eq!(first.value.as_str(), "Freitagsrunde");
+        assert!(!first.set("Freitagsrunde".to_owned().into()));
+        // Zwei benennen gleichzeitig um: Beide Seiten müssen sich auf denselben einigen.
+        let (mut a, mut b) = (first.clone(), first.clone());
+        a.set("A".to_owned().into());
+        b.set("B".to_owned().into());
+        assert_eq!(a.clone().max(b.clone()), b.clone().max(a));
+        // Auch ein geleerter Name ist eine Änderung.
+        assert!(b.clone().set(GroupName::default()));
+        assert!(first < b);
     }
 
     #[test]

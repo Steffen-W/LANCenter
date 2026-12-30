@@ -155,7 +155,6 @@ impl Files {
         ui: &Ui,
         group: &Group,
         view: &GroupView,
-        visible_in_lan: bool,
         notice: Option<&str>,
     ) -> bool {
         ui.scene("Dateien");
@@ -168,8 +167,8 @@ impl Files {
         ui.text(&ui.shortened(news, 480.0, 16.0), 200.0, 66.0, 16.0, color, Align::Left);
         let hint = "Dateien oder Ordner ins Fenster ziehen oder mit Strg+V einfügen";
         ui.text(hint, 1240.0, 50.0, 16.0, TEXT, Align::Right);
-        let (note, color) = if visible_in_lan {
-            ("Die Gruppe ist im LAN sichtbar: Jeder dort kann beitreten und laden", WARNING)
+        let (note, color) = if view.password.is_empty() {
+            ("Die Gruppe hat kein Passwort: Jeder im LAN kann beitreten und laden", WARNING)
         } else {
             (
                 "Laden können alle, die in der Gruppe sind. Der Inhalt bleibt auf deinem Rechner",

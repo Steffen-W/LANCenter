@@ -19,7 +19,7 @@ use noq_proto::congestion::Bbr3Config;
 
 use crate::{
     contact::is_public, files::files_alpn, protocol::game_alpn, recipient::recipient_alpn,
-    update::UPDATE_ALPN,
+    unlock::UNLOCK_ALPN, update::UPDATE_ALPN,
 };
 
 /// Bevorzugter UDP-Port. Er ist fest, damit sich bei Bedarf eine Portfreigabe im
@@ -77,7 +77,12 @@ async fn bind_port(
         })
         // Die Reihenfolge zählt: Nur wer eine andere Version hat, landet beim
         // Update-Kanal.
-        .alpns(vec![game_alpn(version), UPDATE_ALPN.to_vec(), files_alpn(version)])
+        .alpns(vec![
+            game_alpn(version),
+            UPDATE_ALPN.to_vec(),
+            files_alpn(version),
+            UNLOCK_ALPN.to_vec(),
+        ])
         .bind_addr((Ipv4Addr::UNSPECIFIED, port))
         .map_err(io::Error::other)?
         .bind_addr_with_opts(

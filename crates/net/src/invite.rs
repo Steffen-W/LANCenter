@@ -6,6 +6,7 @@ use iroh::EndpointAddr;
 use iroh_tickets::{ParseError, Ticket};
 use lancenter_update::Version;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::contact::usable;
@@ -17,6 +18,14 @@ pub(crate) struct Secret([u8; 16]);
 impl Secret {
     pub(crate) fn generate() -> Self {
         Self(rand::random())
+    }
+
+    /// Kennung der Gruppe, die nichts über das Geheimnis verrät.
+    pub(crate) fn tag(self) -> Self {
+        let digest = Sha256::new().chain_update(b"LANCenter group").chain_update(self.0).finalize();
+        let mut tag = [0; 16];
+        tag.iter_mut().zip(digest).for_each(|(byte, source)| *byte = source);
+        Self(tag)
     }
 }
 
@@ -84,6 +93,12 @@ impl Invite {
         let mut both = self.clone();
         both.host.addrs.extend(other.host.addrs.iter().cloned());
         both
+    }
+
+    /// So steht die Einladung im LAN, wenn die Gruppe ein Passwort hat.
+    #[cfg(feature = "test-util")]
+    pub fn without_secret(&self) -> Self {
+        Self { secret: self.secret.tag(), ..self.clone() }
     }
 
     /// Ob beide Einladungen in dieselbe Gruppe führen.

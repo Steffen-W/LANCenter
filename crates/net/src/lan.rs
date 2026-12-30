@@ -29,12 +29,16 @@ const MAX_ENTRIES: usize = 64;
 pub struct LanGroup {
     /// Sichtbare Mitglieder.
     pub names: Vec<PlayerName>,
-    /// Einladung eines dieser Mitglieder.
+    /// Einladung eines dieser Mitglieder. Ist die Gruppe verschlossen, nennt sie statt des
+    /// Geheimnisses nur eine Kennung und taugt allein für [`crate::Entry::Unlock`].
     pub invite: Invite,
+    /// Ob der Beitritt ein Passwort verlangt.
+    pub locked: bool,
 }
 
 /// Zusatzdaten der Bekanntgabe. Das Geheimnis ist absichtlich dabei: Eine
-/// sichtbare Gruppe steht jedem im LAN offen, aber niemandem außerhalb.
+/// Gruppe ohne Passwort steht jedem im LAN offen, aber niemandem außerhalb. Mit Passwort
+/// steht an seiner Stelle [`Secret::tag`], und dahinter folgt [`LOCKED`].
 /// Der Aufbau muss gleich bleiben, damit sich Versionen untereinander finden.
 #[derive(Serialize, Deserialize)]
 struct Announcement {
@@ -43,28 +47,31 @@ struct Announcement {
     name: PlayerName,
 }
 
+/// Ältere Versionen übergehen, was auf eine Bekanntgabe folgt.
+const LOCKED: u8 = 1;
+
 impl Announcement {
-    fn encode(&self) -> Option<UserData> {
-        let bytes = postcard::to_stdvec(self).ok()?;
+    fn encode(&self, locked: bool) -> Option<UserData> {
+        let mut bytes = postcard::to_stdvec(self).ok()?;
+        if locked {
+            bytes.push(LOCKED);
+        }
         UserData::try_from(BASE32_NOPAD.encode(&bytes)).ok()
     }
 
-    fn decode(data: &UserData) -> Option<Self> {
+    /// Dazu, ob die Gruppe ein Passwort verlangt.
+    fn decode(data: &UserData) -> Option<(Self, bool)> {
         let bytes = BASE32_NOPAD.decode(data.as_ref().as_bytes()).ok()?;
-        postcard::from_bytes(&bytes).ok()
+        let (announcement, rest) = postcard::take_from_bytes(&bytes).ok()?;
+        Some((announcement, rest.first() == Some(&LOCKED)))
     }
 }
 
 /// Findet andere Mitglieder im LAN und macht das eigene dort bekannt, falls
-/// `visible`. Gilt, solange der Rückgabewert existiert. Ohne Multicast läuft die
-/// Gruppe trotzdem, dann eben nur mit den bekannten Adressen.
-pub(crate) fn announce(
-    endpoint: &Endpoint,
-    visible: bool,
-    version: Version,
-    secret: Secret,
-    name: &PlayerName,
-) -> Option<MdnsAddressLookup> {
+/// `visible`. Als Gruppe erscheint es erst nach [`publish`]. Gilt, solange der
+/// Rückgabewert existiert. Ohne Multicast läuft die Gruppe trotzdem, dann eben nur mit
+/// den bekannten Adressen.
+pub(crate) fn announce(endpoint: &Endpoint, visible: bool) -> Option<MdnsAddressLookup> {
     let mdns = MdnsAddressLookup::builder()
         .service_name(SERVICE_NAME)
         .addr_filter(AddrFilter::ip_only())
@@ -72,12 +79,29 @@ pub(crate) fn announce(
         .build(endpoint.id())
         .inspect_err(|error| tracing::warn!(%error, "LAN-Suche nicht möglich"))
         .ok()?;
-    if visible {
-        let announcement = Announcement { version, secret, name: name.clone() };
-        endpoint.set_user_data_for_address_lookup(announcement.encode());
-    }
     endpoint.address_lookup().ok()?.add(mdns.clone());
     Some(mdns)
+}
+
+/// Zeigt die Gruppe im LAN oder ändert, was dort über sie steht.
+pub(crate) fn publish(
+    endpoint: &Endpoint,
+    version: Version,
+    secret: Secret,
+    name: &PlayerName,
+    locked: bool,
+) {
+    let secret = if locked { secret.tag() } else { secret };
+    let announcement = Announcement { version, secret, name: name.clone() };
+    endpoint.set_user_data_for_address_lookup(announcement.encode(locked));
+}
+
+/// Was ein einzelnes Mitglied bekannt gibt.
+type Sighting = (PlayerName, Invite, bool);
+
+/// Für alle Mitglieder einer Gruppe gleich, auch wenn sich das Passwort erst herumspricht.
+fn identity((_, invite, locked): &Sighting) -> Secret {
+    if *locked { invite.secret } else { invite.secret.tag() }
 }
 
 /// Laufende LAN-Suche.
@@ -112,7 +136,7 @@ pub(crate) async fn browse(
         Err(error) => return tracing::warn!(%error, "LAN-Suche nicht möglich"),
     };
     let mut events = mdns.subscribe().await;
-    let mut found: BTreeMap<EndpointId, (PlayerName, Invite)> = BTreeMap::new();
+    let mut found: BTreeMap<EndpointId, Sighting> = BTreeMap::new();
     loop {
         let event = tokio::select! {
             () = cancel.cancelled() => return,
@@ -139,30 +163,29 @@ pub(crate) async fn browse(
 
 /// Fasst die Mitglieder derselben Gruppe zu einem Eintrag zusammen. Beigetreten
 /// wird möglichst über jemanden mit derselben Version.
-fn combine<'a>(
-    entries: impl Iterator<Item = &'a (PlayerName, Invite)>,
-    own: Version,
-) -> Vec<LanGroup> {
-    let mut groups: Vec<LanGroup> = Vec::new();
-    for (name, invite) in entries {
-        if let Some(group) = groups.iter_mut().find(|group| group.invite.same_group(invite)) {
-            group.names.push(name.clone());
+fn combine<'a>(entries: impl Iterator<Item = &'a Sighting>, own: Version) -> Vec<LanGroup> {
+    let mut groups: Vec<(Secret, LanGroup)> = Vec::new();
+    for sighting in entries {
+        let id = identity(sighting);
+        let (name, invite, locked) = sighting.clone();
+        if let Some((_, group)) = groups.iter_mut().find(|(other, _)| *other == id) {
+            group.names.push(name);
             if group.invite.version() != own {
-                group.invite = invite.clone();
+                (group.invite, group.locked) = (invite, locked);
             }
         } else {
-            groups.push(LanGroup { names: vec![name.clone()], invite: invite.clone() });
+            groups.push((id, LanGroup { names: vec![name], invite, locked }));
         }
     }
-    groups
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
-fn parse(info: &EndpointInfo) -> Option<(PlayerName, Invite)> {
-    let announcement = Announcement::decode(info.data.user_data()?)?;
+fn parse(info: &EndpointInfo) -> Option<Sighting> {
+    let (announcement, locked) = Announcement::decode(info.data.user_data()?)?;
     let addresses = info.data.addrs().filter(|address| address.is_ip()).cloned();
     let addr = EndpointAddr::from_parts(info.endpoint_id, addresses);
     let invite = Invite::new(announcement.version, addr, announcement.secret, None);
-    Some((announcement.name, invite))
+    Some((announcement.name, invite, locked))
 }
 
 #[cfg(test)]
@@ -176,7 +199,8 @@ mod tests {
             secret: Secret::generate(),
             name: "🎮".repeat(50).as_str().into(),
         };
-        let decoded = Announcement::decode(&announcement.encode().unwrap()).unwrap();
+        let (decoded, locked) = Announcement::decode(&announcement.encode(true).unwrap()).unwrap();
+        assert!(locked);
         assert_eq!(decoded.name, announcement.name);
         assert_eq!(decoded.secret, announcement.secret);
     }
@@ -190,17 +214,22 @@ mod tests {
             name: "Anna".into(),
         };
         assert_eq!(
-            announcement.encode().unwrap().as_ref(),
+            announcement.encode(false).unwrap().as_ref(),
             "AABJ7OUG4XZAKAAJBEEQSCIJBEEQSCIJBEEQSCIJARAW43TB"
         );
+        // Mit Passwort bleibt der Anfang gleich, und ältere Versionen lesen nur ihn.
+        let locked = announcement.encode(true).unwrap();
+        let bytes = BASE32_NOPAD.decode(locked.as_ref().as_bytes()).unwrap();
+        let read: Announcement = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!((read.name, read.secret), (announcement.name, announcement.secret));
     }
 
     #[test]
     fn members_of_one_group_share_an_entry() {
         let version = |major| Version::new(major, 0, 0);
-        let entry = |name: &str, major, secret| {
+        let entry = |name: &str, major, secret: Secret| {
             let addr = EndpointAddr::new(SecretKey::generate().public());
-            (PlayerName::from(name), Invite::new(version(major), addr, secret, None))
+            (PlayerName::from(name), Invite::new(version(major), addr, secret, None), false)
         };
         let (ours, other) = (Secret::generate(), Secret::generate());
         let entries =
@@ -209,5 +238,12 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].names, ["A".into(), "B".into(), "C".into()]);
         assert_eq!(groups[0].invite, entries[2].1);
+
+        // Ein Passwort spricht sich herum: Es bleibt eine Gruppe, und ihr Geheimnis fehlt.
+        let mut locked = entry("C", 1, ours.tag());
+        locked.2 = true;
+        assert_ne!(ours.tag(), ours);
+        let groups = combine([&locked, &entries[0]].into_iter(), version(1));
+        assert_eq!((groups.len(), groups[0].locked), (1, true));
     }
 }

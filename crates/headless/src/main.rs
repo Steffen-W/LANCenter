@@ -140,13 +140,13 @@ fn search_lan(net: &Net) -> Result<Invite, String> {
     let browser = net.browse_lan();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(found) = browser.groups().first() {
+        if let Some(found) = browser.groups().iter().find(|group| !group.locked) {
             let names: Vec<_> = found.names.iter().map(PlayerName::as_str).collect();
             println!("Gefunden: {}", names.join(", "));
             return Ok(found.invite.clone());
         }
         if Instant::now() > deadline {
-            return Err("Keine Gruppe im LAN gefunden".into());
+            return Err("Keine Gruppe ohne Passwort im LAN gefunden".into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }

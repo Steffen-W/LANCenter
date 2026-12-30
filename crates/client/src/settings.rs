@@ -12,10 +12,8 @@ use crate::sound::MAX_VOLUME;
 const MAIN_FILE: &str = "settings.txt";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "voneinander unabhängige Schalter")]
 pub(crate) struct Settings {
     pub name: String,
-    pub visible_in_lan: bool,
     pub direct_only: bool,
     /// Für alte Rechner: keine Kantenglättung und weniger Teilchen.
     pub simple_graphics: bool,
@@ -29,7 +27,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             name: "Spieler".into(),
-            visible_in_lan: true,
             direct_only: false,
             simple_graphics: false,
             volume: MAX_VOLUME,
@@ -68,9 +65,8 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "name={}\nvisible_in_lan={}\ndirect_only={}\nsimple_graphics={}\nvolume={}\nchase_camera={}\n",
+            "name={}\ndirect_only={}\nsimple_graphics={}\nvolume={}\nchase_camera={}\n",
             self.player_name(),
-            self.visible_in_lan,
             self.direct_only,
             self.simple_graphics,
             self.volume,
@@ -85,9 +81,6 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "name" => settings.name = PlayerName::from(value).to_string(),
-                "visible_in_lan" => {
-                    settings.visible_in_lan = value.parse().unwrap_or(settings.visible_in_lan);
-                }
                 "direct_only" => {
                     settings.direct_only = value.parse().unwrap_or(settings.direct_only);
                 }
@@ -121,7 +114,6 @@ mod tests {
     fn settings_survive_saving_and_loading() {
         let settings = Settings {
             name: "Jörg = 1".into(),
-            visible_in_lan: false,
             direct_only: true,
             simple_graphics: true,
             volume: 3,
@@ -133,12 +125,7 @@ mod tests {
     #[test]
     fn files_of_older_versions_stay_readable() {
         let settings = Settings::parse("name=Anna\nvisible_in_lan=false\ndirect_only=true\n");
-        let expected = Settings {
-            name: "Anna".into(),
-            visible_in_lan: false,
-            direct_only: true,
-            ..Settings::default()
-        };
+        let expected = Settings { name: "Anna".into(), direct_only: true, ..Settings::default() };
         assert_eq!(settings, expected);
     }
 
@@ -156,7 +143,7 @@ mod tests {
     #[test]
     fn damaged_files_fall_back_to_defaults() {
         assert_eq!(
-            Settings::parse("quatsch\nvisible_in_lan=vielleicht\nvolume=200\nname="),
+            Settings::parse("quatsch\ndirect_only=vielleicht\nvolume=200\nname="),
             Settings::default()
         );
     }

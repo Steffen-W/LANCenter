@@ -22,6 +22,7 @@ use crate::{
         write_frame,
     },
     recipient::{is_for_someone_else, offers},
+    unlock::{Gate, UNLOCK_ALPN},
     update::{self, UPDATE_ALPN, UpdateService},
 };
 
@@ -80,6 +81,7 @@ pub(crate) struct Reception {
     pub release: Arc<Release>,
     pub name: PlayerName,
     pub secret: Secret,
+    pub gate: Gate,
     pub updates: UpdateService,
     pub files: Arc<Files>,
     pub events: mpsc::Sender<Event>,
@@ -137,6 +139,9 @@ async fn greet(
     if connection.alpn() == files {
         return reception.files.serve(&connection, permit).await;
     }
+    if connection.alpn() == UNLOCK_ALPN {
+        return reception.gate.serve(&connection, permit).await;
+    }
     if connection.alpn() == UPDATE_ALPN {
         let updates = &reception.updates;
         if let Some((contact, version)) = updates.serve(&connection, permit, reception).await {
@@ -181,6 +186,7 @@ mod tests {
     use crate::{
         NetworkMode,
         endpoint::{bind, local_port},
+        protocol::Latest,
     };
 
     /// Wer das Geheimnis nicht kennt, darf auch über den Update-Kanal nicht beliebig
@@ -199,6 +205,7 @@ mod tests {
             release: Arc::new(release),
             name: "A".into(),
             secret,
+            gate: Gate::new(tokio::sync::watch::channel(Latest::default()).1, secret),
             updates: UpdateService::default(),
             files: Arc::new(Files::new(version, secret)),
             events,

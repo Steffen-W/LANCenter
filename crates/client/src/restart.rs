@@ -39,7 +39,7 @@ impl Handover {
     /// Kehrt mit `--resume` sofort in die zuletzt benutzte Gruppe zurück.
     pub(crate) fn resume(&mut self, profile: &Profile) {
         if profile.is_first() {
-            self.group = self.group.take().or_else(|| profile.load_group());
+            self.group = self.group.take().or_else(|| profile.groups().first().cloned());
         } else {
             self.notice =
                 Some("LANCenter läuft schon\nSchließe es, um in deine Gruppe zurückzukehren");
