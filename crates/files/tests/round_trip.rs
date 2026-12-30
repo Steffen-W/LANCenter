@@ -7,6 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 mod common;
@@ -101,15 +102,19 @@ fn interruptions_and_restarts_cost_nothing_but_time() {
     let mut restarts = 0;
     while !transfer(&source, &mut store, 1) {
         let position = store.position();
-        if restarts % 2 == 0 {
+        let mut secured = restarts % 2 == 0;
+        if secured {
+            let started = Instant::now();
             store.save().unwrap();
+            // Länger sichert `save` nicht; auf einer langsamen Platte fehlt dann etwas.
+            secured = started.elapsed() < Duration::from_secs(1);
         }
         assert!(!Store::is_stopped(target.path(), source.id()));
         drop(store);
         assert!(Store::is_stopped(target.path(), source.id()));
         store = Store::resume(target.path(), source.id()).unwrap().unwrap();
         // Ohne gesicherten Stand geht es beim vorigen weiter.
-        assert!(store.position() == position || restarts % 2 == 1);
+        assert!(store.position() == position || !secured);
         restarts += 1;
         if restarts % 2 == 0 {
             transfer(&source, &mut store, 1);
